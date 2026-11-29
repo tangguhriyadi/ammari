@@ -4,14 +4,17 @@ import { formatDateTime } from "@ammari/ui/lib";
 import { closePostingsSummary } from "@/lib/accounting/close-postings-text";
 import { requirePermission } from "@/lib/auth/require-permission";
 import { formatDay } from "@/lib/accounting/format";
+import { getMonthReviews } from "@/lib/accounting/month-review";
 import { listPeriods, type PeriodRow } from "@/lib/accounting/periods";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
+import { MonthReviewPanel } from "./_components/month-review-panel";
 import { PeriodActions } from "./_components/period-actions";
 
 // Tutup buku (docs/plans/accounting.md §7, D-22, D-23, Session 4; books-from-october.md §4.6, S5): every
 // month from the books start (October 2026), its status, the close target (10th of the next month; none
 // for October and November 2026, closed as soon as they are reviewed, A4), open posting issues and
-// warnings. Read with accounting.view; closing and reopening need accounting.close (the buttons are
+// warnings, and (S6, §7.3) the October/November review panel above the list: warnings only, plus
+// October's wait for the 1 Oct contribution (a close refusal). Read with accounting.view; closing and reopening need accounting.close (the buttons are
 // hidden without it, and every action re-checks).
 
 function StatusBadge({ row }: { row: PeriodRow }) {
@@ -33,7 +36,7 @@ function Details({ row }: { row: PeriodRow }) {
       {row.status === "open" && row.openIssueCount > 0 && (
         <span className="text-danger-700">
           {row.openIssueCount} sumber belum bisa dibukukan.{" "}
-          <Link href="/accounting/journal" className="font-medium text-brand hover:underline">
+          <Link href="/accounting/journal#posting-issues-heading" className="font-medium text-brand hover:underline">
             Lihat daftar
           </Link>
         </span>
@@ -69,7 +72,7 @@ function ClosePostingsText({ row }: { row: PeriodRow }) {
 export default async function PeriodsPage() {
   const session = await requirePermission("accounting.view");
   const canClose = session.permissionKeys.includes("accounting.close");
-  const rows = await listPeriods();
+  const [rows, reviews] = await Promise.all([listPeriods(), getMonthReviews()]);
 
   return (
     <>
@@ -78,6 +81,7 @@ export default async function PeriodsPage() {
         title="Tutup Buku"
         description="Tutup setiap bulan paling lambat tanggal 10 bulan berikutnya, setelah impor marketplace, laporan Midtrans dan pencocokan bank selesai. Oktober dan November 2026 ditutup segera setelah diperiksa. Bulan ditutup berurutan mulai Oktober 2026; membuka kembali butuh alasan tertulis."
       />
+      <MonthReviewPanel reviews={reviews} />
       <CardList>
         {rows.map((row) => (
           <li key={row.month} data-testid="period-card">

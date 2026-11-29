@@ -12,7 +12,10 @@ import { isCalendarDate, monthEndOf, nextMonthStart } from "@ammari/accounting";
 //     unbroken run from the books start (Session 4 review);
 //   - the target date is the 10th of the next month (D-23). Missing it is shown, never blocks. October
 //     and November 2026 have none: they had already passed when the books moved to 1 October, and are
-//     closed as soon as they are reviewed (A4).
+//     closed as soon as they are reviewed (A4);
+//   - the books' first month (October 2026) waits for the pre-October contribution: while the Saldo
+//     awal proposal is non-empty and no contribution journal is active, it cannot close (books-from-
+//     october.md §5 step 4, S6). The caller computes `contributionPending` (opening-balance.ts).
 
 export const MAX_PERIOD_REASON_LENGTH = 500;
 
@@ -30,6 +33,7 @@ export const PERIOD_MESSAGES = {
   reopenReasonTooLong: `Alasan maksimal ${MAX_PERIOD_REASON_LENGTH} karakter.`,
   postingStale: (count: number) => `Ada ${count} sumber yang belum dibukukan ulang sejak berubah. Jalankan Posting sekarang dulu, lalu tutup bulan.`,
   unbalanced: "Neraca saldo tidak seimbang. Bulan tidak bisa ditutup; hubungi tim aplikasi.",
+  contributionPending: "Barang sebelum 1 Oktober belum dibukukan. Bukukan Setoran modal barang 1 Oktober 2026 di Saldo awal dulu.",
 } as const;
 
 const MONTH_NAMES = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
@@ -47,6 +51,9 @@ export function isMonthStart(value: string): boolean {
  * soon as they are reviewed, with no "by the 10th" target (A4, D-23 added paragraph). */
 const CLOSED_ON_REVIEW = new Set(["2026-10-01", "2026-11-01"]);
 
+/** The months the October/November review panel covers on Tutup buku (§7.3), oldest first. */
+export const REVIEWED_MONTHS: readonly string[] = [...CLOSED_ON_REVIEW].sort();
+
 /** D-23: the 10th of the next month; null for October and November 2026 (no target, A4). */
 export function closeDeadlineOf(month: string): string | null {
   if (CLOSED_ON_REVIEW.has(month)) return null;
@@ -63,8 +70,13 @@ export function periodMonthsToShow(today: string, booksStart: string): string[] 
   return months;
 }
 
+export interface PeriodCloseBlockers {
+  /** The pre-October contribution proposal is non-empty and not posted (blocks the books' first month). */
+  contributionPending?: boolean;
+}
+
 /** Why `month` cannot be closed today, or null. `closedMonths` = first days of closed months. */
-export function periodCloseRefusal(month: string, today: string, closedMonths: ReadonlySet<string>, booksStart: string): string | null {
+export function periodCloseRefusal(month: string, today: string, closedMonths: ReadonlySet<string>, booksStart: string, blockers: PeriodCloseBlockers = {}): string | null {
   if (!isMonthStart(month)) return PERIOD_MESSAGES.invalidMonth;
   if (month < booksStart) return PERIOD_MESSAGES.beforeBooks;
   if (closedMonths.has(month)) return PERIOD_MESSAGES.alreadyClosed;
@@ -72,6 +84,7 @@ export function periodCloseRefusal(month: string, today: string, closedMonths: R
   for (let earlier = booksStart; earlier < month; earlier = nextMonthStart(earlier)) {
     if (!closedMonths.has(earlier)) return PERIOD_MESSAGES.earlierOpen(monthLabel(earlier));
   }
+  if (month === booksStart && blockers.contributionPending) return PERIOD_MESSAGES.contributionPending;
   return null;
 }
 

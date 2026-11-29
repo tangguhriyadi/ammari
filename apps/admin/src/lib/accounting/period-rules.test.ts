@@ -35,6 +35,16 @@ describe("periodCloseRefusal", () => {
   });
 });
 
+describe("the pre-October contribution blocker (books-from-october.md §5, S6)", () => {
+  test("October cannot close while the proposal is non-empty and unposted; no other month is held by it", () => {
+    expect(periodCloseRefusal(START, "2026-12-08", new Set(), START, { contributionPending: true })).toBe(PERIOD_MESSAGES.contributionPending);
+    expect(periodCloseRefusal(START, "2026-12-08", new Set(), START, { contributionPending: false })).toBeNull();
+    expect(periodCloseRefusal("2026-11-01", "2026-12-08", new Set([START]), START, { contributionPending: true })).toBeNull();
+    // The order rules still come first: a month that has not ended says so.
+    expect(periodCloseRefusal(START, "2026-10-20", new Set(), START, { contributionPending: true })).toBe(PERIOD_MESSAGES.notEnded);
+  });
+});
+
 describe("deadline and listing", () => {
   test("the close target is the 10th of the next month (D-23), across a year end", () => {
     expect(closeDeadlineOf("2026-12-01")).toBe("2027-01-10");

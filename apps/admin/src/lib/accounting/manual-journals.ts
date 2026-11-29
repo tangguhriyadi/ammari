@@ -1,7 +1,7 @@
 import "server-only";
 import { asc, eq, sql } from "drizzle-orm";
 import { inReadCommitted, insertLines, insertReversal, loadClosedMonths, nextEntryNo, truncateDescription } from "@ammari/accounting/ledger-write";
-import { accounts, journalEntries, privateFiles } from "@ammari/db/schema";
+import { accountMappings, accounts, journalEntries, privateFiles } from "@ammari/db/schema";
 import { monthStartOf } from "@ammari/accounting";
 import { getBooksStart } from "@ammari/accounting/runner";
 import { ActionError, FieldError, isPostgresErrorCode } from "@/lib/errors";
@@ -68,6 +68,12 @@ export async function listJournalAccountChoices(db: Database = defaultDb): Promi
     .from(accounts)
     .orderBy(asc(accounts.sortOrder), asc(accounts.code));
   return rows.filter((row) => row.isActive && !row.isHeader).map(({ code, name, systemKey }) => ({ code, name, systemKey }));
+}
+
+/** account_mappings as mapping key → account code (the templates' "Dibayar dari" and Prive lines). */
+export async function loadAccountMappingCodes(db: Database = defaultDb): Promise<Map<string, string>> {
+  const rows = await db.select({ mappingKey: accountMappings.mappingKey, accountCode: accountMappings.accountCode }).from(accountMappings);
+  return new Map(rows.map((row) => [row.mappingKey, row.accountCode]));
 }
 
 /** Validates against the accounts and closed months as they are now (call before storing the

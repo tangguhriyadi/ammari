@@ -53,6 +53,7 @@ function openingForm(): FormData {
   const form = new FormData();
   form.set("proposals", JSON.stringify([{ key: "inventory.fabric", confirmed: true, amount: "1000", proposedAmount: 1000 }]));
   form.set("lines", JSON.stringify([]));
+  form.set("note", "Hitung stok 30 September");
   return form;
 }
 

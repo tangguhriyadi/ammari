@@ -17,7 +17,7 @@ import {
   type JournalEntryKind,
 } from "@ammari/db/schema";
 import { qualifiedColumn } from "@ammari/db/sql-helpers";
-import { resolveReportRange, type ReportRange } from "@ammari/accounting";
+import { monthEndOf, resolveReportRange, type ReportRange } from "@ammari/accounting";
 import { getBooksStart } from "@ammari/accounting/runner";
 import { resolvePagination, type Pagination } from "@ammari/ui/lib";
 import { defaultDb, type Database } from "@/lib/db";
@@ -197,9 +197,14 @@ export interface PostingIssueRow {
   documentNo: string | null;
 }
 
-/** Open posting issues (plan §2: never silently skipped), oldest source first, with the total. */
-export async function listOpenPostingIssues(limit = 20, db: Database = defaultDb): Promise<{ rows: PostingIssueRow[]; totalCount: number }> {
-  const [countRow] = await db.select({ totalCount: sql<number>`count(*)::int` }).from(postingIssues).where(isNull(postingIssues.resolvedAt));
+/** Open posting issues (plan §2: never silently skipped), oldest source first, with the total.
+ * `month` (a month's first day) keeps the issues dated in that month (the Tutup buku review links,
+ * books-from-october.md §7.3). */
+export async function listOpenPostingIssues(limit = 20, db: Database = defaultDb, options: { month?: string } = {}): Promise<{ rows: PostingIssueRow[]; totalCount: number }> {
+  const open = options.month
+    ? and(isNull(postingIssues.resolvedAt), gte(postingIssues.sourceDate, options.month), lte(postingIssues.sourceDate, monthEndOf(options.month)))
+    : isNull(postingIssues.resolvedAt);
+  const [countRow] = await db.select({ totalCount: sql<number>`count(*)::int` }).from(postingIssues).where(open);
   const rows = await db
     .select({
       id: postingIssues.id,
@@ -214,7 +219,7 @@ export async function listOpenPostingIssues(limit = 20, db: Database = defaultDb
     .from(postingIssues)
     .leftJoin(businessExpenses, and(eq(postingIssues.sourceType, "business_expense"), sql`${businessExpenses.id}::text = ${postingIssues.sourceId}`))
     .leftJoin(supplierPayments, and(eq(postingIssues.sourceType, "supplier_payment"), sql`${supplierPayments.id}::text = ${postingIssues.sourceId}`))
-    .where(isNull(postingIssues.resolvedAt))
+    .where(open)
     .orderBy(sql`${postingIssues.sourceDate} asc nulls last`, asc(postingIssues.firstSeenAt))
     .limit(limit);
   return { rows, totalCount: countRow?.totalCount ?? 0 };

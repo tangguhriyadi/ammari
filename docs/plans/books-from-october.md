@@ -1,7 +1,8 @@
 # Books from 1 October 2026, "Dibayar dari", and multi-attachments
 
 Status: **plan, 29 Nov 2026; S1 (release A) built 29 Nov 2026, not yet deployed; S2-S4 built; S5 (release B
-core, 0068) built 29 Nov 2026, not yet deployed.** Owner decisions
+core, 0068) built 29 Nov 2026, not yet deployed; S6 (Saldo awal, review panel, templates; no migration)
+built 30 Nov 2026, not yet deployed.** Owner decisions
 A1-A6 and B7-B11 were given on 29 Nov 2026. All questions in §14 were answered by the owner on 29 Nov
 2026, and **all are final**: on 29 Nov 2026 the owner decided Q-1 to Q-9 (and the husband's-name bank
 account note) as final; the accountant will not sign off separately, so nothing in this plan waits on
@@ -472,6 +473,32 @@ assets, plug 3-9001, posting from 1 Jan 2027; a manual-journal template closed 3
    "Tutup Ekuitas saldo awal ke Modal pemilik". Kept: `proposeOpeningBalances` (now the proposal),
    the accounts 3-9001 (unused) and 1-1505 (still used by S1/S3), the
    `journal_entries_one_active_opening` index (one active contribution journal).
+**As built (S6, 30 Nov 2026):**
+- The contribution takes the **debit** proposals only (assets: 1-1501/1502/1503/1504/1505/1506, and
+  supplier advances or claims 1-1601/1-1402). Every credit is 3-1001, so a **credit** proposal (utang,
+  uang muka pelanggan, a refund owed, or a ledger below zero) is never part of it: the page lists those
+  as "Tidak termasuk setoran modal" for the accountant (a manual journal if real). None is expected on
+  prod (nothing was bought on credit or sold before 1 Oct); the e2e seed has one (a pre-October paid web
+  order).
+- A legacy purchase now counts on its `purchased_at` (as `legacy_raw_purchase` dates it, Q-9), and its
+  `purchase_void` with it, instead of the ledger row's `created_at`. Before S6 a legacy row bought
+  before 1 Oct but entered later fell in neither the proposal nor the books.
+- Typed lines: debit only, a description of 3-200 characters each, an active asset account with a debit
+  normal balance outside 1-12xx (no bank account, no accumulated depreciation), or an expense account
+  (a small tool the accountant classifies). A fixed asset above the threshold is also registered in Aset
+  tetap with acquisition date 1 Oct 2026 and no funding account (so the register posts no acquisition).
+- Until S7: a written note (3-500 characters, stored as the 3-1001 line's memo and in the audit) is
+  required; the single optional journal attachment stays. `TODO(S7)` markers in `opening-balance.ts`,
+  the form and `month-review.ts` (legacy purchases without proof) say what S7 switches on.
+- October's blocker is a close refusal (`PERIOD_MESSAGES.contributionPending`), checked under the
+  October lock in `closePeriod`; it has no override. If a proposed item turns out not to exist, the way
+  out is correcting its source record (e.g. voiding a wrong legacy purchase), which empties the proposal;
+  confirming it at Rp 0 posts nothing and leaves October waiting. The review panel (`lib/accounting/month-review.ts`)
+  shows it as its one "Menahan tutup buku" item; everything else there only warns. "Perlu dicek" gained
+  `?issueMonth=` for the panel's links.
+- Templates may name a mapping key (`paid_from.*`, `received_into.owner_personal`) and offer a choice;
+  a manual journal on 1-1201 dated before 2026-10-09 is refused server-side (Q-12).
+
 6. Biteship top-ups made in Oct-Nov: the "Top-up Biteship" template gains a "Dibayar dari" choice
    (Bank Ammari from 9 Oct only / Kas / Dana pribadi pemilik), filling the credit line from the same
    mapping keys. A "Penarikan saldo marketplace ke rekening pribadi" template (Dr 3-1002 Prive / Cr

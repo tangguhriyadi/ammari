@@ -3,6 +3,8 @@ import { Breadcrumb, Button, Input, Label, PageHeader, Pagination, Select } from
 import { jakartaDate } from "@ammari/commerce/jakarta-day";
 import { JOURNAL_ENTRY_KINDS } from "@ammari/db/schema";
 import { requirePermission } from "@/lib/auth/require-permission";
+import { defaultDb } from "@/lib/db";
+import { isMonthStart } from "@/lib/accounting/period-rules";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
 import { parseJournalFilters, toSearchParams, type RawJournalParams } from "@/lib/accounting/filters";
 import { JOURNAL_KIND_LABELS, JOURNAL_SOURCE_TYPE_LABELS } from "@/lib/accounting/labels";
@@ -16,19 +18,22 @@ import { RunPostingButton } from "../_components/run-posting-button";
 // first, filterable by source, kind and account. Read-only: journals are never edited (a wrong one
 // is reversed by the engine). Filters live in the URL (a plain GET form).
 
-export default async function JournalPage({ searchParams }: { searchParams: Promise<RawJournalParams & { page?: string; perPage?: string }> }) {
+export default async function JournalPage({ searchParams }: { searchParams: Promise<RawJournalParams & { page?: string; perPage?: string; issueMonth?: string | string[] }> }) {
   const session = await requirePermission("accounting.view");
   const canManage = session.permissionKeys.includes("accounting.manage");
   const raw = await searchParams;
   const today = jakartaDate();
   const filters = parseJournalFilters(raw, today);
+  // Perlu dicek for one month (linked from the Tutup buku review, books-from-october.md §7.3).
+  const rawIssueMonth = Array.isArray(raw.issueMonth) ? raw.issueMonth[0] : raw.issueMonth;
+  const issueMonth = rawIssueMonth && isMonthStart(rawIssueMonth) ? rawIssueMonth : null;
   const defaults = parseJournalFilters({}, today);
   const isDefault =
     filters.from === defaults.from && filters.to === defaults.to && !filters.sourceType && !filters.kind && !filters.accountCode;
 
   const [{ rows, pagination }, issues, accountOptions, postingStatus] = await Promise.all([
     listJournalEntries(filters, raw.page, raw.perPage),
-    listOpenPostingIssues(),
+    listOpenPostingIssues(20, defaultDb, issueMonth ? { month: issueMonth } : {}),
     listPostableAccounts(),
     getPostingStatus(),
   ]);
@@ -53,7 +58,7 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
         }
       />
       <PostingStatusNotice status={postingStatus} />
-      <PostingIssues rows={issues.rows} totalCount={issues.totalCount} />
+      <PostingIssues rows={issues.rows} totalCount={issues.totalCount} month={issueMonth} />
       <form method="GET" className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6 lg:items-end" aria-label="Filter jurnal">
         {raw.perPage && <input type="hidden" name="perPage" value={raw.perPage} />}
         <div className="flex flex-col gap-1.5">

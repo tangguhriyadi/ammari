@@ -57,10 +57,22 @@ async function createAndReverse(page: Page, layout: Layout): Promise<void> {
   await expect(page.getByRole("heading", { name: "Catat Jurnal Manual" })).toBeVisible();
   const form = page.getByRole("form", { name: "Jurnal manual" });
   await form.getByRole("button", { name: "Top-up Saldo Biteship" }).click();
-  await expect(form.getByText("Satu jurnal per top-up, dari mutasi bank (Keputusan 10).")).toBeVisible();
+  await expect(form.getByText("Satu jurnal per top-up, dari mutasi bank atau bukti transfer (Keputusan 10).", { exact: false })).toBeVisible();
   await expect(form.getByLabel("Akun baris 1")).toHaveValue("1-1603");
-  await expect(form.getByLabel("Akun baris 2")).toHaveValue("1-1201");
+  // books-from-october.md §5 step 6: the credit line waits for "Dibayar dari" (never a silent default).
+  await expect(form.getByLabel("Akun baris 2")).toHaveValue("");
+  const paidFrom = form.getByRole("group", { name: "Dibayar dari" });
+  // Bank Ammari was opened on 9 Oct 2026 (Q-12): not selectable for 8 Oct.
+  await form.getByLabel("Tanggal").fill("2026-10-08");
+  await expect(paidFrom.getByRole("radio", { name: "Bank Ammari" })).toBeDisabled();
+  await expect(paidFrom.getByText("Rekening Bank Ammari baru dibuka 9 Oktober 2026.")).toBeVisible();
+  await paidFrom.getByRole("radio", { name: "Dana pribadi pemilik (setoran modal)" }).check();
+  await expect(form.getByLabel("Akun baris 2")).toHaveValue("3-1001");
+  await paidFrom.getByRole("radio", { name: "Kas" }).check();
+  await expect(form.getByLabel("Akun baris 2")).toHaveValue("1-1101");
   await form.getByLabel("Tanggal").fill("2026-11-14");
+  await paidFrom.getByRole("radio", { name: "Bank Ammari" }).check();
+  await expect(form.getByLabel("Akun baris 2")).toHaveValue("1-1201");
   await form.getByLabel("Keterangan").fill(`Top-up Saldo Biteship ${layout.tag}`);
   await form.getByLabel("Debit baris 1").fill(layout.amount);
   await expect(form.getByTestId("journal-totals")).toContainText("Belum seimbang");
@@ -181,7 +193,10 @@ test("Tutup buku: months from October 2026, no trial month, October and November
       // A4: no "by the 10th" target for the two months that had already passed.
       await expect(october).toContainText(layout === MOBILE ? "Tutup segera setelah diperiksa" : "Segera setelah diperiksa");
       await expect(october).not.toContainText("Lewat target");
-      await expect(october.getByRole("button", { name: "Tutup bulan" })).toBeVisible();
+      // global-setup seeds a supplier advance paid before 1 Oct (E2E Kas Toko Kain): October waits for the
+      // 1 Oct contribution (books-from-october.md §5 step 4, S6) instead of offering "Tutup bulan".
+      await expect(october).toContainText("Barang sebelum 1 Oktober belum dibukukan.");
+      await expect(october.getByRole("button", { name: "Tutup bulan" })).toHaveCount(0);
       const november = rows.nth(1);
       await expect(november).toContainText("November 2026");
       await expect(november).toContainText(layout === MOBILE ? "Tutup segera setelah diperiksa" : "Segera setelah diperiksa");
@@ -195,14 +210,87 @@ test("Tutup buku: months from October 2026, no trial month, October and November
   }
 });
 
-test("Saldo awal: books from 1 Oktober 2026 with a zero opening, nothing about 2027 or a trial month", async ({ page }) => {
+test("Saldo awal: the 30 Sep 2026 statement is zero; the 1 Oct contribution proposal lists what existed before; at 390px and 1280px", async ({ page }) => {
   await loginAs(page, E2E_ACCOUNTING_JOURNALS_EMAIL);
-  await page.setViewportSize(DESKTOP.viewport);
-  await page.goto("/accounting/opening-balance");
-  await expect(page.getByRole("heading", { name: "Saldo Awal" })).toBeVisible();
-  await expect(page.getByText("Pembukuan resmi mulai 1 Oktober 2026. Saldo awal per 30 September 2026 nol;", { exact: false })).toBeVisible();
-  await expect(page.getByText(/uji coba|2027/)).toHaveCount(0);
-  await expect(page.getByTestId("opening-typed-line").first()).toContainText("1-1101");
+  for (const layout of [MOBILE, DESKTOP]) {
+    await test.step(layout.label, async () => {
+      await page.setViewportSize(layout.viewport);
+      await page.goto("/accounting/opening-balance");
+      await expect(page.getByRole("heading", { name: "Saldo Awal", exact: true })).toBeVisible();
+      await expect(page.getByText("Pembukuan resmi mulai 1 Oktober 2026. Saldo awal per 30 September 2026 nol;", { exact: false })).toBeVisible();
+      await expect(page.getByText(/uji coba|2027/)).toHaveCount(0);
+      // Read-only statement: every balance zero.
+      await expect(page.getByRole("heading", { name: "Saldo awal 30 September 2026" })).toBeVisible();
+      const statement = page.getByTestId("opening-zero-statement");
+      await expect(statement).toBeVisible();
+      for (const label of ["Aset", "Kewajiban", "Ekuitas"]) await expect(statement.getByText(label, { exact: true })).toBeVisible();
+      await expect(statement.getByText("Rp 0")).toHaveCount(3);
+      // The contribution: global-setup's only pre-October asset is a supplier advance paid on
+      // 2026-02-01's purchase before anything arrived (E2E Kas Toko Kain); its pre-October paid web
+      // order is customer money held, a liability, so it is listed as not included (every credit is 3-1001).
+      const form = page.getByRole("form", { name: "Setoran modal barang" });
+      await expect(form.getByRole("heading", { name: "Setoran modal barang 1 Oktober 2026" })).toBeVisible();
+      const items = form.getByTestId("contribution-item");
+      await expect(items).toHaveCount(1);
+      await expect(items.first()).toBeVisible();
+      await expect(items.first()).toContainText("1-1601 Uang muka pembelian");
+      await expect(items.first()).toContainText("Usulan: Rp 1.400.000");
+      await expect(items.first().getByRole("link", { name: "Pesanan pembelian" })).toHaveAttribute("href", "/purchases");
+      await expect(form.getByTestId("contribution-not-included")).toContainText("2-1201 Uang muka pelanggan");
+      await expect(form.getByTestId("contribution-summary")).toContainText("Total setoran: Rp 1.400.000, dikreditkan ke 3-1001 Modal pemilik");
+      // No 3-9001 plug, no closing template hint, no TikTok hint, never a bank account.
+      await expect(page.getByText(/3-9001|Ekuitas saldo awal|Tutup ekuitas/)).toHaveCount(0);
+      const account = form.getByLabel("Akun baris 1");
+      await expect(account.locator("option", { hasText: "1-1101 Kas tunai" })).toHaveCount(1);
+      await expect(account.locator("option", { hasText: "1-1201" })).toHaveCount(0);
+      // Posting needs every item checked and a note (TODO S7: at least one attachment). A refused
+      // submit goes through the real action and writes nothing.
+      const post = form.getByRole("button", { name: "Bukukan setoran modal barang" });
+      await expect(post).toBeDisabled();
+      await items.first().getByRole("checkbox").check();
+      await expect(post).toBeEnabled();
+      await post.click();
+      await expect(form.getByText("Catatan wajib diisi, 3 sampai 500 karakter", { exact: false })).toBeVisible();
+      await expect(page.getByTestId("active-opening")).toHaveCount(0);
+    });
+  }
+});
+
+test("Tutup buku: the October and November review panel, warnings with links, at 390px and 1280px", async ({ page }) => {
+  await loginAs(page, E2E_ACCOUNTING_JOURNALS_EMAIL);
+  for (const layout of [MOBILE, DESKTOP]) {
+    await test.step(layout.label, async () => {
+      await page.setViewportSize(layout.viewport);
+      await page.goto("/accounting/periods");
+      await expect(page.getByRole("heading", { name: "Pemeriksaan Oktober dan November 2026" })).toBeVisible();
+      const reviews = page.getByTestId("month-review");
+      await expect(reviews).toHaveCount(2);
+      const october = reviews.nth(0);
+      await expect(october).toBeVisible();
+      await expect(october.getByRole("heading", { name: "Oktober 2026" })).toBeVisible();
+      for (const key of ["issues", "gaps", "contribution", "back_entry_expenses", "unpaid_documents", "manual_payments", "legacy_without_proof", "paid_from_unreviewed", "tiktok_payouts"]) {
+        await expect(october.locator(`[data-key="${key}"]`)).toBeVisible();
+      }
+      // The seeded pre-October advance: the contribution is October's one blocker; everything else warns.
+      await expect(october.locator('[data-key="contribution"]')).toHaveAttribute("data-level", "blocker");
+      await expect(october.locator('[data-key="contribution"]')).toContainText("Menahan tutup buku");
+      await expect(october.locator('[data-key="contribution"]').getByRole("link", { name: /Buka Saldo awal/ })).toHaveAttribute("href", "/accounting/opening-balance");
+      await expect(page.locator('[data-testid="month-review-item"][data-level="blocker"]')).toHaveCount(1);
+      await expect(october.locator('[data-key="back_entry_expenses"]')).toContainText("Biaya sebelum 27 Oktober 2026 belum dicatat aplikasi saat itu");
+      await expect(october.locator('[data-key="issues"]').getByRole("link", { name: /Buka Perlu dicek/ })).toHaveAttribute("href", "/accounting/journal?issueMonth=2026-10-01#posting-issues-heading");
+      await expect(october.locator('[data-key="paid_from_unreviewed"]').getByRole("link", { name: /^Biaya/ })).toHaveAttribute("href", "/expenses?from=2026-10-01&to=2026-10-31&paidFrom=unreviewed");
+      await expect(october.locator('[data-key="legacy_without_proof"]').getByRole("link", { name: /Pembelian lama/ })).toHaveAttribute("href", "/purchases/legacy");
+      const november = reviews.nth(1);
+      await expect(november.getByRole("heading", { name: "November 2026" })).toBeVisible();
+      await expect(november.locator('[data-key="contribution"]')).toHaveCount(0);
+      await expect(november.locator('[data-level="blocker"]')).toHaveCount(0);
+
+      // The issues link lands on Perlu dicek for that month.
+      await october.locator('[data-key="issues"]').getByRole("link", { name: /Buka Perlu dicek/ }).click();
+      await expect(page).toHaveURL(/issueMonth=2026-10-01/);
+      await expect(page.getByRole("link", { name: "Tampilkan semua bulan" })).toBeVisible();
+    });
+  }
 });
 
 test("a view-only role sees no manual journal or close buttons; staff without accounting.view are refused", async ({ page }) => {

@@ -3,24 +3,25 @@ import { jakartaDate } from "@ammari/commerce/jakarta-day";
 import { getBooksStart } from "@ammari/accounting/runner";
 import { defaultDb } from "@/lib/db";
 import { requireAllPermissions } from "@/lib/auth/require-all-permissions";
-import { defaultManualJournalDate, MANUAL_JOURNAL_TEMPLATES } from "@/lib/accounting/manual-journal-input";
-import { listJournalAccountChoices } from "@/lib/accounting/manual-journals";
+import { defaultManualJournalDate, MANUAL_JOURNAL_TEMPLATES, resolveManualJournalTemplates } from "@/lib/accounting/manual-journal-input";
+import { listJournalAccountChoices, loadAccountMappingCodes } from "@/lib/accounting/manual-journals";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
-import { ManualJournalForm, type ResolvedTemplate } from "../_components/manual-journal-form";
+import { ManualJournalForm } from "../_components/manual-journal-form";
 
 // "Catat jurnal manual" (docs/plans/accounting.md §5, Session 4): only for what the system does not
 // record. accounting.view + accounting.manage (plan §7); the action re-checks. Templates name their
-// accounts by system key, resolved here to today's codes (the accountant may rename/renumber).
+// accounts by system key or mapping key ("Dibayar dari" through paid_from.*, Prive through
+// received_into.owner_personal; books-from-october.md §5 step 6), resolved here to today's codes (the
+// accountant may rename/renumber or re-map).
 
 export default async function NewManualJournalPage() {
   await requireAllPermissions(["accounting.view", "accounting.manage"]);
-  const [choices, booksStart] = await Promise.all([listJournalAccountChoices(), getBooksStart(defaultDb)]);
+  const [choices, booksStart, mappingCodes] = await Promise.all([listJournalAccountChoices(), getBooksStart(defaultDb), loadAccountMappingCodes()]);
   const bySystemKey = new Map(choices.filter((row) => row.systemKey).map((row) => [row.systemKey as string, row.code]));
-  const templates: ResolvedTemplate[] = MANUAL_JOURNAL_TEMPLATES.flatMap((template) => {
-    const lines = template.lines.map((line) => ({ accountCode: bySystemKey.get(line.systemKey), side: line.side }));
-    if (lines.some((line) => !line.accountCode)) return [];
-    return [{ key: template.key, label: template.label, description: template.description, hint: template.hint, lines: lines as ResolvedTemplate["lines"] }];
-  });
+  // A mapping to an account that is not postable today (inactive) resolves to nothing: left out.
+  const postable = new Set(choices.map((row) => row.code));
+  const byMappingKey = new Map([...mappingCodes].filter(([, code]) => postable.has(code)));
+  const templates = resolveManualJournalTemplates(MANUAL_JOURNAL_TEMPLATES, { bySystemKey, byMappingKey });
 
   return (
     <>

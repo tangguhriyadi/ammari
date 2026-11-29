@@ -10,6 +10,7 @@ import { closePeriod, listPeriods } from "./periods";
 import { cashFlowNonCashNotes, statementNotes } from "./statement-content";
 import { getBalanceSheet, getIncomeStatement } from "./statements";
 import { trialBalanceNotes } from "./trial-balance-content";
+import { postPendingContributionForTest } from "./testing/pre-october";
 
 // Release B of the books-from-October plan (docs/plans/books-from-october.md §4.6, S5) against ammari_test,
 // whose books start is 2026-10-01 after migration 0068:
@@ -59,6 +60,8 @@ describe("close order from October 2026", () => {
   test("October, then November; November before October is refused", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
+      // ammari_test may hold rows from before 1 Oct: October then waits for the contribution (S6).
+      await postPendingContributionForTest(tx, staff.id);
       const listed = await listPeriods(tx, IN_DECEMBER);
       expect(listed.map((row) => [row.month, row.closeRefusal])).toEqual([
         ["2026-10-01", null],
@@ -82,6 +85,8 @@ describe("PPh final from the 2026-10-01 tax row, exemption counted from 1 Januar
   test("October uses the 2026-10-01 row; November's year-to-date includes October; the accrual posts at November's close", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
+      // ammari_test may hold rows from before 1 Oct: October then waits for the contribution (S6).
+      await postPendingContributionForTest(tx, staff.id);
       await journal(tx, staff.id, "2026-10-10", [["1-1101", 300 * JUTA, 0], ["4-1105", 0, 300 * JUTA]]);
       await journal(tx, staff.id, "2026-11-10", [["1-1101", 300 * JUTA, 0], ["4-1105", 0, 300 * JUTA]]);
 
@@ -139,6 +144,9 @@ describe("2026: a short first book year, October to December (Q-7)", () => {
   test("closing December 2026 posts year_close 2026: P&L into Saldo laba, Prive into Modal pemilik; Laba rugi Oct-Dec unchanged", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
+      // ammari_test may hold rows from before 1 Oct: October then waits for the contribution (S6).
+      await postPendingContributionForTest(tx, staff.id);
+      const capitalBefore = await balance(tx, "3-1001", "2026-12-31");
       await journal(tx, staff.id, "2026-10-12", [["1-1101", 1 * JUTA, 0], ["4-1105", 0, 1 * JUTA]]);
       await journal(tx, staff.id, "2026-11-20", [["6-2101", 300_000, 0], ["1-1101", 0, 300_000]]);
       await journal(tx, staff.id, "2026-12-05", [["3-1002", 100_000, 0], ["1-1101", 0, 100_000]]);
@@ -154,7 +162,7 @@ describe("2026: a short first book year, October to December (Q-7)", () => {
       for (const code of ["4-1105", "6-2101", "3-1002"]) expect(await balance(tx, code, "2026-12-31"), code).toBe(0);
       // Below the exemption: no PPh. Result 1.000.000 − 300.000 into Saldo laba; Prive 100.000 into Modal.
       expect(await balance(tx, "3-2001", "2026-12-31")).toBe(-700_000);
-      expect(await balance(tx, "3-1001", "2026-12-31")).toBe(100_000);
+      expect(await balance(tx, "3-1001", "2026-12-31") - capitalBefore).toBe(100_000);
       const statement = await getIncomeStatement({ from: "2026-10-01", to: "2026-12-31" }, "total", tx);
       expect(statement.statement.figures.netIncome).toEqual([700_000]);
       // The Neraca of 31 Dec 2026 still balances after the close, with no unclosed result left.

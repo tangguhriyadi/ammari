@@ -8,6 +8,7 @@ import { fiscalPeriods, postingIssues, staffUsers } from "@ammari/db/schema";
 import { ActionError, FieldError } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
+import { isContributionPending } from "./opening-balance";
 import { postPeriodCloseJournals, pphFinalWarning, proposePphFinalFor } from "./period-close-postings";
 import type { PphFinalProposal } from "@ammari/accounting";
 import {
@@ -49,6 +50,9 @@ import {
 // month, so there is no multi-month close). A future multi-month close must take the months' locks
 // in ascending order and post its closing entries before setting status = 'closed': two closers
 // that each already hold a shared lock on the same month would otherwise deadlock (Postgres aborts one).
+//
+// S6 (books-from-october.md §5 step 4): October 2026, the books' first month, cannot close while the
+// Saldo awal proposal is non-empty and no "Setoran modal barang 1 Oktober 2026" journal is active.
 //
 // Reopening: only a closed month, newest first (period-rules.ts), with a written reason (the 0049 trigger also refuses a reopen
 // without a new stamp and reason); clears the close override.
@@ -128,7 +132,7 @@ export function estimatedFeesWarning(found: { count: number; orderNos: string[] 
 }
 
 /** D-20: the PPh final setting in force for the month has ended (or there is none). TikTok fees still
- * estimated (Q9). (The 1 Oct in-kind contribution's October blocker is S6, books-from-october.md §5.) */
+ * estimated (Q9). (The 1 Oct contribution's October blocker is a refusal, periodCloseRefusal.) */
 async function periodWarnings(db: Database, month: string): Promise<{ warnings: string[]; proposal: PphFinalProposal | null }> {
   const warnings: string[] = [];
   const estimateWarning = estimatedFeesWarning(await tiktokOrdersOnEstimatedFees(db, month));
@@ -162,6 +166,8 @@ export async function listPeriods(db: Database = defaultDb, now: Date = new Date
   const closedMonths = new Set(rows.filter((row) => row.status === "closed").map((row) => row.month));
 
   const months = periodMonthsToShow(today, booksStart);
+  // Only the books' first month waits for the 1 Oct contribution (books-from-october.md §5 step 4).
+  const contributionPending = !closedMonths.has(booksStart) && (await isContributionPending(db));
   return Promise.all(
     months.map(async (month): Promise<PeriodRow> => {
       const row = byMonth.get(month);
@@ -181,7 +187,7 @@ export async function listPeriods(db: Database = defaultDb, now: Date = new Date
         warnings,
         pphFinal,
         closesYear: month.slice(5, 7) === "12",
-        closeRefusal: status === "closed" ? null : periodCloseRefusal(month, today, closedMonths, booksStart),
+        closeRefusal: status === "closed" ? null : periodCloseRefusal(month, today, closedMonths, booksStart, { contributionPending }),
         closedAt: row?.closedAt ?? null,
         closedByName: row?.closedByName ?? null,
         closeOverrideReason: row?.closeOverrideReason ?? null,
@@ -213,8 +219,11 @@ export async function closePeriod(month: string, overrideReason: string | null, 
     await tx.insert(fiscalPeriods).values({ month }).onConflictDoNothing();
     const [before] = await tx.select().from(fiscalPeriods).where(eq(fiscalPeriods.month, month)).for("update");
     if (!before) throw new Error(`fiscal period ${month} missing after insert`);
-    // Re-read after the locks: a concurrent close or reopen of an earlier month is seen.
-    const refusal = periodCloseRefusal(month, today, await loadClosedMonths(tx), booksStart);
+    // Re-read after the locks: a concurrent close or reopen of an earlier month is seen. The books'
+    // first month also waits for the 1 Oct contribution: posting it inserts into this month, so it
+    // holds this month's lock shared and either committed before this read or waits for the close.
+    const contributionPending = month === booksStart && (await isContributionPending(tx));
+    const refusal = periodCloseRefusal(month, today, await loadClosedMonths(tx), booksStart, { contributionPending });
     if (refusal) throw new ActionError(refusal);
 
     const [openIssueCount, totals, { warnings }] = await Promise.all([countOpenIssues(tx, month, booksStart), trialBalanceTotals(tx, month, booksStart), periodWarnings(tx, month)]);

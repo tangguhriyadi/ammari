@@ -6,26 +6,23 @@ import { useId, useRef, useState, useTransition } from "react";
 import { Button, Dialog, Input, Label, Select, Textarea, useToast } from "@ammari/ui";
 import { formatRupiah } from "@ammari/ui/lib";
 import { parseRupiah } from "@/lib/products/money";
+import type { ResolvedTemplate, ResolvedTemplateOption } from "@/lib/accounting/manual-journal-input";
 import { PRIVATE_UPLOAD_ACCEPT } from "@/lib/supplier-payments/messages";
 import { postManualJournalAction } from "../actions";
 
 // "Catat jurnal manual" (docs/plans/accounting.md §5, Session 4): date, description, two or more
 // lines (account, debit OR credit, memo), an optional attachment, and prefills for the recurring
-// entries (top-up Biteship, penarikan saldo, koreksi refund lewat Midtrans...). The totals are shown
-// live; the server validates everything again (lib/accounting/manual-journal-input.ts).
+// entries (top-up Biteship, penarikan saldo, koreksi refund lewat Midtrans...). A template with a
+// choice (top-up Biteship's "Dibayar dari", the marketplace withdrawal's balance; books-from-october.md
+// §5 step 6) leaves the lines that depend on it blank until an option is picked; an option not yet
+// available on the journal's date (Bank Ammari before 9 Oct 2026) is disabled with its reason. The
+// totals are shown live; the server validates everything again (lib/accounting/manual-journal-input.ts).
 
 export interface AccountChoice {
   code: string;
   name: string;
 }
 
-export interface ResolvedTemplate {
-  key: string;
-  label: string;
-  description: string;
-  hint: string;
-  lines: { accountCode: string; side: "debit" | "credit" }[];
-}
 
 interface LineState {
   id: number;
@@ -55,6 +52,10 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
   const [templateHint, setTemplateHint] = useState<string | null>(null);
   // A template replaces the lines and the description: confirmed first when something was typed.
   const [pendingTemplate, setPendingTemplate] = useState<ResolvedTemplate | null>(null);
+  // The applied template's choice and the picked option (null = none yet: no silent default).
+  // `dependent`: the rows (by id) whose account the choice decides, with their position in the template.
+  const [activeChoice, setActiveChoice] = useState<{ template: ResolvedTemplate; value: string | null; dependent: { id: number; index: number }[] } | null>(null);
+  const [choiceError, setChoiceError] = useState<string | null>(null);
   const [attachment, setAttachment] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -68,14 +69,45 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
   const pristine = description.trim() === "" && lines.every((line) => line.accountCode === "" && line.debit.trim() === "" && line.credit.trim() === "" && line.memo.trim() === "");
 
   function applyTemplate(template: ResolvedTemplate) {
-    const ids = takeIds(template.lines.length);
+    const options = template.choice?.options ?? [];
+    // A line every option agrees on is filled; the others wait for the choice.
+    const shape = template.lines ?? options[0]?.lines ?? [];
+    const ids = takeIds(shape.length);
     setDescription(template.description);
     setTemplateHint(template.hint);
-    setLines(template.lines.map((line, index) => blankLine(ids[index]!, line.accountCode)));
+    const agreed = shape.map((line, index) => options.every((option) => option.lines[index]?.accountCode === line.accountCode));
+    setLines(shape.map((line, index) => blankLine(ids[index]!, agreed[index] ? line.accountCode : "")));
+    setActiveChoice(template.choice ? { template, value: null, dependent: shape.flatMap((_, index) => (agreed[index] ? [] : [{ id: ids[index]!, index }])) } : null);
+    setChoiceError(null);
     setFieldErrors({});
     setError(null);
     setPendingTemplate(null);
   }
+
+  /** Fills the rows the choice decides (found by id, so rows added or removed since stay untouched). */
+  function chooseOption(option: ResolvedTemplateOption | null) {
+    const dependent = activeChoice?.dependent ?? [];
+    setLines((previous) =>
+      previous.map((line) => {
+        const slot = dependent.find((entry) => entry.id === line.id);
+        if (!slot) return line;
+        return { ...line, accountCode: option ? (option.lines[slot.index]?.accountCode ?? "") : "" };
+      }),
+    );
+    setActiveChoice((current) => (current ? { ...current, value: option?.value ?? null } : current));
+    setChoiceError(null);
+    setFieldErrors({});
+  }
+
+  /** A new date may make the picked option unavailable (Bank Ammari before 9 Oct 2026): it is then
+   * un-picked and its accounts cleared, never kept out of sight. */
+  function changeDate(next: string) {
+    setEntryDate(next);
+    const picked = activeChoice?.template.choice?.options.find((option) => option.value === activeChoice.value);
+    if (picked && picked.availableFrom !== null && next !== "" && next < picked.availableFrom) chooseOption(null);
+  }
+
+  const optionUnavailable = (option: ResolvedTemplateOption) => option.availableFrom !== null && entryDate !== "" && entryDate < option.availableFrom;
 
   function chooseTemplate(template: ResolvedTemplate) {
     if (pristine) applyTemplate(template);
@@ -101,6 +133,10 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
 
   function handleSubmit() {
     if (saving || done) return;
+    if (activeChoice && activeChoice.value === null && activeChoice.dependent.length > 0) {
+      setChoiceError(`Pilih ${activeChoice.template.choice?.label ?? "pilihan"} dulu.`);
+      return;
+    }
     setError(null);
     setFieldErrors({});
     const formData = new FormData();
@@ -141,6 +177,48 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
             ))}
           </div>
           {templateHint && <p className="text-sm text-neutral-600">{templateHint}</p>}
+          {activeChoice?.template.choice && (
+            <fieldset className="flex flex-col gap-1" disabled={saving} data-testid="template-choice">
+              <legend className="text-sm font-medium text-neutral-900">
+                {activeChoice.template.choice.label}
+                <span aria-hidden="true" className="ml-0.5 text-danger-700">
+                  *
+                </span>
+              </legend>
+              {activeChoice.template.choice.options.map((option) => {
+                const unavailable = optionUnavailable(option);
+                const hintId = `${formId}-choice-${option.value}-hint`;
+                return (
+                  <div key={option.value} className="flex flex-col">
+                    <label className={`flex min-h-11 items-center gap-3 text-base ${unavailable ? "text-neutral-500" : "text-neutral-900"}`}>
+                      <input
+                        type="radio"
+                        name={`${formId}-template-choice`}
+                        value={option.value}
+                        checked={!unavailable && activeChoice.value === option.value}
+                        onChange={() => chooseOption(option)}
+                        disabled={unavailable}
+                        required
+                        aria-describedby={unavailable && option.unavailableHint ? hintId : undefined}
+                        className="size-5 shrink-0 accent-brand"
+                      />
+                      <span>{option.label}</span>
+                    </label>
+                    {unavailable && option.unavailableHint && (
+                      <p id={hintId} className="text-sm text-neutral-600">
+                        {option.unavailableHint}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+              {choiceError && (
+                <p role="alert" className="text-sm text-danger-700">
+                  {choiceError}
+                </p>
+              )}
+            </fieldset>
+          )}
         </section>
       )}
 
@@ -149,7 +227,7 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
           <Label htmlFor={`${formId}-date`} required>
             Tanggal
           </Label>
-          <Input id={`${formId}-date`} type="date" value={entryDate} onChange={(event) => setEntryDate(event.target.value)} error={fieldErrors.entryDate} required disabled={saving} />
+          <Input id={`${formId}-date`} type="date" value={entryDate} onChange={(event) => changeDate(event.target.value)} error={fieldErrors.entryDate} required disabled={saving} />
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={`${formId}-description`} required>
