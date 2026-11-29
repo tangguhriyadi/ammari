@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { bigint, boolean, check, customType, index, integer, jsonb, pgTable, primaryKey, smallint, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { productVariants } from "./catalog";
 import { checkArraySubset, checkIn, createdAtOnly, timestamps } from "./columns";
-import { ACCOUNTING_TRIAL_MONTH } from "./constants";
+import { ACCOUNTING_TRIAL_MONTH, RECEIVED_INTO_DESTINATIONS, type ReceivedIntoDestination } from "./constants";
 import { orders } from "./orders";
 import { staffUsers } from "./rbac";
 
@@ -652,6 +652,38 @@ export const tiktokPayouts = pgTable(
     check("tiktok_payouts_last4_check", sql`${table.bankAccountLast4} is null or ${table.bankAccountLast4} ~ '^[0-9]{4}$'`),
     index("tiktok_payouts_paid_time_idx").on(table.paidTime),
     index("tiktok_payouts_latest_snapshot_id_idx").on(table.latestSnapshotId),
+  ],
+);
+
+/** A TikTok payout that went to the owner's personal account instead of Bank Ammari (Q-2, migration
+ * 0067, docs/plans/books-from-october.md §3.2): a payout with an active row posts Dr Prive
+ * (`received_into.owner_personal`, 3-1002) instead of `cash.tiktok_payout` (from S4). At most one active
+ * row per payout. Append-only except the removal stamp ("Batalkan"), set once; a removed row stays as
+ * history and the payout may be marked again. Adding and removing are refused once the payout's month
+ * (the Jakarta date of paid_time, else create_time, as rule M3 dates it) is closed, and DELETE always
+ * (tiktok_payout_destinations_guard, hand-authored in 0067). */
+export const tiktokPayoutDestinations = pgTable(
+  "tiktok_payout_destinations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    paymentId: text("payment_id")
+      .notNull()
+      .references(() => tiktokPayouts.paymentId, { onDelete: "restrict", onUpdate: "restrict" }),
+    destination: text("destination").$type<ReceivedIntoDestination>().notNull(),
+    setAt: timestamp("set_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    setByStaffUserId: uuid("set_by_staff_user_id")
+      .notNull()
+      .references(() => staffUsers.id, { onDelete: "restrict" }),
+    removedAt: timestamp("removed_at", { withTimezone: true, mode: "date" }),
+    removedByStaffUserId: uuid("removed_by_staff_user_id").references(() => staffUsers.id, { onDelete: "restrict" }),
+  },
+  (table) => [
+    uniqueIndex("tiktok_payout_destinations_active_payment_id_key").on(table.paymentId).where(sql`${table.removedAt} is null`),
+    index("tiktok_payout_destinations_payment_id_idx").on(table.paymentId),
+    index("tiktok_payout_destinations_set_by_staff_user_id_idx").on(table.setByStaffUserId),
+    index("tiktok_payout_destinations_removed_by_staff_user_id_idx").on(table.removedByStaffUserId),
+    check("tiktok_payout_destinations_destination_check", checkIn(table.destination, RECEIVED_INTO_DESTINATIONS)),
+    check("tiktok_payout_destinations_removed_pair_check", sql`(${table.removedAt} is null) = (${table.removedByStaffUserId} is null)`),
   ],
 );
 

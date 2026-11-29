@@ -596,6 +596,39 @@ export const ACCOUNTING_BOOKS_FLOOR = "2026-10-01";
 /** The last day of the trial month (D-22). */
 export const ACCOUNTING_TRIAL_MONTH_END = "2026-12-31";
 
+/** "Dibayar dari" (docs/plans/books-from-october.md §3.2, migration 0067): where the money of a
+ * money-out record (expense, ad, PO payment, production payment, legacy purchase) came from. Each
+ * posts through its `paid_from.<source>` mapping key: `bank` → 1-1201 Bank Ammari, `cash` → 1-1101 Kas
+ * tunai, `owner_personal` → 3-1001 Modal pemilik (a capital contribution, not a loan, Q-1). NULL on a
+ * record = nobody chose yet (a posting issue from S4, never a silent default, A6). The method and the
+ * source need not agree (Q-10); only a `platform_balance` expense never has one. */
+export const PAID_FROM_SOURCES = ["bank", "cash", "owner_personal"] as const;
+export type PaidFromSource = (typeof PAID_FROM_SOURCES)[number];
+
+/** The mapping key each "Dibayar dari" source posts through (migration 0067). */
+export const PAID_FROM_MAPPING_KEYS = {
+  bank: "paid_from.bank",
+  cash: "paid_from.cash",
+  owner_personal: "paid_from.owner_personal",
+} as const satisfies Record<PaidFromSource, string>;
+
+/** Money received into the owner's personal account instead of a business account (Q-2): a
+ * manual-order payment (`order_manual_payments.received_into`) or a TikTok payout
+ * (`tiktok_payout_destinations.destination`). Posts Dr `received_into.owner_personal` → 3-1002 Prive. */
+export const RECEIVED_INTO_DESTINATIONS = ["owner_personal"] as const;
+export type ReceivedIntoDestination = (typeof RECEIVED_INTO_DESTINATIONS)[number];
+
+export const RECEIVED_INTO_OWNER_PERSONAL_MAPPING_KEY = "received_into.owner_personal";
+
+/** The business bank account (1-1201 "Bank Ammari") was opened on 9 October 2026 (Q-12): nothing
+ * dated earlier can have been paid from or into it. Enforced by migration 0067's triggers. */
+export const BANK_AMMARI_OPENED_ON = "2026-10-09";
+export const BANK_AMMARI_ACCOUNT_CODE = "1-1201";
+
+/** Migration 0067's backfill set "Dana pribadi pemilik" on every money-out record dated before this
+ * day (A3: Oct-Nov were paid from the owner's personal account); records dated from it stay NULL. */
+export const PAID_FROM_BACKFILL_BEFORE = "2026-12-01";
+
 /** How a manual order (WhatsApp, Instagram, offline, manual web) was paid (D-3, migration 0053).
  * "card" is a debit card (D-18). No credit option: a manual order is always paid before it ships. */
 export const MANUAL_ORDER_PAYMENT_METHODS = ["cash", "transfer", "card"] as const;

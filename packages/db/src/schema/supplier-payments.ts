@@ -1,13 +1,15 @@
 import { sql } from "drizzle-orm";
 import { bigint, check, date, foreignKey, index, integer, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
-import { purchases, productionBatches, suppliers } from "./catalog";
+import { accessoryMovements, fabricStockMovements, purchases, productionBatches, suppliers } from "./catalog";
 import { checkIn, createdAtOnly } from "./columns";
 import {
+  PAID_FROM_SOURCES,
   PRIVATE_FILE_CONTENT_TYPES,
   PRIVATE_FILE_PURPOSES,
   PURCHASE_ATTACHMENT_KINDS,
   SUPPLIER_PAYMENT_METHODS,
   SUPPLIER_PAYMENT_TARGET_TYPES,
+  type PaidFromSource,
   type PrivateFileContentType,
   type PrivateFilePurpose,
   type PurchaseAttachmentKind,
@@ -19,7 +21,8 @@ import { staffUsers } from "./rbac";
 // ---------- Supplier payments with mandatory proof — migration 0038 ----------
 // docs/plans/purchase-payments.md §4, session S1. All three tables are append-only, enforced by
 // hand-authored triggers in 0038: private_files can never change or be deleted, and a payment or
-// attachment can only gain its void stamp, once. Payment status (Belum bayar / DP / Lunas) is
+// attachment can only gain its void stamp, once (a payment also its "Dibayar dari" triple since 0067,
+// prevent_money_out_mutation). Payment status (Belum bayar / DP / Lunas) is
 // never stored; it is derived from the amount due and the non-voided payments
 // (apps/admin/src/lib/supplier-payments/status.ts).
 
@@ -104,6 +107,11 @@ export const supplierPayments = pgTable(
     voidedAt: timestamp("voided_at", { withTimezone: true, mode: "date" }),
     voidedByStaffUserId: uuid("voided_by_staff_user_id").references(() => staffUsers.id, { onDelete: "restrict" }),
     voidReason: text("void_reason"),
+    // Migration 0067, "Dibayar dari" (docs/plans/books-from-october.md §3.2): same three columns and
+    // rules as business_expenses (NULL = not chosen yet; set_by NULL with a value = 0067's backfill).
+    paidFrom: text("paid_from").$type<PaidFromSource>(),
+    paidFromSetAt: timestamp("paid_from_set_at", { withTimezone: true, mode: "date" }),
+    paidFromSetByStaffUserId: uuid("paid_from_set_by_staff_user_id").references(() => staffUsers.id, { onDelete: "restrict" }),
     // = recorded_at.
     ...createdAtOnly(),
   },
@@ -114,6 +122,7 @@ export const supplierPayments = pgTable(
     index("supplier_payments_paid_at_idx").on(table.paidAt.desc()),
     index("supplier_payments_recorded_by_staff_user_id_idx").on(table.recordedByStaffUserId),
     index("supplier_payments_voided_by_staff_user_id_idx").on(table.voidedByStaffUserId),
+    index("supplier_payments_paid_from_set_by_staff_user_id_idx").on(table.paidFromSetByStaffUserId),
     foreignKey({
       columns: [table.purchaseId, table.supplierId],
       foreignColumns: [purchases.id, purchases.supplierId],
@@ -143,6 +152,11 @@ export const supplierPayments = pgTable(
     ),
     check("supplier_payments_amount_check", sql`${table.amount} > 0`),
     check("supplier_payments_method_check", checkIn(table.method, SUPPLIER_PAYMENT_METHODS)),
+    check("supplier_payments_paid_from_check", sql`${table.paidFrom} is null or ${checkIn(table.paidFrom, PAID_FROM_SOURCES)}`),
+    check(
+      "supplier_payments_paid_from_stamp_check",
+      sql`(${table.paidFrom} is null) = (${table.paidFromSetAt} is null) and (${table.paidFrom} is not null or ${table.paidFromSetByStaffUserId} is null)`,
+    ),
     check("supplier_payments_proof_file_purpose_check", sql`${table.proofFilePurpose} = 'payment_proof'`),
     // All three void columns or none, and a reason is never blank (purchases_reopened_triple_check idiom).
     check(
@@ -191,5 +205,37 @@ export const purchaseAttachments = pgTable(
       "purchase_attachments_voided_triple_check",
       sql`num_nonnulls(${table.voidedAt}, ${table.voidedByStaffUserId}, ${table.voidReason}) in (0, 3) and (${table.voidReason} is null or btrim(${table.voidReason}) <> '')`,
     ),
+  ],
+);
+
+// ---------- "Dibayar dari" of a legacy purchase — migration 0067 ----------
+// docs/plans/books-from-october.md §3.2. A legacy purchase (a pre-PO raw purchase: a `type = 'purchase'`
+// row of fabric_stock_movements / accessory_movements whose ref_type is not 'goods_receipt', read-only
+// history since 0024) lives in a stock ledger that must not grow payment columns, so its funding source
+// is one row here. Exactly one target; the legacy_purchase_funding_guard trigger (hand-authored in 0067)
+// refuses a target that is not a legacy purchase row, "Bank Ammari" for a purchase dated before
+// 2026-10-09, a change of the source once the purchase is voided or its month is closed, any change of
+// the target, and DELETE. 0067 backfilled one row (owner_personal, set_by NULL) per legacy purchase
+// dated before 1 Dec 2026, voided ones included.
+export const legacyPurchaseFunding = pgTable(
+  "legacy_purchase_funding",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    fabricStockMovementId: uuid("fabric_stock_movement_id")
+      .unique()
+      .references(() => fabricStockMovements.id, { onDelete: "restrict", onUpdate: "restrict" }),
+    accessoryMovementId: uuid("accessory_movement_id")
+      .unique()
+      .references(() => accessoryMovements.id, { onDelete: "restrict", onUpdate: "restrict" }),
+    paidFrom: text("paid_from").$type<PaidFromSource>().notNull(),
+    setAt: timestamp("set_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    // NULL = set by 0067's backfill ("Default, belum diperiksa").
+    setByStaffUserId: uuid("set_by_staff_user_id").references(() => staffUsers.id, { onDelete: "restrict" }),
+    ...createdAtOnly(),
+  },
+  (table) => [
+    index("legacy_purchase_funding_set_by_staff_user_id_idx").on(table.setByStaffUserId),
+    check("legacy_purchase_funding_exactly_one_target_check", sql`num_nonnulls(${table.fabricStockMovementId}, ${table.accessoryMovementId}) = 1`),
+    check("legacy_purchase_funding_paid_from_check", checkIn(table.paidFrom, PAID_FROM_SOURCES)),
   ],
 );

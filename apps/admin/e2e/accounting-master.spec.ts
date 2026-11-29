@@ -56,7 +56,7 @@ test("Data Master Akun: Kas & Bank, add a second bank as a sub-account, rename, 
   await loginAs(page, E2E_ACCOUNTING_MASTER_EMAIL);
 
   for (const layout of [MOBILE, DESKTOP]) {
-    await test.step(`${layout.label}: Kas & Bank is Kas tunai and Bank utama (D-17)`, async () => {
+    await test.step(`${layout.label}: Kas & Bank is Kas tunai and Bank Ammari (D-17)`, async () => {
       await page.setViewportSize(layout.viewport);
       await checkCashBank(page, layout, ["1-1101", "1-1201"]);
       // The full list holds the system inventory account, marked Sistem.

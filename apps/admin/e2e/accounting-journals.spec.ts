@@ -75,7 +75,7 @@ async function createAndReverse(page: Page, layout: Layout): Promise<void> {
   await expect(entry).toContainText("Manual");
   await expect(entry).toContainText("Uji coba");
   await expect(entry).toContainText("1-1603 Saldo Biteship (uang muka ongkir)");
-  await expect(entry).toContainText("1-1201 Bank utama");
+  await expect(entry).toContainText("1-1201 Bank Ammari");
   await expect(entry).toContainText(`Rp ${layout.amount}`);
   await expect(entry).toContainText("14 Des 2026");
   const hidden = page.locator(layout.hiddenJournalRow).filter({ hasText: `Top-up Saldo Biteship ${layout.tag}` });

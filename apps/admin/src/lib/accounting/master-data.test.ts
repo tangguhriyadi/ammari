@@ -42,10 +42,10 @@ async function postLine(tx: TestTx, accountCode: string) {
 }
 
 describe("accounts", () => {
-  test("Kas & Bank today is exactly Kas tunai and Bank utama (D-17)", async () => {
+  test("Kas & Bank today is exactly Kas tunai and Bank Ammari (D-17)", async () => {
     await withRollback(async (tx) => {
       expect(cashBankAccounts(await listAccounts(tx)).map((row) => `${row.code} ${row.name}`)).toEqual(
-        expect.arrayContaining(["1-1101 Kas tunai", "1-1201 Bank utama"]),
+        expect.arrayContaining(["1-1101 Kas tunai", "1-1201 Bank Ammari"]),
       );
       const codes = cashBankAccounts(await listAccounts(tx)).map((row) => row.code);
       expect(codes.every((code) => /^1-1[12]/.test(code))).toBe(true);

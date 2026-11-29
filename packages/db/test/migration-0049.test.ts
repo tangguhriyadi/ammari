@@ -4,7 +4,7 @@ import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, describe, expect, test } from "vitest";
-import { CASH_FLOW_GROUP_BEFORE_0054, CHART_OF_ACCOUNTS, DEFAULT_ACCOUNT_MAPPINGS, INITIAL_TAX_SETTING, systemAccountCode } from "../src/accounting/chart-of-accounts";
+import { ACCOUNT_NAME_BEFORE_0067, CASH_FLOW_GROUP_BEFORE_0054, CHART_OF_ACCOUNTS, DEFAULT_ACCOUNT_MAPPINGS, INITIAL_TAX_SETTING, systemAccountCode } from "../src/accounting/chart-of-accounts";
 import { CHANNEL_IDS, DEFAULT_EXPENSE_CATEGORIES } from "../src/schema/constants";
 import { ownerDefaultPermissionKeys, PERMISSIONS, PREDEFINED_ROLES, superAdminDefaultPermissionKeys } from "../src/rbac/permissions";
 import { seed } from "../src/seed";
@@ -56,7 +56,8 @@ const grantsSql = (client: Client) => client`
 function expectedAccounts(source: "0049" | "seed" = "0049") {
   return CHART_OF_ACCOUNTS.map((account) => ({
     code: account.code,
-    name: account.name,
+    // As 0049 seeded it (0067 later renamed 1-1201); seed.ts inserts today's name.
+    name: (source === "0049" ? ACCOUNT_NAME_BEFORE_0067[account.code] : undefined) ?? account.name,
     type: account.type,
     normal_balance: account.normalBalance,
     parent_code: account.parentCode,

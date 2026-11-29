@@ -4,12 +4,14 @@ import { checkIn, citext, createdAtOnly, timestamps } from "./columns";
 import {
   BUSINESS_EXPENSE_METHODS,
   EXPENSE_CATEGORY_KINDS,
+  PAID_FROM_SOURCES,
   RESERVED_EXPENSE_CATEGORY_CODE,
   RESERVED_EXPENSE_CATEGORY_NAME,
   type BusinessExpenseCategory,
   type BusinessExpenseMethod,
   type ChannelId,
   type ExpenseCategoryKind,
+  type PaidFromSource,
   type PrivateFilePurpose,
 } from "./constants";
 import { channels } from "./orders";
@@ -98,8 +100,10 @@ export const expenseItems = pgTable(
 // ---------- Iklan & Biaya — migration 0042 ----------
 // docs/plans/growth.md §3. One row per ad or operating expense actually paid, with a REQUIRED
 // proof in the private bucket. Append-only like supplier_payments: the hand-authored trigger in
-// 0042 (prevent_voidable_record_mutation, shared with 0038) refuses DELETE and any UPDATE except
-// the one-time void stamp. Not the never-used `expenses` table from migration 0000 (plan G1).
+// 0042 (prevent_voidable_record_mutation, shared with 0038; prevent_money_out_mutation since 0067)
+// refuses DELETE and any UPDATE except the one-time void stamp and the "Dibayar dari" triple (NULL ->
+// value any time; a change only while not voided and the month is open). Not the never-used
+// `expenses` table from migration 0000 (plan G1).
 
 export const businessExpenses = pgTable(
   "business_expenses",
@@ -140,6 +144,12 @@ export const businessExpenses = pgTable(
     voidedAt: timestamp("voided_at", { withTimezone: true, mode: "date" }),
     voidedByStaffUserId: uuid("voided_by_staff_user_id").references(() => staffUsers.id, { onDelete: "restrict" }),
     voidReason: text("void_reason"),
+    // Migration 0067, "Dibayar dari" (docs/plans/books-from-october.md §3.2). NULL = not chosen yet
+    // (always NULL for a platform_balance expense). paid_from_set_by NULL with a value = set by 0067's
+    // backfill ("Default, belum diperiksa"). Changed only as prevent_money_out_mutation allows.
+    paidFrom: text("paid_from").$type<PaidFromSource>(),
+    paidFromSetAt: timestamp("paid_from_set_at", { withTimezone: true, mode: "date" }),
+    paidFromSetByStaffUserId: uuid("paid_from_set_by_staff_user_id").references(() => staffUsers.id, { onDelete: "restrict" }),
     // = recorded_at.
     ...createdAtOnly(),
   },
@@ -152,6 +162,7 @@ export const businessExpenses = pgTable(
     index("business_expenses_recorded_by_staff_user_id_idx").on(table.recordedByStaffUserId),
     index("business_expenses_voided_by_staff_user_id_idx").on(table.voidedByStaffUserId),
     index("business_expenses_item_id_idx").on(table.itemId),
+    index("business_expenses_paid_from_set_by_staff_user_id_idx").on(table.paidFromSetByStaffUserId),
     // MATCH SIMPLE: a NULL item_id skips the check.
     foreignKey({
       columns: [table.itemId, table.category],
@@ -177,6 +188,15 @@ export const businessExpenses = pgTable(
     // "Lainnya" says what it was (owner answer Q1).
     check("business_expenses_other_note_check", sql`${table.category} <> 'other' or ${table.note} is not null`),
     check("business_expenses_proof_file_purpose_check", sql`${table.proofFilePurpose} = 'expense_proof'`),
+    check("business_expenses_paid_from_check", sql`${table.paidFrom} is null or ${checkIn(table.paidFrom, PAID_FROM_SOURCES)}`),
+    // A chosen source carries when it was chosen; who chose it is NULL only for 0067's backfill.
+    check(
+      "business_expenses_paid_from_stamp_check",
+      sql`(${table.paidFrom} is null) = (${table.paidFromSetAt} is null) and (${table.paidFrom} is not null or ${table.paidFromSetByStaffUserId} is null)`,
+    ),
+    // The one structural pairing (Q-10): money paid from a marketplace balance never left Bank, Kas or
+    // the owner. Every other method goes with any source (unusual pairs only warn in the app).
+    check("business_expenses_platform_balance_paid_from_check", sql`${table.method} <> 'platform_balance' or ${table.paidFrom} is null`),
     check(
       "business_expenses_voided_triple_check",
       sql`num_nonnulls(${table.voidedAt}, ${table.voidedByStaffUserId}, ${table.voidReason}) in (0, 3) and (${table.voidReason} is null or btrim(${table.voidReason}) <> '')`,

@@ -74,7 +74,7 @@ test("a staffer creates a manual order with its payment, stock decreases, cancel
 
   // The order page shows the payment record.
   await expect(page.getByTestId("manual-payment-method")).toHaveText("Kartu debit");
-  await expect(page.getByTestId("manual-payment-account")).toHaveText("Bank utama");
+  await expect(page.getByTestId("manual-payment-account")).toHaveText("Bank Ammari");
 
   // 4. The order detail shows "Siap Kirim" and the snapshotted HPP (Rp 200.000/pcs, from the
   // batch posted above) — this session has finance.view_profit, so cost isn't stripped.

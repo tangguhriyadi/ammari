@@ -43,7 +43,7 @@ const ROWS: readonly Row[] = [
   ["1-1100", "Kas", "asset", "1-1000", { header: true }],
   ["1-1101", "Kas tunai", "asset", "1-1100", { systemKey: "cash.on_hand", cashFlow: "cash" }],
   ["1-1200", "Bank", "asset", "1-1000", { header: true }],
-  ["1-1201", "Bank utama", "asset", "1-1200", { systemKey: "bank.main", cashFlow: "cash" }],
+  ["1-1201", "Bank Ammari", "asset", "1-1200", { systemKey: "bank.main", cashFlow: "cash" }],
   ["1-1300", "Saldo pembayaran & marketplace", "asset", "1-1000", { header: true }],
   ["1-1301", "Piutang Midtrans", "asset", "1-1300", { systemKey: "receivable.midtrans" }],
   ["1-1302", "Saldo Penjual Shopee", "asset", "1-1300", { systemKey: "seller_balance.shopee" }],
@@ -168,6 +168,13 @@ export const CASH_FLOW_GROUP_BEFORE_0054: Readonly<Record<string, CashFlowGroup>
   "1-1305": "cash",
 };
 
+/** Names 0049 seeded that a later migration renamed (only where the accountant had not renamed them
+ * yet): 0067 renamed 1-1201 to "Bank Ammari" (books-from-october.md §3.2, Q-12). The migration tests
+ * read this. */
+export const ACCOUNT_NAME_BEFORE_0067: Readonly<Record<string, string>> = {
+  "1-1201": "Bank utama",
+};
+
 export function systemAccountCode(systemKey: string): string {
   const account = CHART_OF_ACCOUNTS.find((row) => row.systemKey === systemKey);
   if (!account) throw new Error(`unknown system account key "${systemKey}"`);
@@ -289,3 +296,15 @@ export const DEFAULT_ACCUMULATED_DEPRECIATION_ACCOUNT: Readonly<Record<string, s
   "1-2103": "1-2193",
   "1-2104": "1-2194",
 };
+
+/** "Dibayar dari" and money received into a personal account (migration 0067,
+ * docs/plans/books-from-october.md §3.2): Bank Ammari and Kas tunai for the business's own money,
+ * 3-1001 Modal pemilik for what the owner paid from a personal account (a capital contribution, not a
+ * loan, Q-1), 3-1002 Prive for money received into the owner's personal account (Q-2). Separate from
+ * DEFAULT_ACCOUNT_MAPPINGS (which migration-0049.test.ts pins to 0049's rows). */
+export const FUNDING_ACCOUNT_MAPPINGS: readonly AccountMappingSeed[] = [
+  { mappingKey: "paid_from.bank", accountCode: "1-1201" },
+  { mappingKey: "paid_from.cash", accountCode: "1-1101" },
+  { mappingKey: "paid_from.owner_personal", accountCode: "3-1001" },
+  { mappingKey: "received_into.owner_personal", accountCode: "3-1002" },
+];

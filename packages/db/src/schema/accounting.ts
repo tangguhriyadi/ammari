@@ -32,6 +32,7 @@ import {
   MANUAL_ORDER_PAYMENT_METHODS,
   POSTING_RUN_STATUSES,
   POSTING_RUN_TRIGGERS,
+  RECEIVED_INTO_DESTINATIONS,
   TAXPAYER_TYPES,
   type AccountNormalBalance,
   type AccountType,
@@ -43,6 +44,7 @@ import {
   type PrivateFilePurpose,
   type PostingRunStatus,
   type PostingRunTrigger,
+  type ReceivedIntoDestination,
   type TaxpayerType,
 } from "./constants";
 import { channels, orders } from "./orders";
@@ -467,12 +469,19 @@ export const orderManualPayments = pgTable(
     recordedByStaffUserId: uuid("recorded_by_staff_user_id")
       .notNull()
       .references(() => staffUsers.id, { onDelete: "restrict" }),
+    // Migration 0067 (docs/plans/books-from-october.md §3.2, Q-2). NULL = the money reached the business
+    // account in cash_account_code, as before 0067. 'owner_personal' = it went to the owner's personal
+    // account: posted Dr received_into.owner_personal (3-1002 Prive) from S4, and cash_account_code (still
+    // NOT NULL) is ignored for the row. order_manual_payments_guard refuses 1-1201 Bank Ammari for a
+    // payment dated before 2026-10-09 when received_into is NULL.
+    receivedInto: text("received_into").$type<ReceivedIntoDestination>(),
     ...timestamps(),
   },
   (table) => [
     index("order_manual_payments_cash_account_code_idx").on(table.cashAccountCode),
     index("order_manual_payments_recorded_by_staff_user_id_idx").on(table.recordedByStaffUserId),
     check("order_manual_payments_method_check", checkIn(table.method, MANUAL_ORDER_PAYMENT_METHODS)),
+    check("order_manual_payments_received_into_check", sql`${table.receivedInto} is null or ${checkIn(table.receivedInto, RECEIVED_INTO_DESTINATIONS)}`),
     check("order_manual_payments_cash_account_check", sql`${table.cashAccountCode} ~ ${sql.raw(`'${CASH_BANK_ACCOUNT_CODE_PATTERN}'`)}`),
   ],
 );

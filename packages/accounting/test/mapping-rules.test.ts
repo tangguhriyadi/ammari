@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { CHART_OF_ACCOUNTS, DEFAULT_ACCOUNT_MAPPINGS } from "@ammari/db/accounting";
+import { CHART_OF_ACCOUNTS, DEFAULT_ACCOUNT_MAPPINGS, FUNDING_ACCOUNT_MAPPINGS } from "@ammari/db/accounting";
 import {
   accountCodeMatchesType,
   isCashBankAccountCode,
@@ -93,9 +93,29 @@ describe("mapping targets", () => {
     expect(mappingTargetProblem("supplier_payable.kind.material", account("6-3101", "expense"))).toBe("not_liability");
   });
 
+  test("Dibayar dari (0067): bank and cash only to Kas & Bank, owner funds and Prive only to equity, never inventory", () => {
+    expect(mappingFamily("paid_from.bank")).toBe("paid_from_cash_bank");
+    expect(mappingFamily("paid_from.cash")).toBe("paid_from_cash_bank");
+    expect(mappingFamily("paid_from.owner_personal")).toBe("owner_equity");
+    expect(mappingFamily("received_into.owner_personal")).toBe("owner_equity");
+    expect(mappingFamily("paid_from.other")).toBeNull();
+    expect(mappingTargetProblem("paid_from.bank", account("1-1201", "asset"))).toBeNull();
+    expect(mappingTargetProblem("paid_from.cash", account("1-1101", "asset"))).toBeNull();
+    expect(mappingTargetProblem("paid_from.bank", account("1-1501", "asset"))).toBe("not_cash_bank");
+    expect(mappingTargetProblem("paid_from.cash", account("3-1001", "equity"))).toBe("not_cash_bank");
+    expect(mappingTargetProblem("paid_from.owner_personal", account("3-1001", "equity"))).toBeNull();
+    expect(mappingTargetProblem("received_into.owner_personal", account("3-1002", "equity"))).toBeNull();
+    for (const key of ["paid_from.owner_personal", "received_into.owner_personal"]) {
+      expect(mappingTargetProblem(key, account("1-1501", "asset"))).toBe("not_equity");
+      expect(mappingTargetProblem(key, account("1-1201", "asset"))).toBe("not_equity");
+      expect(mappingTargetProblem(key, account("2-1101", "liability"))).toBe("not_equity");
+      expect(mappingTargetProblem(key, account("6-2901", "expense"))).toBe("not_equity");
+    }
+  });
+
   test("every initial mapping already satisfies the rules", () => {
     const byCode = new Map(CHART_OF_ACCOUNTS.map((row) => [row.code, row]));
-    for (const mapping of DEFAULT_ACCOUNT_MAPPINGS) {
+    for (const mapping of [...DEFAULT_ACCOUNT_MAPPINGS, ...FUNDING_ACCOUNT_MAPPINGS]) {
       const target = byCode.get(mapping.accountCode)!;
       expect(mappingTargetProblem(mapping.mappingKey, account(target.code, target.type, { isHeader: target.isHeader })), mapping.mappingKey).toBeNull();
     }

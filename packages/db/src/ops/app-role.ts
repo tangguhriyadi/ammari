@@ -56,6 +56,8 @@ export const PROTECTED_TABLES = [
   "goods_receipts",
   "goods_receipt_items",
   "supplier_payments",
+  "legacy_purchase_funding",
+  "tiktok_payout_destinations",
   "purchase_attachments",
   "private_files",
   "business_expenses",

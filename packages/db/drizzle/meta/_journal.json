@@ -470,6 +470,13 @@
       "when": 1795952863709,
       "tag": "0066_accounting_books_start",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1795954910566,
+      "tag": "0067_money_out_paid_from",
+      "breakpoints": true
     }
   ]
 }

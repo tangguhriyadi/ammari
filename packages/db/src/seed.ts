@@ -8,6 +8,7 @@ import {
   INITIAL_CAPITALIZATION_THRESHOLD,
   INITIAL_TAX_SETTING,
   TIKTOK_ACCOUNT_MAPPINGS,
+  FUNDING_ACCOUNT_MAPPINGS,
 } from "./accounting/chart-of-accounts";
 import {
   accountMappings,
@@ -303,6 +304,7 @@ async function seedAccounting(db: Database) {
   await db.insert(taxSettings).values(INITIAL_TAX_SETTING).onConflictDoNothing({ target: taxSettings.effectiveFrom });
   await seedFixedAssets(db);
   await seedTikTokAccounting(db);
+  await seedFundingAccounting(db);
 }
 
 // Migration 0062 (TikTok T8): the TikTok payout mapping, restored after e2e-db.ts's TRUNCATE. Insert-only.
@@ -315,6 +317,17 @@ async function seedTikTokAccounting(db: Database) {
   `)) as unknown as { present: boolean }[];
   if (!guard?.present) return;
   await db.insert(accountMappings).values([...TIKTOK_ACCOUNT_MAPPINGS]).onConflictDoNothing({ target: accountMappings.mappingKey });
+}
+
+// Migration 0067 (books from October, "Dibayar dari" and Prive): the four funding mappings, restored after
+// e2e-db.ts's TRUNCATE. Insert-only. Skipped on a database migrated only up to an older migration
+// (detected by 0067's version of the mapping guard, which knows the keys), for the same reason as above.
+async function seedFundingAccounting(db: Database) {
+  const [guard] = (await db.execute(sql`
+    select coalesce(bool_or(prosrc like '%paid_from.owner_personal%'), false) as present from pg_proc where proname = 'account_mappings_guard_target'
+  `)) as unknown as { present: boolean }[];
+  if (!guard?.present) return;
+  await db.insert(accountMappings).values([...FUNDING_ACCOUNT_MAPPINGS]).onConflictDoNothing({ target: accountMappings.mappingKey });
 }
 
 // Migration 0055 (Session 11, D-19): the tax groups, the capitalisation threshold and the disposal

@@ -72,7 +72,7 @@ async function checkJournal(page: Page, layout: Layout): Promise<void> {
   await expect(expense).toBeVisible();
   await expect(expense).toContainText(`Biaya ${E2E_ACCOUNTING_EXPENSE_NO}: Gaji`);
   await expect(expense).toContainText("6-2101 Gaji");
-  await expect(expense).toContainText("1-1201 Bank utama");
+  await expect(expense).toContainText("1-1201 Bank Ammari");
   await expect(expense).toContainText("Rp 1.234.000");
   await expect(expense).toContainText("3 Des 2026");
   await expect(expense).toContainText("Otomatis");

@@ -246,7 +246,7 @@ describe("Isi cara bayar (older orders)", () => {
       ]);
 
       const state = await getManualPaymentState({ id: order.id, channelId: "whatsapp", status: "to_ship", isCheckout: false }, tx);
-      expect(state?.payment).toMatchObject({ method: "transfer", cashAccountCode: "1-1201", cashAccountName: "Bank utama", paidOn: "2026-12-10" });
+      expect(state?.payment).toMatchObject({ method: "transfer", cashAccountCode: "1-1201", cashAccountName: "Bank Ammari", paidOn: "2026-12-10" });
     });
   });
 
@@ -361,7 +361,7 @@ describe("the 0053 trigger (the database is the real guard)", () => {
 });
 
 describe("loadManualPaymentOptions", () => {
-  test("lists the active Kas & Bank accounts (Kas tunai, Bank utama) and suggests per method; card -> Bank utama", async () => {
+  test("lists the active Kas & Bank accounts (Kas tunai, Bank Ammari) and suggests per method; card -> Bank Ammari", async () => {
     await withRollback(async (tx) => {
       const options = await loadManualPaymentOptions(tx);
       expect(options.accounts.map((account) => account.code)).toEqual(expect.arrayContaining(["1-1101", "1-1201"]));

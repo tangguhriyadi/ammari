@@ -47,6 +47,7 @@ export const MAPPING_MESSAGES = {
     not_revenue: "Penjualan kanal hanya bisa dipetakan ke akun pendapatan.",
     not_liability: "Utang supplier hanya bisa dipetakan ke akun kewajiban.",
     seller_balance: "Penyesuaian TikTok tidak bisa dipetakan ke Saldo Penjual TikTok sendiri.",
+    not_equity: "Dana pribadi pemilik dan prive hanya bisa dipetakan ke akun ekuitas.",
   } satisfies Record<MappingTargetProblem, string>,
 } as const;
 
@@ -265,7 +266,9 @@ export async function setAccountMapping(mappingKey: string, accountCode: string,
                 ? "not_liability"
                 : /seller balance/.test(message)
                   ? "seller_balance"
-                  : "not_postable";
+                  : /equity account/.test(message)
+                    ? "not_equity"
+                    : "not_postable";
         throw new FieldError("accountCode", MAPPING_MESSAGES.targetProblem[problem]);
       }
       throw error;
