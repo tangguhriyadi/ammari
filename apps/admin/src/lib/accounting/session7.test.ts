@@ -192,6 +192,10 @@ describe("Session 7 through the real purchase write paths", () => {
   test("check 1: 1-1501/1-1502 follow the stock ledgers once every receipt is posted", async () => {
     vi.useFakeTimers({ now: TODAY, toFake: ["Date"] });
     await withRollback(async (tx) => {
+      // Since the books start on 1 Oct 2026 (S5) the window may hold rows other suites left in
+      // ammari_test; this test's own receipts must leave each difference exactly as it was.
+      await postAll(tx);
+      const baseline = new Map((await getReconciliation("2026-12-20", tx)).materials.map((row) => [row.material, row.difference]));
       const { staff, purchase, fabricLine, accessoryLine } = await purchaseFixture(tx);
       await postGoodsReceiptForPurchase(
         {
@@ -208,14 +212,16 @@ describe("Session 7 through the real purchase write paths", () => {
       const before = await getReconciliation("2026-12-20", tx);
       const fabricBefore = before.materials.find((row) => row.material === "fabric")!;
       expect(fabricBefore.receipts).toBeGreaterThan(0);
-      expect(fabricBefore.difference).toBeLessThan(0); // not posted yet: the ledger is short
+      expect(fabricBefore.difference!).toBeLessThan(baseline.get("fabric")!); // not posted yet: the ledger is short
 
       await postAll(tx);
 
       const after = await getReconciliation("2026-12-20", tx);
-      for (const row of after.materials) expect(row.difference).toBe(0);
-      expect(after.segment).toBe("trial");
-      expect(after.segmentStart).toBe("2026-12-01");
+      for (const row of after.materials) expect(row.difference).toBe(baseline.get(row.material));
+      // One set of books from the database's books start (S5): no December trial segment.
+      expect(after.segment).toBe("official");
+      expect(after.segmentStart).toBe("2026-10-01");
+      expect(after.booksStart).toBe("2026-10-01");
     });
   });
 });

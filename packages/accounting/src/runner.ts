@@ -350,22 +350,21 @@ async function loadActiveEntry(tx: Database, key: PostingKey): Promise<ActiveEnt
 }
 
 /** A void (an event that only negates its original) is posted only while the original has an
- * active journal (plan §2) AND both sit in the same set of books (books.ts, Session 4): a December
- * trial-month original voided in 2027 posts nothing, since the opening journal already reflects
- * the correction. */
-async function originalAllowsVoid(db: Database, original: PostingKey, voidDate: string, acrossBooks = false): Promise<boolean> {
+ * active journal (plan §2) AND both are in the books (books.ts): an original journaled before the books
+ * start (possible only if the start was ever moved later) is never negated from inside them. */
+async function originalAllowsVoid(db: Database, original: PostingKey, voidDate: string, booksStart: string, acrossBooks = false): Promise<boolean> {
   const active = await loadActiveEntry(db, original);
   if (!active) return false;
   // A real event held behind a blocked original (requiresActiveJournalAcrossBooks) is not a negation:
   // once the original posts it follows, whichever set of books the original is in.
-  return acrossBooks || !crossesCutover(active.sourceDate ?? active.entryDate, voidDate);
+  return acrossBooks || !crossesCutover(active.sourceDate ?? active.entryDate, voidDate, booksStart);
 }
 
 type Dependency = Pick<PostingEvent, "requiresActiveJournalFor" | "requiresActiveJournalAcrossBooks">;
 
-async function dependencyAllows(db: Database, event: Dependency, sourceDate: string): Promise<boolean> {
+async function dependencyAllows(db: Database, event: Dependency, sourceDate: string, booksStart: string): Promise<boolean> {
   if (!event.requiresActiveJournalFor) return true;
-  return originalAllowsVoid(db, event.requiresActiveJournalFor, sourceDate, event.requiresActiveJournalAcrossBooks === true);
+  return originalAllowsVoid(db, event.requiresActiveJournalFor, sourceDate, booksStart, event.requiresActiveJournalAcrossBooks === true);
 }
 
 /** Reverses `active` with a mirrored reversal entry, dated on the original's date or, when that
@@ -404,7 +403,7 @@ async function applyPlanned(db: Database, planned: PlannedOutcome, dependency: D
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('ammari.posting'), hashtext(${keyString(planned.key)}))`);
     // Re-checked inside the transaction: the original's own reverse + repost is atomic, so a
     // committed original always has exactly one active journal.
-    if (!(await dependencyAllows(tx, dependency, planned.sourceDate))) return { inserted: 0, reversed: 0, unchanged: 0, held: null };
+    if (!(await dependencyAllows(tx, dependency, planned.sourceDate, guard.booksStart))) return { inserted: 0, reversed: 0, unchanged: 0, held: null };
     const active = await loadActiveEntry(tx, planned.key);
     // Re-checked against the journal as it is now (another run may have written it since the pre-read).
     const held = guardHold(planned, active, guard.ruleVersion, guard.booksStart);
@@ -516,10 +515,10 @@ export async function runPosting(db: Database, options: PostingRunOptions): Prom
         const keyText = keyString(event.key);
         const keyIssues = openIssues.get(keyText) ?? [];
 
-        // A void whose original has no active journal (dated before the cut-over, or still held by
+        // A void whose original has no active journal (dated before the books start, or still held by
         // an issue) does nothing: no journal, no issue (plan §2). Checked against the database, not
         // the pre-read, because the original may have been posted earlier in this same run.
-        if (event.requiresActiveJournalFor && !(await dependencyAllows(db, event, event.sourceDate))) {
+        if (event.requiresActiveJournalFor && !(await dependencyAllows(db, event, event.sourceDate, context.postingStartDate))) {
           if (keyIssues.length > 0) await resolveIssues(db, event.key, null);
           continue;
         }
@@ -716,7 +715,7 @@ export interface PostingCompleteness {
 
 /**
  * Read-only dry run of the posting runner over every source (plan §6.3 check 5: "every source event
- * after the cut-over has an active journal or an open issue"). Writes nothing: it compares what each
+ * from the books start has an active journal or an open issue"). Writes nothing: it compares what each
  * rule would post for events dated in [from, to] with the active journals and the open issues as
  * they are now. A gap means "Posting sekarang" has not run since the source changed (or a write
  * failed without an issue); after a successful run every gap is gone.
@@ -741,7 +740,7 @@ export async function checkPostingCompleteness(
       if (event.requiresActiveJournalFor) {
         // Same rule as dependencyAllows, against the pre-read (nothing is written here).
         const original = activeEntries.get(keyString(event.requiresActiveJournalFor));
-        const allowed = !!original && (event.requiresActiveJournalAcrossBooks === true || !crossesCutover(original.sourceDate ?? original.entryDate, event.sourceDate));
+        const allowed = !!original && (event.requiresActiveJournalAcrossBooks === true || !crossesCutover(original.sourceDate ?? original.entryDate, event.sourceDate, context.postingStartDate));
         if (!allowed) {
           if (event.outcome.kind !== "none") result.held += 1;
           continue;

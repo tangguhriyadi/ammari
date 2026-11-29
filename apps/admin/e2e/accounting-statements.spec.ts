@@ -3,8 +3,10 @@ import { expect, test } from "./fixtures";
 import { loginAs } from "./helpers/login";
 import { E2E_ACCOUNTING_CS_EMAIL, E2E_ACCOUNTING_EMAIL } from "./global-setup";
 
-// docs/plans/accounting.md Session 10: Neraca, Laba rugi and Arus kas for the December 2026 trial
-// month (the seeded Gaji expense and supplier payment, posted by "Posting sekarang", idempotent) at
+// docs/plans/accounting.md Session 10: Neraca, Laba rugi and Arus kas for December 2026, an ordinary month
+// of the books that start on 1 Oct 2026 (books-from-october.md S5; the seeded Gaji expense and supplier
+// payment, posted by "Posting sekarang", idempotent), and October's Neraca against the zero opening of
+// 30 Sep 2026, at
 // 390px AND 1280px (CLAUDE.md): each statement renders a stacked list on phones and a table on
 // tablet/desktop, so every assertion goes through THIS viewport's rows and checks the other layout's
 // row is hidden, not missing. Then the PDF and Excel downloads, the Rekonsiliasi checks 4 and 5, and
@@ -43,9 +45,24 @@ async function rowFor(page: Page, layout: Layout, key: string) {
 }
 
 async function checkStatements(page: Page, layout: Layout): Promise<void> {
+  // October 2026, the books' first month: compared to the opening of 30 Sep 2026, which is zero.
+  await page.goto("/accounting/balance-sheet?date=2026-10-31");
+  await expect(page.getByRole("heading", { name: "Neraca", exact: true })).toBeVisible();
+  await expect(page.getByTestId("statement-notes")).toContainText("Dihitung sejak 1 Okt 2026, awal pembukuan.");
+  await expect(page.getByTestId("statement-notes")).toContainText("Saldo awal 30 Sep 2026: nol.");
+  await expect(page.getByTestId("statement-notes")).not.toContainText("uji coba");
+  const octoberAssets = await rowFor(page, layout, "assets:total");
+  if (layout === MOBILE) await expect(octoberAssets).toContainText("Saldo awal 30 Sep 2026");
+  else await expect(page.getByRole("table", { name: "Neraca" }).getByRole("columnheader", { name: "Saldo awal 30 Sep 2026" })).toBeVisible();
+  await expect(page.getByTestId("statement-checks")).toContainText("Seimbang");
+
+  // December 2026: no trial month any more, compared to 30 Nov 2026 like any month.
   await page.goto("/accounting/balance-sheet?date=2026-12-31");
   await expect(page.getByRole("heading", { name: "Neraca", exact: true })).toBeVisible();
-  await expect(page.getByTestId("statement-notes")).toContainText("Desember 2026 adalah bulan uji coba");
+  await expect(page.getByTestId("statement-notes")).toContainText("Dihitung sejak 1 Okt 2026, awal pembukuan.");
+  await expect(page.getByTestId("statement-notes")).not.toContainText("uji coba");
+  if (layout === MOBILE) await expect(await rowFor(page, layout, "assets:total")).toContainText("30 Nov 2026");
+  else await expect(page.getByRole("table", { name: "Neraca" }).getByRole("columnheader", { name: "30 Nov 2026" })).toBeVisible();
   await expect(await rowFor(page, layout, "assets:total")).toContainText("Jumlah aset");
   await expect(await rowFor(page, layout, "liabilities_equity:total")).toContainText("Jumlah kewajiban dan ekuitas");
   // The seeded Gaji expense makes a loss: the unclosed result is equity.

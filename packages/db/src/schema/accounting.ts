@@ -24,8 +24,7 @@ import {
   ACCOUNT_TYPES,
   CASH_BANK_ACCOUNT_CODE_PATTERN,
   ACCOUNTING_BOOKS_FLOOR,
-  ACCOUNTING_CUTOVER_DATE,
-  ACCOUNTING_TRIAL_MONTH,
+  ACCOUNTING_BOOKS_START,
   CASH_FLOW_GROUPS,
   FISCAL_PERIOD_STATUSES,
   JOURNAL_ENTRY_KINDS,
@@ -180,8 +179,6 @@ export const fiscalPeriods = pgTable(
       sql`${table.closeOverrideReason} is null
         or (${table.status} = 'closed' and btrim(${table.closeOverrideReason}) <> '' and char_length(${table.closeOverrideReason}) <= 500)`,
     ),
-    // D-22: the trial month is posted but never locked.
-    check("fiscal_periods_trial_month_open_check", sql`not (${table.month} = ${sql.raw(`'${ACCOUNTING_TRIAL_MONTH}'`)} and ${table.status} = 'closed')`),
   ],
 );
 
@@ -273,7 +270,9 @@ export const journalEntries = pgTable(
     // Manual and opening journals are always someone's.
     check("journal_entries_manual_actor_check", sql`${table.kind} not in ('manual', 'opening') or ${table.postedByStaffUserId} is not null`),
     check("journal_entries_description_check", sql`btrim(${table.description}) <> '' and char_length(${table.description}) <= 500`),
-    check("journal_entries_opening_date_check", sql`${table.kind} <> 'opening' or ${table.entryDate} = ${sql.raw(`'${ACCOUNTING_CUTOVER_DATE}'`)}`),
+    // The one opening journal is the 1 Oct 2026 in-kind capital contribution (Q-3), dated the books'
+    // first day (0068; was the old cut-over 2027-01-01, 0052). The 30 Sep 2026 opening balance is zero.
+    check("journal_entries_opening_date_check", sql`${table.kind} <> 'opening' or ${table.entryDate} = ${sql.raw(`'${ACCOUNTING_BOOKS_START}'`)}`),
     check(
       "journal_entries_attachment_check",
       sql`(${table.attachmentFileId} is null) = (${table.attachmentFilePurpose} is null)
@@ -359,7 +358,7 @@ export const postingRuns = pgTable(
 // docs/plans/books-from-october.md §3.1, §4.1 (release A, S1): the first day the engine posts, as data
 // instead of a constant, so a later migration can move it (0068: 2026-10-01) and every release reads
 // the same value (getBooksStart in packages/accounting). Exactly one row (id = 1), inserted by 0066
-// with 2026-12-01 (the trial month, unchanged behaviour). Hand-authored trigger accounting_books_guard
+// with 2026-12-01 (the old trial month, unchanged behaviour), moved to 2026-10-01 by 0068. Hand-authored trigger accounting_books_guard
 // (0066): DELETE is refused always; INSERT and UPDATE are refused unless current_user owns the table
 // (the migrator, never the app role `ammari_app`). The app never writes it: a change is a migration.
 export const accountingBooks = pgTable(

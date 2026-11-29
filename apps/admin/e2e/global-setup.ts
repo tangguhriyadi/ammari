@@ -188,7 +188,8 @@ export function E2E_CUSTOMER_EMAIL(layout: (typeof E2E_CUSTOMER_LAYOUTS)[number]
 export const E2E_CUSTOMER_PHONE: Record<(typeof E2E_CUSTOMER_LAYOUTS)[number], string> = { M: "+6281299004567", D: "+6281299007654" };
 // accounting.spec.ts (docs/plans/accounting.md Session 2): Jurnal umum and Buku besar. An owner
 // (accounting.view + accounting.manage, granted by migration 0049) runs "Posting sekarang" over a
-// Gaji expense and a supplier payment dated in December 2026, the ledger's trial month (D-22, the
+// Gaji expense and a supplier payment dated in December 2026, an ordinary month of the books that start on
+// 1 Oct 2026 (books-from-october.md S5; was the trial month, D-22, the
 // first month the engine posts); a CS staff (no accounting.* key) gets "Akses ditolak". Fresh
 // emails, clean OTP throttle.
 export const E2E_ACCOUNTING_EMAIL = "accounting@e2e.ammari.test";
@@ -215,7 +216,7 @@ export const E2E_ACCOUNTING_MASTER_EMAIL = "accounting-master@e2e.ammari.test";
 export const E2E_ACCOUNTING_MASTER_CATEGORY = { code: "e2e_akun_langganan", name: "E2E Akun Langganan" } as const;
 // accounting-journals.spec.ts (docs/plans/accounting.md Session 4): manual journals (create and
 // reverse), Neraca saldo, Tutup buku and Saldo awal. An owner of its own (fresh OTP throttle). It
-// posts only to 1-1603 Saldo Biteship and 1-1201 Bank utama, dated in the December 2026 trial month,
+// posts only to 1-1603 Saldo Biteship and 1-1201 Bank utama, dated in November 2026 (books from 1 Oct 2026, S5),
 // so it never changes what accounting.spec.ts asserts (its own expense and payment journals).
 export const E2E_ACCOUNTING_JOURNALS_EMAIL = "accounting-journals@e2e.ammari.test";
 export const E2E_PRODUCTION_PAYMENTS_NO_FINANCE_EMAIL = "production-payments-no-finance@e2e.ammari.test";
@@ -408,7 +409,7 @@ export const E2E_TIKTOK_UNMAPPED_FEE_TYPE = "fee.e2e_new_fee_amount";
 export const E2E_TIKTOK_STATEMENT_ID = "7300000000000000301";
 export const E2E_TIKTOK_ADJUSTMENT_TYPE = "GMV_PAYMENT_FOR_ADS";
 // accounting-tiktok.spec.ts (docs/plans/tiktok-shop-integration.md T8): Rekonsiliasi "TikTok Shop" on
-// fixed December 2026 dates (the trial month, so the page's date is stable whatever today is): one
+// fixed December 2026 dates (so the page's date is stable whatever today is): one
 // TikTok order with its settled ORDER transaction, the statement and the payout that paid it. The order
 // has no stock movement, so the posting run books no M1 for it: (a) shows it as not matching. Pemetaan
 // Akun reads T7's adjustment type above (unmapped, ads: 6-1101 suggested). Read only.
@@ -1527,10 +1528,15 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       category: "salary",
       amount: 1_234_000,
       method: "transfer",
+      // From 1 Dec 2026 "Dibayar dari" is never defaulted (A6): without it E1 v2 raises
+      // paid_from_missing and the expense never posts (S4).
+      paidFrom: "bank",
+      paidFromSetAt: new Date("2026-12-03T03:00:00Z"),
+      paidFromSetByStaffUserId: owner.id,
       proofFileId: proofs[0]!.id,
       recordedByStaffUserId: owner.id,
     });
-    // Session 8: a batch posted in the trial month and not received yet, as postBatch leaves it (the
+    // Session 8: a batch posted in December 2026 and not received yet, as postBatch leaves it (the
     // cost line goes in while it is a draft; posted lines are frozen).
     const [batchFabric] = await tx.insert(fabrics).values({ name: "E2E Akun Kain Produksi" }).returning({ id: fabrics.id });
     const [sewing] = await tx.insert(costComponents).values({ name: "E2E Akun Ongkos jahit", unit: "pcs", costType: "fixed" }).returning({ id: costComponents.id });
@@ -1605,6 +1611,9 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       paidAt: "2026-12-04",
       amount: 500_000,
       method: "cash",
+      paidFrom: "cash",
+      paidFromSetAt: new Date("2026-12-04T03:00:00Z"),
+      paidFromSetByStaffUserId: owner.id,
       proofFileId: proofs[1]!.id,
       recordedByStaffUserId: owner.id,
     });

@@ -88,12 +88,12 @@ async function runRow(tx: TestTx, runId: string) {
 }
 
 describe("getBooksStart", () => {
-  test("reads accounting_books (2026-12-01 after 0066) and follows a change", async () => {
+  test("reads accounting_books (2026-10-01 after 0068, was 2026-12-01 after 0066) and follows a change", async () => {
     await withRollback(async (tx) => {
-      expect(await getBooksStart(tx as Database)).toBe("2026-12-01");
-      await setBooksStart(tx, "2026-10-01");
       expect(await getBooksStart(tx as Database)).toBe("2026-10-01");
-      expect((await loadPostingContext(tx as Database)).postingStartDate).toBe("2026-10-01");
+      await setBooksStart(tx, "2026-12-01");
+      expect(await getBooksStart(tx as Database)).toBe("2026-12-01");
+      expect((await loadPostingContext(tx as Database)).postingStartDate).toBe("2026-12-01");
       // An explicit start (tests, scripts) still wins.
       expect((await loadPostingContext(tx as Database, "2020-01-01")).postingStartDate).toBe("2020-01-01");
       await expect(loadPostingContext(tx as Database, "2026-12")).rejects.toThrow(/not a calendar date/);
@@ -115,6 +115,8 @@ describe("the runner reads the books start from the database", () => {
     await withRollback(async (tx) => {
       const key = newKey();
       const source = scriptedSource(key, { version: 1, outcome: "journal", date: "2026-10-15", amount: 10_000 });
+      // Release A's start (0066), before 0068 moved it.
+      await setBooksStart(tx, "2026-12-01");
       expect((await run(tx, source)).insertedCount).toBe(0);
       expect(await journals(tx, key)).toEqual([]);
       await setBooksStart(tx, "2026-10-01");
@@ -241,6 +243,7 @@ describe("checkPostingCompleteness uses the database start", () => {
     await withRollback(async (tx) => {
       const key = newKey();
       const sources = [scriptedSource(key, { version: 1, outcome: "journal", date: "2026-10-20", amount: 10_000 })];
+      await setBooksStart(tx, "2026-12-01");
       const before = await checkPostingCompleteness(tx as Database, WINDOW, { sources });
       expect(before.gaps.filter((gap) => gap.key.sourceId === key.sourceId)).toEqual([]);
       expect(before.checkedEvents).toBe(0);

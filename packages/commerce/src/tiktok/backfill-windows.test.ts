@@ -54,11 +54,13 @@ describe("nextTikTokBackfillSliceSeconds", () => {
 describe("tiktokBackfillRange", () => {
   const now = new Date("2026-12-20T05:00:00.000Z");
   test("from = Jakarta midnight of the date, until = now − 2 min, whole seconds", () => {
-    expect(tiktokBackfillRange("2026-12-01", now)).toEqual({ ok: true, from: TIKTOK_BACKFILL_FLOOR, until: new Date(now.getTime() - 120_000) });
+    expect(tiktokBackfillRange("2026-10-01", now)).toEqual({ ok: true, from: TIKTOK_BACKFILL_FLOOR, until: new Date(now.getTime() - 120_000) });
+    expect(TIKTOK_BACKFILL_FLOOR.toISOString()).toBe("2026-09-30T17:00:00.000Z");
+    expect(tiktokBackfillRange("2026-12-01", now)).toMatchObject({ ok: true, from: new Date("2026-11-30T17:00:00.000Z") });
   });
 
-  test("never before the books start, never a malformed or future date", () => {
-    expect(tiktokBackfillRange("2026-11-30", now)).toEqual({ ok: false, reason: "before_floor" });
+  test("never before the books start (1 Oct 2026, 0068), never a malformed or future date", () => {
+    expect(tiktokBackfillRange("2026-09-30", now)).toEqual({ ok: false, reason: "before_floor" });
     expect(tiktokBackfillRange("2026-12-20", now)).toEqual({ ok: false, reason: "not_in_past" });
     expect(tiktokBackfillRange("2026-13-01", now)).toEqual({ ok: false, reason: "invalid_date" });
     expect(tiktokBackfillRange("1 Des", now)).toEqual({ ok: false, reason: "invalid_date" });

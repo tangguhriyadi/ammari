@@ -1,70 +1,54 @@
-import { ACCOUNTING_CUTOVER_DATE, ACCOUNTING_TRIAL_MONTH, ACCOUNTING_TRIAL_MONTH_END } from "@ammari/db/schema";
-
-// How the December 2026 trial month and the official books coexist (D-22; docs/plans/accounting.md
-// §5.4 "Trial month and official books", settled in Session 4).
+// One set of books from the books start (docs/plans/books-from-october.md §2, §4.6, release B; D-22).
 //
-// The ledger holds two separate sets of books, split by entry_date:
-//   - the trial books: entries dated 2026-12-01..2026-12-31. The engine posts them (and they are
-//     never closed) so December exercises every rule, but they are practice only;
-//   - the official books: entries dated on or after the cut-over 2027-01-01. They start from ONE
-//     opening journal dated 2027-01-01 (as of 31 Dec 2026), whose lines come from the source
-//     ledgers and the typed bank/platform balances, never from December's journals.
+// The official books start on `accounting_books.books_start` (1 October 2026 since migration 0068; read with
+// getBooksStart, books-start.ts) with a zero opening balance as of the day before. There is no trial month
+// and no second segment any more: every balance is summed from the books start, and a date before it has
+// no books at all (nothing is ever posted there: the engine returns `none`, and the journal date floor is
+// 2026-10-01). Whatever existed before the start is booked ON the start day as an in-kind capital
+// contribution (the one kind = 'opening' journal, Q-3): an ordinary transaction of the first month, never
+// a balance of the day before.
 //
-// Every balance is therefore summed within one segment only: a report's opening balance starts at
-// its segment's first day (1 Dec 2026 for the trial books, 1 Jan 2027 for the official books), so
-// December's journals can never leak into a 2027 opening balance, Buku besar or Neraca saldo, and a
-// report range never mixes the two (a range crossing the cut-over starts at the cut-over). And a
-// void (or any event that only negates an original) never crosses the cut-over: an original
-// journaled in the trial books whose void is dated in 2027 posts nothing in 2027, because the
-// opening journal already reflects what the void corrects (runner.ts, `crossesCutover`).
+// The pure helpers take the books start as an argument, so callers pass the value read from the database
+// (getBooksStart) rather than a constant. (The opening journal's own date is pinned by a CHECK,
+// ACCOUNTING_BOOKS_START; POSTING_START_DATE is only a default for scripts and tests.)
 
-export type BookSegment = "before" | "trial" | "official";
+export type BookSegment = "before" | "official";
 
-export const TRIAL_BOOKS_START = ACCOUNTING_TRIAL_MONTH;
-export const TRIAL_BOOKS_END = ACCOUNTING_TRIAL_MONTH_END;
-export const OFFICIAL_BOOKS_START = ACCOUNTING_CUTOVER_DATE;
-
-/** Which set of books a Jakarta calendar date belongs to. */
-export function bookSegmentOf(date: string): BookSegment {
-  if (date < TRIAL_BOOKS_START) return "before";
-  if (date < OFFICIAL_BOOKS_START) return "trial";
-  return "official";
+/** Whether a Jakarta calendar date is in the books (on or after the start) or before them. */
+export function bookSegmentOf(date: string, booksStart: string): BookSegment {
+  return date < booksStart ? "before" : "official";
 }
 
-/** The first day of the segment `date` belongs to (balances are summed from here). A date before
- * the trial month has no books: its own date (nothing is ever posted before the trial month). */
-export function segmentStartOf(date: string): string {
-  switch (bookSegmentOf(date)) {
-    case "trial":
-      return TRIAL_BOOKS_START;
-    case "official":
-      return OFFICIAL_BOOKS_START;
-    case "before":
-      return date;
-  }
+/** The first day balances through `date` are summed from: the books start, or the date itself when it
+ * is before the books (an empty window: nothing is posted before the start). */
+export function segmentStartOf(date: string, booksStart: string): string {
+  return bookSegmentOf(date, booksStart) === "official" ? booksStart : date;
 }
 
-/** True when the two dates are in different sets of books. */
-export function crossesCutover(originalDate: string, laterDate: string): boolean {
-  return bookSegmentOf(originalDate) !== bookSegmentOf(laterDate);
+/** True when one date is before the books and the other is in them. A void dated in the books never
+ * negates an original from before them (nothing was journaled there). */
+export function crossesCutover(originalDate: string, laterDate: string, booksStart: string): boolean {
+  return bookSegmentOf(originalDate, booksStart) !== bookSegmentOf(laterDate, booksStart);
 }
 
 export interface ReportRange {
   from: string;
   to: string;
-  /** Balances before `from` are summed from here (the segment's first day). */
+  /** Balances before `from` are summed from here (the books start). */
   segmentStart: string;
   segment: BookSegment;
-  /** `from` was moved so the range stays inside one set of books. */
+  /** `from` was moved to the books start. */
   adjusted: boolean;
+  /** accounting_books.books_start the range was resolved against. */
+  booksStart: string;
 }
 
-/** A report range kept inside one set of books. The later end decides: a range reaching into the
- * official books starts no earlier than the cut-over; a range ending in the trial month starts no
- * earlier than the trial month. `from <= to` is assumed (the filters swap a reversed range). */
-export function resolveReportRange(range: { from: string; to: string }): ReportRange {
-  const segment = bookSegmentOf(range.to);
-  const start = segment === "before" ? range.from : segmentStartOf(range.to);
+/** A report range inside the books: a range reaching into them starts no earlier than the books start; a
+ * range wholly before the start is kept (and is empty). `from <= to` is assumed (the filters swap a
+ * reversed range). */
+export function resolveReportRange(range: { from: string; to: string }, booksStart: string): ReportRange {
+  const segment = bookSegmentOf(range.to, booksStart);
+  const start = segment === "before" ? range.from : booksStart;
   const from = range.from < start ? start : range.from;
-  return { from, to: range.to, segmentStart: start, segment, adjusted: from !== range.from };
+  return { from, to: range.to, segmentStart: start, segment, adjusted: from !== range.from, booksStart };
 }

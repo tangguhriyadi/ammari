@@ -1,6 +1,7 @@
-import { isCalendarDate, journalLinesProblems, monthEndOf, TRIAL_BOOKS_END, TRIAL_BOOKS_START, type JournalLineDraft } from "@ammari/accounting";
+import { isCalendarDate, journalLinesProblems, monthEndOf, type JournalLineDraft } from "@ammari/accounting";
 import { FieldError } from "@/lib/errors";
 import { parseRupiah } from "@/lib/products/money";
+import { monthLabel } from "./period-rules";
 
 // Manual journals (docs/plans/accounting.md §5, Session 4): only for what the system does not
 // record (modal, prive, top-up Biteship, penarikan saldo, accruals...). Pure validation shared by the
@@ -16,7 +17,8 @@ export const MAX_REVERSAL_REASON_LENGTH = 300;
 
 export const MANUAL_JOURNAL_MESSAGES = {
   invalidDate: "Tanggal jurnal tidak valid.",
-  beforeBooks: "Tanggal jurnal paling awal 1 Desember 2026 (bulan uji coba).",
+  /** The books start (accounting_books.books_start): "Tanggal jurnal paling awal 1 Oktober 2026." */
+  beforeBooks: (booksStart: string) => `Tanggal jurnal paling awal ${Number(booksStart.slice(8, 10))} ${monthLabel(booksStart)}.`,
   futureMonth: "Tanggal jurnal tidak boleh setelah akhir bulan ini.",
   closedMonth: "Bulan ini sudah ditutup. Pilih tanggal di bulan yang masih terbuka, atau minta pemilik membuka kembali bulan itu.",
   descriptionRequired: "Keterangan wajib diisi.",
@@ -68,16 +70,14 @@ export function sideAmount(raw: string): number | null {
 }
 
 /** The latest date a manual journal may carry: the current month's last day (an accrual is dated
- * there), and never earlier than the end of the December 2026 trial month, so the trial month can be
- * practised before it starts (it is never part of the official books, D-22). */
+ * there). There is no practice month any more (books-from-october.md §4.6): every journal is official. */
 export function latestManualJournalDate(today: string): string {
-  const monthEnd = monthEndOf(today);
-  return monthEnd > TRIAL_BOOKS_END ? monthEnd : TRIAL_BOOKS_END;
+  return monthEndOf(today);
 }
 
-/** The form's default date: today, or the trial month's first day before it starts. */
-export function defaultManualJournalDate(today: string): string {
-  return today < TRIAL_BOOKS_START ? TRIAL_BOOKS_START : today;
+/** The form's default date: today, or the books start before the books begin. */
+export function defaultManualJournalDate(today: string, booksStart: string): string {
+  return today < booksStart ? booksStart : today;
 }
 
 /** Fully blank rows (no account, no amount, no memo) are a form's spare rows. */
@@ -110,11 +110,11 @@ export function validateJournalLineRows(rows: readonly ManualJournalLineInput[],
 /** Field keys: `entryDate`, `description`, `lines` (the whole set), `lines.<i>.<field>`. */
 export function validateManualJournal(
   input: ManualJournalFormInput,
-  options: { today: string; accounts: ReadonlyMap<string, PostableAccountInfo>; closedMonths?: ReadonlySet<string> },
+  options: { today: string; booksStart: string; accounts: ReadonlyMap<string, PostableAccountInfo>; closedMonths?: ReadonlySet<string> },
 ): ValidatedManualJournal {
   const entryDate = input.entryDate.trim();
   if (!isCalendarDate(entryDate)) throw new FieldError("entryDate", MANUAL_JOURNAL_MESSAGES.invalidDate);
-  if (entryDate < TRIAL_BOOKS_START) throw new FieldError("entryDate", MANUAL_JOURNAL_MESSAGES.beforeBooks);
+  if (entryDate < options.booksStart) throw new FieldError("entryDate", MANUAL_JOURNAL_MESSAGES.beforeBooks(options.booksStart));
   if (entryDate > latestManualJournalDate(options.today)) throw new FieldError("entryDate", MANUAL_JOURNAL_MESSAGES.futureMonth);
   if (options.closedMonths?.has(`${entryDate.slice(0, 7)}-01`)) throw new FieldError("entryDate", MANUAL_JOURNAL_MESSAGES.closedMonth);
 

@@ -64,8 +64,6 @@ function KindBadge({ entry }: { entry: JournalEntryRow }) {
   return (
     <span className="flex flex-wrap items-center gap-1">
       <Badge variant={entry.kind === "reversal" ? "warning" : "neutral"}>{JOURNAL_KIND_LABELS[entry.kind]}</Badge>
-      {/* D-22: December 2026 is practice books, never part of the official ones (books.ts). */}
-      {entry.isTrial && <Badge variant="neutral">Uji coba</Badge>}
     </span>
   );
 }

@@ -39,7 +39,7 @@ async function active(tx: TestTx, k: PostingKey) {
 }
 
 describe("runner: held events and drifting dates (Session 9)", () => {
-  test("a held event follows its December original into 2027; a void with the same dates does not", async () => {
+  test("one set of books (S5): a held event and a void both follow their December original into 2027", async () => {
     await withRollback(async (tx) => {
       const id = randomUUID();
       const original = key("original", id);
@@ -51,7 +51,7 @@ describe("runner: held events and drifting dates (Session 9)", () => {
         { key: voidKey, sourceDate: "2027-01-05", outcome: journal(1_000), requiresActiveJournalFor: original },
       ]);
       expect(await active(tx, held)).toHaveLength(1);
-      expect(await active(tx, voidKey)).toHaveLength(0);
+      expect(await active(tx, voidKey)).toHaveLength(1);
     });
   });
 

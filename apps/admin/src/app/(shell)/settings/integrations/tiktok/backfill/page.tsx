@@ -229,7 +229,7 @@ export default async function TikTokBackfillPage() {
                 header: "Catatan",
                 cell: (row) =>
                   row.shippedBeforeBooks ? (
-                    <Badge variant="warning">Dikirim sebelum 1 Des 2026: stok dikurangi, penjualannya tidak dijurnal</Badge>
+                    <Badge variant="warning">Dikirim sebelum 1 Okt 2026: stok dikurangi, penjualannya tidak dijurnal</Badge>
                   ) : (
                     `Menjadi ${ORDER_STATUS_LABELS[row.statusTo]}`
                   ),

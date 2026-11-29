@@ -1,7 +1,9 @@
 import "server-only";
 import { asc, eq, sql } from "drizzle-orm";
 import { inReadCommitted, insertLines, insertReversal, loadClosedMonths, nextEntryNo, truncateDescription } from "@ammari/accounting/ledger-write";
-import { ACCOUNTING_CUTOVER_DATE, accounts, journalEntries, privateFiles } from "@ammari/db/schema";
+import { accounts, journalEntries, privateFiles } from "@ammari/db/schema";
+import { monthStartOf } from "@ammari/accounting";
+import { getBooksStart } from "@ammari/accounting/runner";
 import { ActionError, FieldError, isPostgresErrorCode } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database, type Tx } from "@/lib/db";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
@@ -15,6 +17,7 @@ import {
   type PostableAccountInfo,
   type ValidatedManualJournal,
 } from "./manual-journal-input";
+import { monthLabel } from "./period-rules";
 
 // Manual journals and their reversal (docs/plans/accounting.md §5, §7 "no edits, ever", Session 4).
 // Callers check accounting.view + accounting.manage. Each write is ONE READ COMMITTED transaction
@@ -27,7 +30,8 @@ import {
 const REVERSAL_CLOSED_MESSAGE = "Bulan berubah status saat jurnal dibalik. Muat ulang halaman lalu coba lagi.";
 
 export const OPENING_MESSAGES = {
-  januaryClosed: "Januari 2027 sudah ditutup. Buka kembali Januari 2027 dulu untuk membalik atau membukukan ulang saldo awal.",
+  /** The opening journal's month (the books' first month, October 2026) is closed. */
+  firstMonthClosed: (monthLabel: string) => `${monthLabel} sudah ditutup. Buka kembali ${monthLabel} dulu untuk membalik atau membukukan ulang setoran modal barang.`,
 } as const;
 
 /** The 0049 trigger's refusal of a closed month, as the form's message; anything else rethrown. */
@@ -69,8 +73,8 @@ export async function listJournalAccountChoices(db: Database = defaultDb): Promi
 /** Validates against the accounts and closed months as they are now (call before storing the
  * attachment, so a refused form leaves no object behind). */
 export async function prevalidateManualJournal(input: ManualJournalFormInput, db: Database = defaultDb, now: Date = new Date()): Promise<ValidatedManualJournal> {
-  const [accountMap, closedMonths] = await Promise.all([loadPostableAccountMap(db), loadClosedMonths(db)]);
-  return validateManualJournal(input, { today: todayInJakarta(now), accounts: accountMap, closedMonths });
+  const [accountMap, closedMonths, booksStart] = await Promise.all([loadPostableAccountMap(db), loadClosedMonths(db), getBooksStart(db)]);
+  return validateManualJournal(input, { today: todayInJakarta(now), booksStart, accounts: accountMap, closedMonths });
 }
 
 interface InsertJournalInput {
@@ -115,8 +119,8 @@ export async function postManualJournal(
 ) {
   try {
     return await inReadCommitted(db, async (tx) => {
-      const [accountMap, closedMonths] = await Promise.all([loadPostableAccountMap(tx), loadClosedMonths(tx)]);
-      const values = validateManualJournal(input, { today: todayInJakarta(now), accounts: accountMap, closedMonths });
+      const [accountMap, closedMonths, booksStart] = await Promise.all([loadPostableAccountMap(tx), loadClosedMonths(tx), getBooksStart(tx)]);
+      const values = validateManualJournal(input, { today: todayInJakarta(now), booksStart, accounts: accountMap, closedMonths });
       const { entry, fileRow } = await insertStaffJournal(tx, { kind: "manual", ...values, file, actorStaffUserId });
       await writeAuditLog(tx, {
         actorStaffUserId,
@@ -144,9 +148,12 @@ export async function reverseStaffJournal(entryId: string, reason: string, actor
       if (!target) throw new ActionError(MANUAL_JOURNAL_MESSAGES.notFound);
       if (target.kind !== "manual" && target.kind !== "opening") throw new ActionError(MANUAL_JOURNAL_MESSAGES.notManual);
       if (target.reversedByEntryId) throw new ActionError(MANUAL_JOURNAL_MESSAGES.alreadyReversed);
-      // The opening journal is dated 2027-01-01 (journal_entries_opening_date_check): reversing it
-      // into a later month while January is closed would leave a gap no new opening could fill.
-      if (target.kind === "opening" && (await loadClosedMonths(tx)).has(ACCOUNTING_CUTOVER_DATE)) throw new ActionError(OPENING_MESSAGES.januaryClosed);
+      // The opening journal (the 1 Oct in-kind contribution) is dated the books start
+      // (journal_entries_opening_date_check, 0068): reversing it into a later month while its month is
+      // closed would leave a gap no new opening could fill.
+      if (target.kind === "opening" && (await loadClosedMonths(tx)).has(monthStartOf(target.entryDate))) {
+        throw new ActionError(OPENING_MESSAGES.firstMonthClosed(monthLabel(monthStartOf(target.entryDate))));
+      }
       const reversal = await insertReversal(tx, target, `Pembalik ${target.entryNo}: ${trimmed}`, actorStaffUserId);
       await writeAuditLog(tx, {
         actorStaffUserId,

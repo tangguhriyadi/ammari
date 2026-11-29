@@ -1,4 +1,4 @@
-import { ACCOUNTING_TRIAL_MONTH } from "@ammari/db/schema";
+import { ACCOUNTING_BOOKS_START } from "@ammari/db/schema";
 
 // Asia/Jakarta calendar dates for the ledger (docs/plans/accounting.md: periods are Jakarta
 // calendar months). A calendar date is a "YYYY-MM-DD" string; WIB is a fixed UTC+7 with no
@@ -8,11 +8,10 @@ import { ACCOUNTING_TRIAL_MONTH } from "@ammari/db/schema";
 const JAKARTA_OFFSET_MS = 7 * 60 * 60 * 1000;
 const CALENDAR_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-/** The first day the engine posted before the books start became data (December 2026, the trial
- * month, D-22). The runner now reads the start from the database (getBooksStart, books-start.ts,
- * migration 0066; books-from-october.md §4.1); this constant stays only as the default of the pure
- * rules' test context. A source event dated before the start posts nothing. */
-export const POSTING_START_DATE = ACCOUNTING_TRIAL_MONTH;
+/** The books start migration 0068 sets (1 October 2026, D-22). The runner reads the live start from the
+ * database (getBooksStart, books-start.ts; books-from-october.md §4.1); this constant is only a default
+ * for scripts and tests. A source event dated before the start posts nothing. */
+export const POSTING_START_DATE = ACCOUNTING_BOOKS_START;
 
 /** The Jakarta calendar date of an instant: 2026-12-31T17:30:00Z -> "2027-01-01". */
 export function jakartaDateOf(instant: Date): string {

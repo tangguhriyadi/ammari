@@ -19,14 +19,14 @@ function currentOrderNoPrefix(): string {
  * orders). Production batches have no search box: a batch just saved is always a draft dated today
  * with the month's highest number, so the list's own "Draf" filter (`?status=draft`, newest produced
  * first, then highest number) puts it first. Not the unfiltered list: global-setup seeds posted
- * batches (the accounting trial month, December 2026) dated after today, and those sort above it.
+ * batches (the accounting fixtures, December 2026) dated after today, and those sort above it.
  */
 export async function openCreated(page: Page, listPath: string, search?: string): Promise<void> {
   await expect(page).toHaveURL(new RegExp(`^http://[^/]+${listPath}$`), { timeout: 15_000 });
   if (search) await page.goto(`${listPath}?q=${encodeURIComponent(search)}`);
   else if (listPath === "/production") await page.goto(`${listPath}?status=draft`);
   // An order saved through the app is numbered ORD-<Jakarta yyyymm>-NNNN; seeded orders are named
-  // ORD-E2E-*, and one of them (the accounting trial-month sale) is created after today, so it would
+  // ORD-E2E-*, and one of them (the accounting December sale) is created after today, so it would
   // sort above the new order in the unfiltered newest-first list.
   else if (listPath === "/orders") await page.goto(`${listPath}?q=${encodeURIComponent(currentOrderNoPrefix())}`);
 

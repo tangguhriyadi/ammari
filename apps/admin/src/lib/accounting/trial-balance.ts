@@ -1,16 +1,16 @@
 import "server-only";
 import { sql } from "drizzle-orm";
 import { resolveReportRange, type ReportRange } from "@ammari/accounting";
+import { getBooksStart } from "@ammari/accounting/runner";
 import type { AccountType } from "@ammari/db/schema";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import type { DateRange } from "./filters";
 
 // Neraca saldo (docs/plans/accounting.md §6, Session 4): every account with a balance or movement in
-// the range, opening / debit / credit / closing, which must balance. Balances are summed within one
-// set of books only (books.ts): from 1 Dec 2026 for the December trial month, from the cut-over
-// 1 Jan 2027 (the opening journal) for the official books, so December never reaches a 2027 figure.
-// Opening and closing balances are shown on their own side (a debit balance in the debit column).
-// The opening journal dated 1 Jan 2027 shows as the opening balance, not as January's movement.
+// the range, opening / debit / credit / closing, which must balance. Balances are summed from the books
+// start (books.ts, accounting_books.books_start: 1 Oct 2026), whose opening balance is zero. Opening and
+// closing balances are shown on their own side (a debit balance in the debit column). The 1 Oct in-kind
+// contribution (the kind = 'opening' journal, Q-3) is an ordinary movement of October, like any journal.
 
 export interface TrialBalanceRow {
   code: string;
@@ -42,10 +42,10 @@ export interface TrialBalance {
   generatedAt: Date;
 }
 
-/** The opening journal (and a reversal of it) is the official books' opening balance, never a
- * movement of January: it always counts as "before" the range. Needs `e` (the entry) and
- * `reversed` (the entry it reverses, left-joined; NULL for an ordinary entry, hence the coalesce:
- * `not (... or NULL)` would drop every ordinary movement). */
+/** The opening journal (the 1 Oct in-kind capital contribution, Q-3) or a reversal of it. Since 0068 it
+ * is an ordinary transaction of the books' first month in every report; only Arus kas reads this, to
+ * report its non-cash part as "setoran modal dalam bentuk barang" (statements.ts). Needs `e` (the entry)
+ * and `reversed` (the entry it reverses, left-joined; NULL for an ordinary entry, hence the coalesce). */
 export const IS_OPENING_SQL = sql.raw(`(e.kind = 'opening' or coalesce(reversed.kind = 'opening', false))`);
 
 /** A year-end closing journal (Session 11, plan §5.7) and a reversal of it: it moves the year's
@@ -56,15 +56,14 @@ export const IS_CLOSING_SQL = sql.raw(`(e.kind = 'closing' or coalesce(reversed.
 const side = (signed: number) => ({ debit: signed > 0 ? signed : 0, credit: signed < 0 ? -signed : 0 });
 
 export async function getTrialBalance(requested: DateRange, db: Database = defaultDb, now: Date = new Date()): Promise<TrialBalance> {
-  const range = resolveReportRange(requested);
+  const range = resolveReportRange(requested, await getBooksStart(db));
   const result = (await db.execute(sql`
     select a.code, a.name::text as name, a.type, a.is_active,
-      coalesce(sum(l.debit - l.credit) filter (where e.entry_date < ${range.from} or ${IS_OPENING_SQL}), 0)::bigint as opening,
-      coalesce(sum(l.debit) filter (where e.entry_date >= ${range.from} and not ${IS_OPENING_SQL}), 0)::bigint as debit,
-      coalesce(sum(l.credit) filter (where e.entry_date >= ${range.from} and not ${IS_OPENING_SQL}), 0)::bigint as credit
+      coalesce(sum(l.debit - l.credit) filter (where e.entry_date < ${range.from}), 0)::bigint as opening,
+      coalesce(sum(l.debit) filter (where e.entry_date >= ${range.from}), 0)::bigint as debit,
+      coalesce(sum(l.credit) filter (where e.entry_date >= ${range.from}), 0)::bigint as credit
     from journal_lines l
     join journal_entries e on e.id = l.entry_id
-    left join journal_entries reversed on reversed.id = e.reverses_entry_id
     join accounts a on a.code = l.account_code
     where e.entry_date >= ${range.segmentStart} and e.entry_date <= ${range.to}
     group by a.code, a.name, a.type, a.is_active, a.sort_order

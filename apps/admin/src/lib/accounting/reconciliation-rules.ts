@@ -3,7 +3,7 @@
 // rule is unit-testable. Amounts are whole rupiah.
 
 /** `review`: a difference on a document that started before the books did. Part of it is expected
- * (it lives in the opening balances, or nowhere in the trial month), but the check cannot tell how
+ * (it lives in the 1 Oct in-kind contribution, the opening journal), but the check cannot tell how
  * much, so it is neither passed nor failed: the owner looks at it. */
 export type ReconciliationStatus = "ok" | "explained" | "review" | "mismatch";
 
@@ -80,7 +80,7 @@ export interface WipBatchFigures {
    * the tailor; 0 once production ended (R3 settled the rest). */
   appWip: number;
   /** The same as of the day before the set of books starts, for a batch posted before it: that part
-   * lives in the opening journal (official books) or nowhere (the trial month), not in the batch's
+   * lives in the opening journal (the 1 Oct in-kind contribution), not in the batch's
    * own journals. 0 otherwise. */
   beforeBooks: number;
   /** Σ 1-1503 lines of this batch's journals within the set of books up to the date. */
@@ -117,7 +117,7 @@ export interface PayableFigures {
   /** Σ receipt values (accepted + rejected) minus returns to the supplier, from the source records. */
   netReceived: number;
   /** Some event of the document is dated before the set of books starts: that part lives in the
-   * opening balances (official books) or nowhere (the trial month), not in this document's
+   * opening journal (the 1 Oct in-kind contribution), not in this document's
    * journals, so a difference is expected. */
   startsBeforeBooks: boolean;
 }

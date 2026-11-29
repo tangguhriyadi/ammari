@@ -47,7 +47,7 @@ export const TIKTOK_BACKFILL_ERRORS = {
   not_connected: "Hubungkan TikTok Shop dulu.",
   already_open: "Riwayat sebelumnya belum selesai. Terapkan dulu riwayat itu sebelum mengambil lagi.",
   invalid_date: "Tanggal tidak valid.",
-  before_floor: "Riwayat paling awal 1 Desember 2026, saat pembukuan dimulai.",
+  before_floor: "Riwayat paling awal 1 Oktober 2026, saat pembukuan dimulai.",
   not_in_past: "Pilih tanggal paling lambat kemarin. Pesanan hari ini sudah dibaca otomatis.",
   none: "Belum ada riwayat yang siap diterapkan.",
   still_fetching: "Riwayat masih dibaca. Tunggu sampai selesai, lalu cek pratinjaunya.",

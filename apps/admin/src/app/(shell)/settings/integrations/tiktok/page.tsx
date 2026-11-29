@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Badge, Card, type BadgeVariant } from "@ammari/ui";
 import { formatDate, formatDateTime, formatNumber } from "@ammari/ui/lib";
 import { getTikTokBackfillView, tiktokConnectionBanner } from "@ammari/commerce/tiktok";
-import { ACCOUNTING_TRIAL_MONTH, type TikTokBackfillState, type TikTokConnectionStatus } from "@ammari/db/schema";
+import { ACCOUNTING_BOOKS_START, type TikTokBackfillState, type TikTokConnectionStatus } from "@ammari/db/schema";
 import { defaultDb } from "@/lib/db";
 import { requirePermission } from "@/lib/auth/require-permission";
 import { getTikTokRuntime, TIKTOK_INTEGRATION_PATH, TIKTOK_PERMISSION } from "@/lib/integrations/tiktok";
@@ -243,7 +243,7 @@ export default async function TikTokIntegrationPage({ searchParams }: { searchPa
           <Section id="tiktok-backfill-heading" title="Riwayat sejak awal pembukuan">
             <div className="flex flex-col gap-2" data-testid="tiktok-backfill">
               <p className="text-sm text-neutral-600">
-                Membaca pesanan, retur, laporan keuangan, dan pencairan TikTok sejak 1 Desember 2026 (paling awal). Pesanan yang sudah dicatat manual dicocokkan dengan nomor TikTok-nya dan dilengkapi, tidak dibuat dua kali. Tidak ada yang berubah sebelum pratinjaunya dicek dan Terapkan riwayat ditekan.
+                Membaca pesanan, retur, laporan keuangan, dan pencairan TikTok sejak 1 Oktober 2026 (paling awal). Pesanan yang sudah dicatat manual dicocokkan dengan nomor TikTok-nya dan dilengkapi, tidak dibuat dua kali. Tidak ada yang berubah sebelum pratinjaunya dicek dan Terapkan riwayat ditekan.
               </p>
               {backfill ? (
                 <dl className="divide-y divide-neutral-100">
@@ -265,7 +265,7 @@ export default async function TikTokIntegrationPage({ searchParams }: { searchPa
                 </Link>
               )}
               {(!backfill || backfill.state === "confirmed") && (
-                <TikTokBackfillActions mode={{ kind: "start", defaultDate: ACCOUNTING_TRIAL_MONTH, minDate: ACCOUNTING_TRIAL_MONTH, maxDate: jakartaYesterday(now) }} disabled={connection.status !== "active"} />
+                <TikTokBackfillActions mode={{ kind: "start", defaultDate: ACCOUNTING_BOOKS_START, minDate: ACCOUNTING_BOOKS_START, maxDate: jakartaYesterday(now) }} disabled={connection.status !== "active"} />
               )}
             </div>
           </Section>

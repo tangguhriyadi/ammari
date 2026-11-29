@@ -6,17 +6,7 @@
 
 export { isBalancedJournal, journalLinesProblems, MAX_JOURNAL_MEMO_LENGTH, type JournalLineDraft, type JournalLinesProblem } from "./journal";
 export { isExpenseLikeAccountType, isPurchaseSideSource, purchaseGuardViolations, type JournalSourceKey, type PurchaseGuardOptions } from "./purchase-guard";
-export {
-  OFFICIAL_BOOKS_START,
-  TRIAL_BOOKS_END,
-  TRIAL_BOOKS_START,
-  bookSegmentOf,
-  crossesCutover,
-  resolveReportRange,
-  segmentStartOf,
-  type BookSegment,
-  type ReportRange,
-} from "./books";
+export { bookSegmentOf, crossesCutover, resolveReportRange, segmentStartOf, type BookSegment, type ReportRange } from "./books";
 export { POSTING_START_DATE, isCalendarDate, jakartaDateOf, monthEndOf, monthStartOf, nextMonthStart, postingDateFor } from "./dates";
 export { comparableActiveHash, decideAction, guardHold, journalContentHash, planEvent, type GuardHold, type KeyAction, type PlannedOutcome } from "./plan";
 export {

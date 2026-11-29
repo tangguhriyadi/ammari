@@ -10,8 +10,7 @@ import { rootCrumbs } from "@/lib/nav/breadcrumb";
 
 // Neraca saldo (docs/plans/accounting.md §6, Session 4): every account with a balance or movement,
 // opening / debit / credit / closing, which must balance; PDF and Excel. accounting.view. The range
-// stays inside one set of books (books.ts: the December trial month or the official books from
-// 1 Jan 2027), so December never reaches a 2027 balance. Filters live in the URL (a GET form).
+// starts no earlier than the books start (books.ts, 1 Oct 2026). Filters live in the URL (a GET form).
 
 type RawParams = { from?: string | string[]; to?: string | string[] };
 

@@ -1,8 +1,8 @@
 import "server-only";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { inReadCommitted } from "@ammari/accounting/ledger-write";
-import { journalLinesProblems, OFFICIAL_BOOKS_START, TRIAL_BOOKS_END, type JournalLineDraft } from "@ammari/accounting";
-import { accounts, journalEntries, MARKETPLACE_CHANNEL_IDS } from "@ammari/db/schema";
+import { journalLinesProblems, type JournalLineDraft } from "@ammari/accounting";
+import { ACCOUNTING_BOOKS_START, accounts, journalEntries, MARKETPLACE_CHANNEL_IDS } from "@ammari/db/schema";
 import { ActionError, FieldError } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
@@ -11,9 +11,13 @@ import { MANUAL_JOURNAL_MESSAGES, MAX_LINE_AMOUNT, sideAmount, validateJournalLi
 import { insertStaffJournal, loadPostableAccountMap, mapJournalWriteError, OPENING_MESSAGES } from "./manual-journals";
 import { tiktokAmountsOwed } from "./tiktok-reconciliation";
 
-// Saldo awal (docs/plans/accounting.md §5.4, D-22, Session 4): ONE kind='opening' journal dated the
-// cut-over day 2027-01-01, holding the balances as of 31 Dec 2026 (the end of 2026-12-31 Jakarta,
-// i.e. before 2026-12-31T17:00:00Z).
+// Saldo awal (docs/plans/accounting.md §5.4, D-22, Session 4; books-from-october.md §5): ONE
+// kind='opening' journal dated the books start 2026-10-01 (journal_entries_opening_date_check, migration
+// 0068), holding what existed before it (the end of 2026-09-30 Jakarta, i.e. before
+// 2026-09-30T17:00:00Z). Since release B the opening balance as of 30 Sep 2026 is zero and this journal is
+// the 1 Oct in-kind capital contribution (Q-3), an October transaction; S6 turns this page into "Saldo
+// awal dan setoran modal barang" (credit 3-1001, no typed bank lines, no 3-9001 plug). Until then the
+// proposal and posting below work as before, against the new date.
 //
 // System-proposed lines (the owner checks and confirms each, and may correct its amount):
 //   1-1501 / 1-1502 / 1-1504 / 1-1506  the fabric, accessory, finished-goods and defect ledgers;
@@ -28,27 +32,29 @@ import { tiktokAmountsOwed } from "./tiktok-reconciliation";
 //   2-1201  paid web orders and manual orders at "to ship" not shipped by the cut-over;
 //   2-1202  paid web orders cancelled before the cut-over whose refund was not recorded by then.
 // Payments voided at any time are left out: the books start from what is known when the opening is
-// entered (in January), and a void of a 2026 record dated in 2027 posts nothing (books.ts).
+// entered, and a void dated in the books of a record from before them posts nothing (books.ts).
 // Typed lines: Kas/Bank from bank statements, Saldo Penjual, Piutang Midtrans and Saldo Biteship from
 // the dashboards, fixed assets, anything else. The difference goes to 3-9001 Ekuitas saldo awal,
 // closed into Modal pemilik once approved (template "Tutup ekuitas saldo awal ke modal").
 //
-// Never built from December's trial journals: the official books are a separate set (books.ts).
-
-/** The end of 31 Dec 2026, Jakarta time. */
-const CUTOVER_INSTANT = `${OFFICIAL_BOOKS_START}T00:00:00+07:00`;
+/** The opening journal's date, fixed by journal_entries_opening_date_check (0068): the books start. */
+const OPENING_DATE = ACCOUNTING_BOOKS_START;
+/** The end of 30 Sep 2026, Jakarta time. */
+const CUTOVER_INSTANT = `${OPENING_DATE}T00:00:00+07:00`;
+/** The last day before the books (the TikTok hint's "as of"). */
+const DAY_BEFORE_OPENING = "2026-09-30";
 
 // Each movement counts on the date its posting rule dates it (plan §4): a goods-receipt movement on
-// the receipt's own received_at (P1/P2/R2: a receipt entered on 5 Jan for goods received on 30 Dec
-// belongs to 2026, one entered on 30 Dec dated 2 Jan to 2027); every other movement on created_at
+// the receipt's own received_at (P1/P2/R2: a receipt entered on 5 Oct for goods received on 30 Sep
+// belongs before the books, one entered on 30 Sep dated 2 Oct to October); every other movement on created_at
 // (sales, adjustments, production consumption); defects on occurred_at (the reject's received_at).
 // `m` is the movement; receipt rows find their header through the receipt item.
 const RECEIPT_JOIN = sql.raw(`left join goods_receipt_items rgi on m.ref_type = 'goods_receipt' and rgi.id::text = m.ref_id left join goods_receipts rg on rg.id = rgi.goods_receipt_id`);
 const FG_RECEIPT_JOIN = sql.raw(`left join goods_receipt_items rgi on m.ref_type = 'goods_receipt_item' and rgi.id::text = m.ref_id left join goods_receipts rg on rg.id = rgi.goods_receipt_id`);
-const BEFORE_CUTOVER = sql`(case when rg.id is not null then rg.received_at < ${OFFICIAL_BOOKS_START}::date else m.created_at < ${CUTOVER_INSTANT}::timestamptz end)`;
+const BEFORE_CUTOVER = sql`(case when rg.id is not null then rg.received_at < ${OPENING_DATE}::date else m.created_at < ${CUTOVER_INSTANT}::timestamptz end)`;
 
 export const OPENING_BALANCE_MESSAGES = {
-  tooEarly: "Saldo awal baru bisa dibukukan mulai 1 Januari 2027, setelah semua data 2026 lengkap.",
+  tooEarly: "Setoran modal barang baru bisa dibukukan mulai 1 Oktober 2026.",
   alreadyPosted: "Saldo awal sudah dibukukan. Balik dulu jurnal saldo awal yang lama untuk membukukan ulang.",
   unconfirmed: "Centang setiap baris usulan setelah Ibu memeriksanya.",
   proposalChanged: "Usulan berubah sejak halaman dibuka. Muat ulang halaman lalu periksa lagi.",
@@ -56,7 +62,7 @@ export const OPENING_BALANCE_MESSAGES = {
   nothingToPost: "Belum ada saldo untuk dibukukan.",
 } as const;
 
-export const OPENING_DESCRIPTION = "Saldo awal per 31 Desember 2026";
+export const OPENING_DESCRIPTION = "Setoran modal barang 1 Oktober 2026";
 
 export interface OpeningProposal {
   /** Stable key the form sends back with the owner's confirmation. */
@@ -123,12 +129,12 @@ export async function proposeOpeningBalances(db: Database = defaultDb): Promise<
       (select coalesce(sum(m.value_amount), 0) from fabric_stock_movements m ${RECEIPT_JOIN} where ${BEFORE_CUTOVER})::bigint as fabric,
       (select coalesce(sum(m.value_amount), 0) from accessory_movements m ${RECEIPT_JOIN} where ${BEFORE_CUTOVER})::bigint as accessory,
       (select coalesce(sum(m.value_amount), 0) from stock_movements m ${FG_RECEIPT_JOIN} where ${BEFORE_CUTOVER})::bigint as finished,
-      (select coalesce(sum(value_amount), 0) from defect_movements where occurred_at < ${OFFICIAL_BOOKS_START})::bigint as defect`,
+      (select coalesce(sum(value_amount), 0) from defect_movements where occurred_at < ${OPENING_DATE})::bigint as defect`,
   );
-  add("inventory.fabric", "inventory.fabric", "Persediaan kain", "Nilai buku stok kain per 31 Des 2026", num(stock?.fabric));
-  add("inventory.accessory", "inventory.accessory", "Persediaan aksesoris", "Nilai buku stok aksesoris per 31 Des 2026", num(stock?.accessory));
-  add("inventory.finished_goods", "inventory.finished_goods", "Persediaan barang jadi", "Nilai buku stok barang jadi per 31 Des 2026", num(stock?.finished));
-  add("inventory.defect", "inventory.defect", "Persediaan barang cacat", "Nilai buku barang cacat per 31 Des 2026", num(stock?.defect));
+  add("inventory.fabric", "inventory.fabric", "Persediaan kain", "Nilai buku stok kain per 30 Sep 2026", num(stock?.fabric));
+  add("inventory.accessory", "inventory.accessory", "Persediaan aksesoris", "Nilai buku stok aksesoris per 30 Sep 2026", num(stock?.accessory));
+  add("inventory.finished_goods", "inventory.finished_goods", "Persediaan barang jadi", "Nilai buku stok barang jadi per 30 Sep 2026", num(stock?.finished));
+  add("inventory.defect", "inventory.defect", "Persediaan barang cacat", "Nilai buku barang cacat per 30 Sep 2026", num(stock?.defect));
 
   // Goods out of stock before the cut-over for orders not handed to the courier by then. A sale
   // and its cancel-return before the cut-over net to zero. "Handed over" mirrors S3/M1 (rules/sales.ts
@@ -153,7 +159,7 @@ export async function proposeOpeningBalances(db: Database = defaultDb): Promise<
       group by o.id
     ) per_order`,
   );
-  add("inventory.sold_not_shipped", "inventory.sold_not_shipped", "Barang terjual belum dikirim", `HPP ${num(unshipped?.order_count)} pesanan yang belum dikirim per 31 Des 2026`, num(unshipped?.amount));
+  add("inventory.sold_not_shipped", "inventory.sold_not_shipped", "Barang terjual belum dikirim", `HPP ${num(unshipped?.order_count)} pesanan yang belum dikirim per 30 Sep 2026`, num(unshipped?.amount));
 
   // Work in progress per batch still in production at the cut-over. A batch finished ("received")
   // or short-closed before the cut-over holds nothing (its rest was settled then, D-15); legacy
@@ -168,10 +174,10 @@ export async function proposeOpeningBalances(db: Database = defaultDb): Promise<
         -- after it. A batch closed in December but still receiving in January is open at the cut-over.
         and not (pb.receipt_status in ('received', 'closed')
           and (pb.receipt_status <> 'closed' or pb.closed_at < ${CUTOVER_INSTANT}::timestamptz)
-          and not exists (select 1 from goods_receipts gr where gr.production_batch_id = pb.id and gr.received_at >= ${OFFICIAL_BOOKS_START}::date)
+          and not exists (select 1 from goods_receipts gr where gr.production_batch_id = pb.id and gr.received_at >= ${OPENING_DATE}::date)
           and not exists (select 1 from defect_movements dm join production_batch_items pbi on pbi.id = dm.production_batch_item_id
             left join defect_movements orig on orig.id = dm.reverses_movement_id
-            where pbi.production_batch_id = pb.id and dm.occurred_at >= ${OFFICIAL_BOOKS_START}::date
+            where pbi.production_batch_id = pb.id and dm.occurred_at >= ${OPENING_DATE}::date
               and (dm.type = 'return_out' or (dm.type = 'reversal' and orig.type = 'return_out'))))
         and not exists (
           select 1 from production_batch_items pbi join stock_movements sm on sm.ref_type = 'production_batch_item' and sm.ref_id = pbi.id::text
@@ -185,18 +191,18 @@ export async function proposeOpeningBalances(db: Database = defaultDb): Promise<
              join goods_receipt_items gri on gri.id::text = sm.ref_id
              join goods_receipts gr on gr.id = gri.goods_receipt_id
              join production_batch_items pbi on pbi.id = gri.production_batch_item_id
-           where sm.type = 'production' and sm.ref_type = 'goods_receipt_item' and pbi.production_batch_id = b.id and gr.received_at < ${OFFICIAL_BOOKS_START}::date)
+           where sm.type = 'production' and sm.ref_type = 'goods_receipt_item' and pbi.production_batch_id = b.id and gr.received_at < ${OPENING_DATE}::date)
         - (select coalesce(sum(dm.value_amount), 0) from defect_movements dm
              join production_batch_items pbi on pbi.id = dm.production_batch_item_id
              left join defect_movements orig on orig.id = dm.reverses_movement_id
-           where pbi.production_batch_id = b.id and dm.occurred_at < ${OFFICIAL_BOOKS_START}::date
+           where pbi.production_batch_id = b.id and dm.occurred_at < ${OPENING_DATE}::date
              and (dm.type in ('reject', 'return_out') or (dm.type = 'reversal' and orig.type in ('reject', 'return_out'))))
         as amount
       from open_batches b
     )
     select coalesce(sum(amount), 0)::bigint as amount, (count(*) filter (where amount <> 0))::int as batch_count from per_batch`,
   );
-  add("inventory.wip", "inventory.wip", "Barang dalam proses", `Sisa biaya ${num(wip?.batch_count)} batch produksi yang belum selesai per 31 Des 2026`, num(wip?.amount));
+  add("inventory.wip", "inventory.wip", "Barang dalam proses", `Sisa biaya ${num(wip?.batch_count)} batch produksi yang belum selesai per 30 Sep 2026`, num(wip?.amount));
 
   // Purchases (D-13): received (accepted + rejected, less defects returned to the supplier) less paid.
   const purchaseRows = await rows<{ supplier_id: string; supplier_name: string; purchase_no: string; closed_before: boolean; net: string }>(
@@ -210,19 +216,19 @@ export async function proposeOpeningBalances(db: Database = defaultDb): Promise<
       join goods_receipt_items gri on gri.id::text = m.ref_id
       join goods_receipts gr on gr.id = gri.goods_receipt_id
       join purchase_items pi on pi.id = gri.purchase_item_id
-      where gr.received_at < ${OFFICIAL_BOOKS_START}::date
+      where gr.received_at < ${OPENING_DATE}::date
       group by pi.purchase_id
     ), defects as (
       select pi.purchase_id, sum(dm.value_amount) as value
       from defect_movements dm
       join purchase_items pi on pi.id = dm.purchase_item_id
       left join defect_movements orig on orig.id = dm.reverses_movement_id
-      where dm.occurred_at < ${OFFICIAL_BOOKS_START}::date
+      where dm.occurred_at < ${OPENING_DATE}::date
         and (dm.type in ('reject', 'return_out') or (dm.type = 'reversal' and orig.type in ('reject', 'return_out')))
       group by pi.purchase_id
     ), paid as (
       select purchase_id, sum(amount) as value from supplier_payments
-      where purchase_id is not null and paid_at < ${OFFICIAL_BOOKS_START} and voided_at is null
+      where purchase_id is not null and paid_at < ${OPENING_DATE} and voided_at is null
       group by purchase_id
     )
     select p.supplier_id, s.name::text as supplier_name, p.purchase_no,
@@ -246,10 +252,10 @@ export async function proposeOpeningBalances(db: Database = defaultDb): Promise<
     sql`select x.supplier_id, s.name::text as supplier_name,
       coalesce(bool_or(pb.receipt_status in ('received', 'closed')
         and (pb.receipt_status <> 'closed' or pb.closed_at < ${CUTOVER_INSTANT}::timestamptz)
-        and not exists (select 1 from goods_receipts gr where gr.production_batch_id = pb.id and gr.received_at >= ${OFFICIAL_BOOKS_START}::date)
+        and not exists (select 1 from goods_receipts gr where gr.production_batch_id = pb.id and gr.received_at >= ${OPENING_DATE}::date)
         and not exists (select 1 from defect_movements dm join production_batch_items pbi on pbi.id = dm.production_batch_item_id
           left join defect_movements orig on orig.id = dm.reverses_movement_id
-          where pbi.production_batch_id = pb.id and dm.occurred_at >= ${OFFICIAL_BOOKS_START}::date
+          where pbi.production_batch_id = pb.id and dm.occurred_at >= ${OPENING_DATE}::date
             -- Returns to the tailor and their reversals only, as batchEndDate (R3) reads them.
             and (dm.type = 'return_out' or (dm.type = 'reversal' and orig.type = 'return_out')))), false) as ended_before,
       sum(x.value)::bigint as net from (
@@ -258,7 +264,7 @@ export async function proposeOpeningBalances(db: Database = defaultDb): Promise<
       where pb.status = 'posted' and pb.posted_at < ${CUTOVER_INSTANT}::timestamptz
       union all
       select production_batch_id, supplier_id, -amount from supplier_payments
-      where production_batch_id is not null and paid_at < ${OFFICIAL_BOOKS_START} and voided_at is null
+      where production_batch_id is not null and paid_at < ${OPENING_DATE} and voided_at is null
     ) x
     join production_batches pb on pb.id = x.batch_id
     left join suppliers s on s.id = x.supplier_id
@@ -294,7 +300,7 @@ export async function proposeOpeningBalances(db: Database = defaultDb): Promise<
     "receivable.supplier_claim": "Piutang klaim pemasok",
   };
   for (const [key, entry] of [...bySupplier.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    add(key, entry.systemKey, `${supplierLabels[entry.systemKey]}: ${entry.supplierName}`, `${entry.documents} dokumen, diterima dikurangi dibayar per 31 Des 2026`, entry.amount, entry.supplierId);
+    add(key, entry.systemKey, `${supplierLabels[entry.systemKey]}: ${entry.supplierName}`, `${entry.documents} dokumen, diterima dikurangi dibayar per 30 Sep 2026`, entry.amount, entry.supplierId);
   }
 
   // Customer money held at the cut-over (D-1: revenue at handover to the courier).
@@ -333,26 +339,26 @@ export async function proposeOpeningBalances(db: Database = defaultDb): Promise<
     "liability.customer_deposit",
     "liability.customer_deposit",
     "Uang muka pelanggan",
-    `${num(deposits?.checkout_count)} pesanan website sudah dibayar dan ${num(deposits?.manual_count)} pesanan manual siap kirim, belum dikirim per 31 Des 2026`,
+    `${num(deposits?.checkout_count)} pesanan website sudah dibayar dan ${num(deposits?.manual_count)} pesanan manual siap kirim, belum dikirim per 30 Sep 2026`,
     -(num(deposits?.checkout) + num(deposits?.manual)),
   );
   add(
     "liability.customer_refund",
     "liability.customer_refund",
     "Utang pengembalian dana pelanggan",
-    `${num(deposits?.refund_count)} pesanan website dibatalkan setelah dibayar, refund belum dicatat per 31 Des 2026`,
+    `${num(deposits?.refund_count)} pesanan website dibatalkan setelah dibayar, refund belum dicatat per 30 Sep 2026`,
     -num(deposits?.refund),
   );
   return proposals;
 }
 
 const TYPED_ACCOUNTS: readonly { systemKey: string; hint: string }[] = [
-  { systemKey: "cash.on_hand", hint: "Hitung uang tunai per 31 Des 2026." },
-  { systemKey: "bank.main", hint: "Saldo rekening koran per 31 Des 2026." },
-  { systemKey: "seller_balance.shopee", hint: "Saldo Penjual di Shopee Seller Centre per 31 Des 2026." },
-  { systemKey: "seller_balance.tiktok", hint: "Saldo Penjual di TikTok Seller Center per 31 Des 2026." },
-  { systemKey: "receivable.midtrans", hint: "Dana Midtrans yang belum dicairkan per 31 Des 2026." },
-  { systemKey: "prepaid.biteship", hint: "Saldo di dashboard Biteship per 31 Des 2026." },
+  { systemKey: "cash.on_hand", hint: "Hitung uang tunai per 30 Sep 2026." },
+  { systemKey: "bank.main", hint: "Saldo rekening koran per 30 Sep 2026." },
+  { systemKey: "seller_balance.shopee", hint: "Saldo Penjual di Shopee Seller Centre per 30 Sep 2026." },
+  { systemKey: "seller_balance.tiktok", hint: "Saldo Penjual di TikTok Seller Center per 30 Sep 2026." },
+  { systemKey: "receivable.midtrans", hint: "Dana Midtrans yang belum dicairkan per 30 Sep 2026." },
+  { systemKey: "prepaid.biteship", hint: "Saldo di dashboard Biteship per 30 Sep 2026." },
 ];
 
 export async function getActiveOpening(db: Database = defaultDb): Promise<ActiveOpening | null> {
@@ -367,10 +373,10 @@ export async function getActiveOpening(db: Database = defaultDb): Promise<Active
 const RUPIAH = new Intl.NumberFormat("id-ID");
 
 /** TikTok T8 (tiktok-shop-integration.md §5.4): the 1-1303 opening can be proposed from the stored
- * TikTok finance data (unsettled estimates + statements settled but not paid out, as of 31 Dec 2026).
+ * TikTok finance data (unsettled estimates + statements settled but not paid out, as of 30 Sep 2026).
  * Only a figure in the hint: the balance is still typed and confirmed by hand from Seller Center. */
 async function tiktokOpeningHint(db: Database): Promise<string | null> {
-  const owed = await tiktokAmountsOwed(db, TRIAL_BOOKS_END);
+  const owed = await tiktokAmountsOwed(db, DAY_BEFORE_OPENING);
   const total = owed.unsettled + owed.settledNotPaidOut;
   if (total <= 0) return null;
   return `Menurut data TikTok yang tersimpan: Rp${RUPIAH.format(total)} (belum cair Rp${RUPIAH.format(owed.unsettled)}, sudah cair belum ditarik Rp${RUPIAH.format(owed.settledNotPaidOut)}). Cocokkan dulu dengan Seller Center.`;
@@ -383,7 +389,7 @@ export async function getOpeningBalancePage(db: Database = defaultDb, now: Date 
     const fullHint = systemKey === "seller_balance.tiktok" && tiktokHint ? `${hint} ${tiktokHint}` : hint;
     return found ? [{ accountCode: found.code, accountName: found.name, hint: fullHint }] : [];
   });
-  return { proposals, typedAccounts, activeOpening, canPost: todayInJakarta(now) >= OFFICIAL_BOOKS_START && activeOpening === null };
+  return { proposals, typedAccounts, activeOpening, canPost: todayInJakarta(now) >= OPENING_DATE && activeOpening === null };
 }
 
 export interface OpeningBalanceInput {
@@ -445,7 +451,7 @@ export function buildOpeningLines(
 /** Every rule as the data is now, before the attachment is stored (so a refused form leaves no
  * object behind); postOpeningBalance checks all of it again inside its transaction. */
 export async function prevalidateOpeningBalance(input: OpeningBalanceInput, db: Database = defaultDb, now: Date = new Date()): Promise<void> {
-  if (todayInJakarta(now) < OFFICIAL_BOOKS_START) throw new ActionError(OPENING_BALANCE_MESSAGES.tooEarly);
+  if (todayInJakarta(now) < OPENING_DATE) throw new ActionError(OPENING_BALANCE_MESSAGES.tooEarly);
   if (await getActiveOpening(db)) throw new ActionError(OPENING_BALANCE_MESSAGES.alreadyPosted);
   const [proposals, accountMap, equityCode] = await Promise.all([proposeOpeningBalances(db), loadPostableAccountMap(db), equityOpeningAccount(db)]);
   buildOpeningLines(proposals, input, accountMap, equityCode);
@@ -467,7 +473,7 @@ export async function postOpeningBalance(
   db: Database = defaultDb,
   now: Date = new Date(),
 ) {
-  if (todayInJakarta(now) < OFFICIAL_BOOKS_START) throw new ActionError(OPENING_BALANCE_MESSAGES.tooEarly);
+  if (todayInJakarta(now) < OPENING_DATE) throw new ActionError(OPENING_BALANCE_MESSAGES.tooEarly);
   try {
     return await inReadCommitted(db, async (tx) => {
       // Serialises two concurrent "Bukukan" clicks before either computes anything.
@@ -475,7 +481,7 @@ export async function postOpeningBalance(
       if (await getActiveOpening(tx)) throw new ActionError(OPENING_BALANCE_MESSAGES.alreadyPosted);
       const [proposals, accountMap, equityCode] = await Promise.all([proposeOpeningBalances(tx), loadPostableAccountMap(tx), equityOpeningAccount(tx)]);
       const { lines, equityPlug } = buildOpeningLines(proposals, input, accountMap, equityCode);
-      const { entry, fileRow } = await insertStaffJournal(tx, { kind: "opening", entryDate: OFFICIAL_BOOKS_START, description: OPENING_DESCRIPTION, lines, file, actorStaffUserId });
+      const { entry, fileRow } = await insertStaffJournal(tx, { kind: "opening", entryDate: OPENING_DATE, description: OPENING_DESCRIPTION, lines, file, actorStaffUserId });
       await writeAuditLog(tx, {
         actorStaffUserId,
         action: "create_opening",
@@ -493,6 +499,6 @@ export async function postOpeningBalance(
     });
   } catch (error) {
     if (error instanceof ActionError || error instanceof FieldError) throw error;
-    mapJournalWriteError(error, { message: OPENING_MESSAGES.januaryClosed });
+    mapJournalWriteError(error, { message: OPENING_MESSAGES.firstMonthClosed("Oktober 2026") });
   }
 }

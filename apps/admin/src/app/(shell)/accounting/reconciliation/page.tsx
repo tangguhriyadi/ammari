@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Breadcrumb, Button, Card, CardList, EmptyState, Input, Label, PageHeader, TableContainer, TableHead, Td, Th, Tr } from "@ammari/ui";
 import { jakartaDate } from "@ammari/commerce/jakarta-day";
-import { isCalendarDate, monthStartOf, OFFICIAL_BOOKS_START, TRIAL_BOOKS_START } from "@ammari/accounting";
+import { isCalendarDate, monthStartOf } from "@ammari/accounting";
 import { requirePermission } from "@/lib/auth/require-permission";
 import { formatBalance, formatDay } from "@/lib/accounting/format";
 import { getPnlReconciliation } from "@/lib/accounting/pnl-reconciliation";
@@ -22,14 +22,13 @@ import { Amount, StatusBadge } from "./_components/status";
 // (uang muka pelanggan, titipan ongkir pembeli per pesanan) and 3b (saldo Biteship vs the balance
 // typed from its dashboard, never stored). accounting.view.
 // The "per tanggal" filter and the typed Biteship balance live in the URL (a GET form); every figure
-// is summed within the set of books that date belongs to (books.ts).
+// is summed from the books start, read from the database (books.ts, accounting_books).
 
 type RawParams = { date?: string | string[]; biteship?: string | string[] };
 
 function booksNote(report: Reconciliation): string {
-  if (report.segment === "official") return `Buku resmi: dihitung sejak ${formatDay(OFFICIAL_BOOKS_START)}, termasuk saldo awal.`;
-  if (report.segment === "trial") return `Buku uji coba Desember 2026: dihitung sejak ${formatDay(TRIAL_BOOKS_START)}, tanpa saldo awal.`;
-  return `Tanggal ini sebelum pembukuan dimulai (${formatDay(TRIAL_BOOKS_START)}), jadi belum ada jurnal.`;
+  if (report.segment === "official") return `Dihitung sejak ${formatDay(report.booksStart)}, awal pembukuan, termasuk setoran modal barang pada tanggal itu.`;
+  return `Tanggal ini sebelum pembukuan dimulai (${formatDay(report.booksStart)}), jadi belum ada jurnal.`;
 }
 
 interface InventoryCardData {
@@ -123,8 +122,8 @@ function wipNote(row: WipBatchRow): string | null {
       ? "Nilai stok salah satu penerimaan batch ini tidak ditemukan. Lihat daftar posting yang perlu dicek."
       : "Jurnal batch ini belum lengkap. Lihat daftar posting yang perlu dicek.";
   }
-  if (row.status === "review") return "Batch ini mulai sebelum pembukuan. Cocokkan dengan saldo awal barang dalam proses.";
-  if (row.beforeBooks !== 0) return "Sebagian biaya berasal dari sebelum pembukuan. Di buku resmi sudah masuk saldo awal, di bulan uji coba memang tidak dijurnal.";
+  if (row.status === "review") return "Batch ini mulai sebelum pembukuan. Cocokkan dengan setoran modal barang di awal pembukuan (barang dalam proses).";
+  if (row.beforeBooks !== 0) return "Sebagian biaya berasal dari sebelum pembukuan dan masuk lewat setoran modal barang di awal pembukuan.";
   return null;
 }
 

@@ -581,20 +581,17 @@ export type JournalEntryKind = (typeof JOURNAL_ENTRY_KINDS)[number];
 export const FISCAL_PERIOD_STATUSES = ["open", "closed"] as const;
 export type FiscalPeriodStatus = (typeof FISCAL_PERIOD_STATUSES)[number];
 
-/** December 2026 is the trial month (D-22): the engine posts it, and it is never closed. */
-export const ACCOUNTING_TRIAL_MONTH = "2026-12-01";
-
-/** The official books start here (D-22); opening balances are as of the day before. The one
- * active opening journal is dated exactly this day (journal_entries_opening_date_check, 0052). */
-export const ACCOUNTING_CUTOVER_DATE = "2027-01-01";
-
 /** The earliest day the books can ever start (docs/plans/books-from-october.md §3.1, migration 0066):
  * 1 October 2026 (NIB issued 2 Oct 2026). The floor of `accounting_books.books_start` and of every
  * journal's entry_date. The books start itself is data (`accounting_books`), not a constant. */
 export const ACCOUNTING_BOOKS_FLOOR = "2026-10-01";
 
-/** The last day of the trial month (D-22). */
-export const ACCOUNTING_TRIAL_MONTH_END = "2026-12-31";
+/** The books start migration 0068 sets (books-from-october.md §3.3, release B, D-22): official books
+ * from 1 October 2026, opening balance as of 30 September 2026 zero, no trial month. Code reads the
+ * live value from `accounting_books` (getBooksStart); this constant is for what is fixed with it: the
+ * date of the one `kind = 'opening'` journal (the 1 Oct in-kind capital contribution, Q-3;
+ * journal_entries_opening_date_check), the TikTok history floor, and test fixtures. */
+export const ACCOUNTING_BOOKS_START = "2026-10-01";
 
 /** "Dibayar dari" (docs/plans/books-from-october.md §3.2, migration 0067): where the money of a
  * money-out record (expense, ad, PO payment, production payment, legacy purchase) came from. Each

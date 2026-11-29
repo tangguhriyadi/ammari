@@ -7,7 +7,7 @@ import { decideTikTokOrder, type TikTokAdminOrderState } from "./apply-rules";
 import { tiktokBackfillRange } from "./backfill-windows";
 
 // The T9 backfill (docs/plans/tiktok-shop-integration.md T9, §9.6): a one-off history read of TikTok
-// orders, returns, cancellations, statements and payouts from 1 Dec 2026 at the earliest, in "enrich"
+// orders, returns, cancellations, statements and payouts from 1 Oct 2026 (the books start, 0068) at the earliest, in "enrich"
 // mode. The reading itself runs in the cron (sync.ts, `runTikTokBackfill`), slice by slice, after the
 // live steps, within the run's time budget, and resumes at the last finished slice.
 //
@@ -89,7 +89,7 @@ export async function loadFetchingTikTokBackfill(db: Database): Promise<TikTokBa
 
 export type StartTikTokBackfillResult = { ok: true; id: string } | { ok: false; reason: "not_connected" | "already_open" | "invalid_date" | "before_floor" | "not_in_past" };
 
-/** "Ambil riwayat": one backfill from `fromDate` (a Jakarta day, ≥ 1 Dec 2026) to now − 2 min. Only
+/** "Ambil riwayat": one backfill from `fromDate` (a Jakarta day, ≥ 1 Oct 2026) to now − 2 min. Only
  * while a shop is connected; refused while another backfill is not confirmed yet (one partial unique
  * index, `ON CONFLICT DO NOTHING`, never check-then-write). Audited `tiktok_backfill_start`. */
 export async function startTikTokBackfill(db: Database, input: { fromDate: string; staffUserId: string; now?: Date }): Promise<StartTikTokBackfillResult> {
@@ -230,7 +230,7 @@ export interface TikTokBackfillCreateRow {
   totalAmount: number;
   pieces: number;
   statusTo: OrderStatus;
-  /** Shipped before the books start (1 Dec 2026): its stock leaves now, but its sale is never journaled
+  /** Shipped before the books start (1 Oct 2026): its stock leaves now, but its sale is never journaled
    * (before the cut-over). Shown so the owner decides before "Terapkan riwayat". */
   shippedBeforeBooks: boolean;
 }

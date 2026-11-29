@@ -3,10 +3,10 @@ import { depositAtCancel, gatewayRefundAt, isPaidPayment, orderKind, orderSaleVa
 
 // Rekonsiliasi checks 1 (1-1505), 3 (2-1201 Uang muka pelanggan) and 3c (2-1203 Titipan ongkir
 // pembeli) per order (docs/plans/accounting.md §6.3, Session 9). What the order's own records say
-// each account moved within a window of the books (the set of books' first day up to the "per
-// tanggal" date), so the Rekonsiliasi page can set it beside the journals that carry the order's id.
-// Events dated before the window are not counted (they are in the opening balance, or in no journal
-// in the trial month); `startsBeforeBooks` marks the orders that have such events.
+// each account moved within a window of the books (the books start up to the "per tanggal" date), so
+// the Rekonsiliasi page can set it beside the journals that carry the order's id. Events dated before
+// the window are not counted (no journal holds them; what existed before the start is in the 1 Oct
+// in-kind contribution, Q-3); `startsBeforeBooks` marks the orders that have such events.
 
 export interface OrderAccountMovements {
   /** 1-1505 Barang terjual belum dikirim: stock out at to_ship, less a cancel's return, less the

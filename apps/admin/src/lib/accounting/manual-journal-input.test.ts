@@ -9,6 +9,8 @@ import { defaultManualJournalDate, findTemplate, MANUAL_JOURNAL_MESSAGES, MANUAL
 const accounts = new Map(CHART_OF_ACCOUNTS.map((row) => [row.code, { isActive: true, isHeader: row.isHeader }]));
 accounts.set("1-1209", { isActive: false, isHeader: false });
 const TODAY = "2027-01-20";
+/** accounting_books.books_start after migration 0068. */
+const START = "2026-10-01";
 
 function line(accountCode: string, debit = "", credit = "", memo = ""): ManualJournalLineInput {
   return { accountCode, debit, credit, memo };
@@ -28,7 +30,7 @@ const valid = { entryDate: "2027-01-15", description: "Top-up Saldo Biteship", l
 
 describe("validateManualJournal", () => {
   test("a balanced two-line journal: amounts parsed as whole rupiah, memo kept, blank spare rows ignored", () => {
-    const result = validateManualJournal({ ...valid, lines: [...valid.lines, line(""), line("")] }, { today: TODAY, accounts });
+    const result = validateManualJournal({ ...valid, lines: [...valid.lines, line(""), line("")] }, { today: TODAY, booksStart: START, accounts });
     expect(result).toEqual({
       entryDate: "2027-01-15",
       description: "Top-up Saldo Biteship",
@@ -39,45 +41,49 @@ describe("validateManualJournal", () => {
     });
   });
 
-  test("date: a real calendar day, from the trial month (1 Dec 2026), not after the current month, not in a closed month", () => {
-    expect(fieldOf(() => validateManualJournal({ ...valid, entryDate: "2027-02-30" }, { today: TODAY, accounts }))).toEqual({ field: "entryDate", message: MANUAL_JOURNAL_MESSAGES.invalidDate });
-    expect(fieldOf(() => validateManualJournal({ ...valid, entryDate: "2026-11-30" }, { today: TODAY, accounts }))).toEqual({ field: "entryDate", message: MANUAL_JOURNAL_MESSAGES.beforeBooks });
-    expect(fieldOf(() => validateManualJournal({ ...valid, entryDate: "2027-02-01" }, { today: TODAY, accounts }))).toEqual({ field: "entryDate", message: MANUAL_JOURNAL_MESSAGES.futureMonth });
+  test("date: a real calendar day, from the books start (1 Oct 2026), not after the current month, not in a closed month", () => {
+    expect(fieldOf(() => validateManualJournal({ ...valid, entryDate: "2027-02-30" }, { today: TODAY, booksStart: START, accounts }))).toEqual({ field: "entryDate", message: MANUAL_JOURNAL_MESSAGES.invalidDate });
+    expect(fieldOf(() => validateManualJournal({ ...valid, entryDate: "2026-09-30" }, { today: TODAY, booksStart: START, accounts }))).toEqual({
+      field: "entryDate",
+      message: "Tanggal jurnal paling awal 1 Oktober 2026.",
+    });
+    expect(validateManualJournal({ ...valid, entryDate: "2026-10-01" }, { today: TODAY, booksStart: START, accounts }).entryDate).toBe("2026-10-01");
+    expect(fieldOf(() => validateManualJournal({ ...valid, entryDate: "2027-02-01" }, { today: TODAY, booksStart: START, accounts }))).toEqual({ field: "entryDate", message: MANUAL_JOURNAL_MESSAGES.futureMonth });
     // An accrual dated the last day of the current month is fine.
-    expect(validateManualJournal({ ...valid, entryDate: "2027-01-31" }, { today: TODAY, accounts }).entryDate).toBe("2027-01-31");
-    // Before December 2026 the trial month can already be practised; never the official books.
-    expect(validateManualJournal({ ...valid, entryDate: "2026-12-31" }, { today: "2026-11-26", accounts }).entryDate).toBe("2026-12-31");
-    expect(fieldOf(() => validateManualJournal({ ...valid, entryDate: "2027-01-01" }, { today: "2026-11-26", accounts })).message).toBe(MANUAL_JOURNAL_MESSAGES.futureMonth);
-    expect(defaultManualJournalDate("2026-11-26")).toBe("2026-12-01");
-    expect(defaultManualJournalDate("2027-01-20")).toBe("2027-01-20");
-    expect(fieldOf(() => validateManualJournal(valid, { today: TODAY, accounts, closedMonths: new Set(["2027-01-01"]) }))).toEqual({
+    expect(validateManualJournal({ ...valid, entryDate: "2027-01-31" }, { today: TODAY, booksStart: START, accounts }).entryDate).toBe("2027-01-31");
+    // No practice month any more: in November 2026, December is a future month like any other.
+    expect(validateManualJournal({ ...valid, entryDate: "2026-11-30" }, { today: "2026-11-26", booksStart: START, accounts }).entryDate).toBe("2026-11-30");
+    expect(fieldOf(() => validateManualJournal({ ...valid, entryDate: "2026-12-01" }, { today: "2026-11-26", booksStart: START, accounts })).message).toBe(MANUAL_JOURNAL_MESSAGES.futureMonth);
+    expect(defaultManualJournalDate("2026-11-26", START)).toBe("2026-11-26");
+    expect(defaultManualJournalDate("2026-09-20", START)).toBe(START);
+    expect(fieldOf(() => validateManualJournal(valid, { today: TODAY, booksStart: START, accounts, closedMonths: new Set(["2027-01-01"]) }))).toEqual({
       field: "entryDate",
       message: MANUAL_JOURNAL_MESSAGES.closedMonth,
     });
   });
 
   test("description required, at most 500 characters", () => {
-    expect(fieldOf(() => validateManualJournal({ ...valid, description: "  " }, { today: TODAY, accounts })).field).toBe("description");
-    expect(fieldOf(() => validateManualJournal({ ...valid, description: "x".repeat(501) }, { today: TODAY, accounts })).field).toBe("description");
+    expect(fieldOf(() => validateManualJournal({ ...valid, description: "  " }, { today: TODAY, booksStart: START, accounts })).field).toBe("description");
+    expect(fieldOf(() => validateManualJournal({ ...valid, description: "x".repeat(501) }, { today: TODAY, booksStart: START, accounts })).field).toBe("description");
   });
 
   test("lines: at least two; each a postable active account; exactly one side, whole rupiah", () => {
-    expect(fieldOf(() => validateManualJournal({ ...valid, lines: [valid.lines[0]!] }, { today: TODAY, accounts })).message).toBe(MANUAL_JOURNAL_MESSAGES.tooFewLines);
-    expect(fieldOf(() => validateManualJournal({ ...valid, lines: [line("", "100"), line("1-1201", "", "100")] }, { today: TODAY, accounts }))).toEqual({
+    expect(fieldOf(() => validateManualJournal({ ...valid, lines: [valid.lines[0]!] }, { today: TODAY, booksStart: START, accounts })).message).toBe(MANUAL_JOURNAL_MESSAGES.tooFewLines);
+    expect(fieldOf(() => validateManualJournal({ ...valid, lines: [line("", "100"), line("1-1201", "", "100")] }, { today: TODAY, booksStart: START, accounts }))).toEqual({
       field: "lines.0.accountCode",
       message: MANUAL_JOURNAL_MESSAGES.accountRequired,
     });
     // A header, an inactive account and an unknown code are all refused.
     for (const code of ["1-1000", "1-1209", "1-9999"]) {
-      expect(fieldOf(() => validateManualJournal({ ...valid, lines: [line(code, "100"), line("1-1201", "", "100")] }, { today: TODAY, accounts })).field).toBe("lines.0.accountCode");
+      expect(fieldOf(() => validateManualJournal({ ...valid, lines: [line(code, "100"), line("1-1201", "", "100")] }, { today: TODAY, booksStart: START, accounts })).field).toBe("lines.0.accountCode");
     }
     for (const [debit, credit] of [["100", "100"], ["", ""], ["1,5", ""], ["-100", ""], ["0", ""]]) {
-      expect(fieldOf(() => validateManualJournal({ ...valid, lines: [line("1-1603", debit, credit), line("1-1201", "", "100")] }, { today: TODAY, accounts })).field).toBe("lines.0.debit");
+      expect(fieldOf(() => validateManualJournal({ ...valid, lines: [line("1-1603", debit, credit), line("1-1201", "", "100")] }, { today: TODAY, booksStart: START, accounts })).field).toBe("lines.0.debit");
     }
   });
 
   test("debit total must equal credit total", () => {
-    expect(fieldOf(() => validateManualJournal({ ...valid, lines: [line("1-1603", "1.500.000"), line("1-1201", "", "1.400.000")] }, { today: TODAY, accounts }))).toEqual({
+    expect(fieldOf(() => validateManualJournal({ ...valid, lines: [line("1-1603", "1.500.000"), line("1-1201", "", "1.400.000")] }, { today: TODAY, booksStart: START, accounts }))).toEqual({
       field: "lines",
       message: MANUAL_JOURNAL_MESSAGES.unbalanced,
     });

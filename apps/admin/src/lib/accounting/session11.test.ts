@@ -23,6 +23,14 @@ afterEach(() => {
 
 const IN_MARCH = new Date("2027-03-15T05:00:00Z");
 
+/** Months close in order from the books start (1 Oct 2026, S5): the 2027 tests below first close
+ * October to December 2026, which hold none of their data. */
+async function closeBooks2026(tx: TestTx, staffId: string) {
+  for (const month of ["2026-10-01", "2026-11-01", "2026-12-01"]) {
+    await tx.insert(fiscalPeriods).values({ month, status: "closed", closedAt: new Date(), closedByStaffUserId: staffId });
+  }
+}
+
 async function post(tx: TestTx, now: Date) {
   return runPosting(tx as unknown as LedgerDatabase, { trigger: "cron", sources: [fixedAssetSource({ now })] });
 }
@@ -176,13 +184,13 @@ describe("fixed asset register and depreciation (D-19)", () => {
     });
   });
 
-  test("an asset already in the books before the cut-over: no acquisition journal, depreciation from the posting start", async () => {
+  test("an asset already owned before the books start: no acquisition journal, depreciation from the books start (Oct 2026)", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
       const asset = await createFixedAsset({ ...ASSET, acquisitionDate: "2025-07-01", fundingAccountCode: "" }, staff.id, tx, IN_MARCH);
       await post(tx, IN_MARCH);
       const rows = await journalsOf(tx, asset.id);
-      expect(rows.map((row) => row.sourceEvent)).toEqual(["dep:2026-12", "dep:2027-01", "dep:2027-02", "dep:2027-03"]);
+      expect(rows.map((row) => row.sourceEvent)).toEqual(["dep:2026-10", "dep:2026-11", "dep:2026-12", "dep:2027-01", "dep:2027-02", "dep:2027-03"]);
     });
   });
 
@@ -229,6 +237,7 @@ describe("PPh final accrual at month close (D-20)", () => {
   test("after the rate's end date: nothing is proposed or posted, and the close warns", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
+      await closeBooks2026(tx, staff.id);
       await journal(tx, staff.id, "2027-01-10", [["1-1201", 900_000_000, 0], ["4-1105", 0, 900_000_000]]);
       const january = (await listPeriods(tx, IN_MARCH)).find((row) => row.month === "2027-01-01");
       expect(january?.pphFinal).toMatchObject({ kind: "rate_ended", rateValidUntil: "2026-12-31" });
@@ -241,6 +250,7 @@ describe("PPh final accrual at month close (D-20)", () => {
   test("crossing the exemption: only the part above it, net of vouchers and returns, without ongkir; posted at close, dated the month end", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
+      await closeBooks2026(tx, staff.id);
       await validRate(tx);
       // Net sales Jan: 1.500.000 sales − 100.000 voucher − 50.000 return = 1.350.000; ongkir is a liability.
       await journal(tx, staff.id, "2027-01-10", [["1-1302", 1_400_000, 0], ["4-1201", 100_000, 0], ["4-1102", 0, 1_500_000]]);
@@ -266,6 +276,7 @@ describe("PPh final accrual at month close (D-20)", () => {
   test("reopen + re-close: unchanged keeps the journal; a change reverses and re-posts in the month", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
+      await closeBooks2026(tx, staff.id);
       await validRate(tx);
       await journal(tx, staff.id, "2027-01-10", [["1-1201", 3_000_000, 0], ["4-1105", 0, 3_000_000]]);
       await closePeriod("2027-01-01", null, staff.id, tx, IN_MARCH);
@@ -288,6 +299,7 @@ describe("PPh final accrual at month close (D-20)", () => {
   test("PPh final is never negative: a month of net returns books nothing and January's accrual stays", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
+      await closeBooks2026(tx, staff.id);
       await validRate(tx, 1_000_000);
       await journal(tx, staff.id, "2027-01-10", [["1-1201", 3_000_000, 0], ["4-1105", 0, 3_000_000]]);
       await closePeriod("2027-01-01", null, staff.id, tx, IN_MARCH);
@@ -308,6 +320,7 @@ describe("PPh final accrual at month close (D-20)", () => {
   test("a rate change by a new effective row applies from its month", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
+      await closeBooks2026(tx, staff.id);
       await validRate(tx, 0);
       await tx.insert(taxSettings).values({ effectiveFrom: "2027-02-01", taxpayerType: "individual", taxpayerLabel: "Istri pemilik, orang pribadi", rateBps: 100, annualExemptionAmount: 0, rateValidUntil: null });
       await journal(tx, staff.id, "2027-01-10", [["1-1201", 1_000_000, 0], ["4-1105", 0, 1_000_000]]);
@@ -322,6 +335,7 @@ describe("PPh final accrual at month close (D-20)", () => {
   test("the close's own PPh journal is not an orphan in check 5", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
+      await closeBooks2026(tx, staff.id);
       await validRate(tx, 0);
       await journal(tx, staff.id, "2027-01-10", [["1-1201", 1_000_000, 0], ["4-1105", 0, 1_000_000]]);
       await closePeriod("2027-01-01", null, staff.id, tx, IN_MARCH);
@@ -335,6 +349,7 @@ describe("the close needs an up-to-date ledger (review finding)", () => {
   test("a register change not yet posted refuses the close until Posting sekarang ran", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
+      await closeBooks2026(tx, staff.id);
       await createFixedAsset(ASSET, staff.id, tx, IN_MARCH);
       await expect(closePeriod("2027-01-01", null, staff.id, tx, IN_MARCH)).rejects.toMatchObject({ message: expect.stringContaining("Jalankan Posting sekarang") });
       await runPosting(tx as unknown as LedgerDatabase, { trigger: "cron", sources: defaultPostingSources(IN_MARCH) });
@@ -347,6 +362,7 @@ describe("year-end closing (§5.7)", () => {
   test("closing December 2027 zeroes every P&L account into Saldo laba and Prive into Modal; Laba rugi unchanged", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
+      await closeBooks2026(tx, staff.id);
       await validRate(tx, 0);
       await journal(tx, staff.id, "2027-01-10", [["1-1201", 10_000_000, 0], ["4-1105", 0, 10_000_000]]);
       await journal(tx, staff.id, "2027-03-05", [["6-2101", 2_000_000, 0], ["1-1201", 0, 2_000_000]]);

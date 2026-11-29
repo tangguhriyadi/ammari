@@ -107,7 +107,7 @@ export function OpeningBalanceForm({
       }
       setDone(true);
       toast.success(`Saldo awal dibukukan: ${result.data.entryNo}`);
-      router.push("/accounting/journal?from=2027-01-01&to=2027-01-31&kind=opening");
+      router.push("/accounting/journal?from=2026-10-01&to=2026-10-31&kind=opening");
     });
   }
 
@@ -125,7 +125,7 @@ export function OpeningBalanceForm({
           1. Usulan dari data aplikasi
         </h2>
         <p className="text-base text-neutral-600">Periksa setiap baris, betulkan jumlahnya bila perlu, lalu centang.</p>
-        {proposals.length === 0 && <p className="text-base text-neutral-600">Tidak ada usulan: belum ada stok, utang atau uang muka per 31 Desember 2026.</p>}
+        {proposals.length === 0 && <p className="text-base text-neutral-600">Tidak ada usulan: belum ada stok, utang atau uang muka per 30 September 2026.</p>}
         <ul className="flex flex-col gap-3">
           {proposals.map((proposal) => {
             const answer = answers[proposal.key] ?? { confirmed: false, amount: "" };
@@ -181,7 +181,7 @@ export function OpeningBalanceForm({
         <h2 id={`${formId}-typed`} className="text-lg font-semibold text-neutral-900">
           2. Saldo yang diisi sendiri
         </h2>
-        <p className="text-base text-neutral-600">Kas dan bank dari rekening koran, saldo platform dari dashboard, aset tetap, dan saldo lain per 31 Desember 2026. Kosongkan yang nol.</p>
+        <p className="text-base text-neutral-600">Kas dan bank dari rekening koran, saldo platform dari dashboard, aset tetap, dan saldo lain per 30 September 2026. Kosongkan yang nol.</p>
         <ol className="flex flex-col gap-3">
           {lines.map((line, index) => (
             <li key={line.id} data-testid="opening-typed-line" className="grid grid-cols-2 gap-3 rounded-lg border border-neutral-200 p-3 md:grid-cols-[minmax(0,2fr)_10rem_10rem_minmax(0,1.5fr)] md:items-start">

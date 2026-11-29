@@ -916,7 +916,7 @@ describe("runTikTokSync: cancellations and returns (T6)", () => {
 // ---- T9: backfill in enrich mode --------------------------------------------------------------
 
 describe("T9 backfill", () => {
-  // December: a backfill never reaches before 1 Dec 2026 (TIKTOK_BACKFILL_FLOOR).
+  // December: a backfill never reaches before the books start, 1 Oct 2026 (TIKTOK_BACKFILL_FLOOR, 0068).
   const BNOW = new Date("2026-12-10T03:00:00.000Z");
   const DEC2 = new Date("2026-12-02T03:00:00.000Z");
   let next = 0;
@@ -973,12 +973,12 @@ describe("T9 backfill", () => {
     throw new Error("backfill did not finish");
   }
 
-  test("start: never before 1 Dec 2026, never today, one at a time, only while connected; audited with the staff member", async () => {
+  test("start: never before 1 Oct 2026 (the books start), never today, one at a time, only while connected; audited with the staff member", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
       expect(await startTikTokBackfill(tx, { fromDate: "2026-12-01", staffUserId: staff.id, now: BNOW })).toEqual({ ok: false, reason: "not_connected" });
       const staffId = await connectAt(tx);
-      expect(await startTikTokBackfill(tx, { fromDate: "2026-11-30", staffUserId: staffId, now: BNOW })).toEqual({ ok: false, reason: "before_floor" });
+      expect(await startTikTokBackfill(tx, { fromDate: "2026-09-30", staffUserId: staffId, now: BNOW })).toEqual({ ok: false, reason: "before_floor" });
       expect(await startTikTokBackfill(tx, { fromDate: "2026-12-10", staffUserId: staffId, now: BNOW })).toEqual({ ok: false, reason: "not_in_past" });
       const started = await startTikTokBackfill(tx, { fromDate: "2026-12-01", staffUserId: staffId, now: BNOW });
       expect(started).toMatchObject({ ok: true });
@@ -988,7 +988,7 @@ describe("T9 backfill", () => {
       const audits = await tx.select().from(auditLog).where(and(eq(auditLog.action, "tiktok_backfill_start"), eq(auditLog.actorStaffUserId, staffId)));
       expect(audits).toHaveLength(1);
       // The database refuses a range before the books start, whatever the caller.
-      await expect(tx.transaction((sp) => sp.insert(tiktokBackfills).values({ fromTime: new Date("2026-11-30T16:59:59.000Z"), untilTime: BNOW, requestedByStaffUserId: staffId, requestedAt: BNOW, state: "confirmed", fetchedAt: BNOW, confirmedAt: BNOW, confirmedByStaffUserId: staffId }))).rejects.toThrow();
+      await expect(tx.transaction((sp) => sp.insert(tiktokBackfills).values({ fromTime: new Date("2026-09-30T16:59:59.000Z"), untilTime: BNOW, requestedByStaffUserId: staffId, requestedAt: BNOW, state: "confirmed", fetchedAt: BNOW, confirmedAt: BNOW, confirmedByStaffUserId: staffId }))).rejects.toThrow();
     });
   });
 
@@ -1009,7 +1009,7 @@ describe("T9 backfill", () => {
       expect(row?.backfillId).toBe((await getTikTokBackfillView(tx))!.id);
       const [snapshot] = await tx.select().from(tiktokOrderSnapshots).where(eq(tiktokOrderSnapshots.tiktokOrderId, id));
       expect(snapshot?.source).toBe("backfill");
-      // Every backfill search stays inside [1 Dec 00:00 WIB, until).
+      // Every backfill search stays inside [the requested 1 Dec 00:00 WIB, until).
       const floor = seconds(new Date("2026-11-30T17:00:00.000Z"));
       expect(fake.searches.every((search) => search.ge >= floor - 300)).toBe(true);
       // The live poll's cursor is its own: the backfill never moves it back.
@@ -1211,7 +1211,8 @@ describe("T9 backfill", () => {
       // Shipped on 3 Dec: inside the books.
       const c = await sold(tx, create, new Date("2026-12-05T03:00:00.000Z"));
       // Paid and shipped in November, completed on 2 Dec: inside the window, shipped before the books start.
-      const ea = await sold(tx, early, DEC2, { collection_time: seconds(new Date("2026-11-29T03:00:00.000Z")) });
+      // Collected by the courier on 29 Sep 2026, before the books start (1 Oct, 0068).
+      const ea = await sold(tx, early, DEC2, { collection_time: seconds(new Date("2026-09-29T03:00:00.000Z")) });
       const h = await sold(tx, held, DEC2, { line_items: [{ id: `${held}-li`, sku_id: "sku-unmapped", seller_sku: "NOPE", original_price: "259000" }] });
       const s = await sold(tx, skipped, DEC2, { status: "CANCELLED", cancel_time: seconds(DEC2) });
       for (const [id, raw] of [[enrich, e.raw], [create, c.raw], [early, ea.raw], [held, h.raw], [skipped, s.raw]] as const) fake.orders.set(id, raw);

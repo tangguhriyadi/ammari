@@ -252,19 +252,20 @@ describe("purchase chain (P1-P6) against the database", () => {
     });
   });
 
-  test("cut-over: a November receipt and its December reversal post nothing; a December payment still clears that utang", async () => {
+  test("books start (1 Oct 2026): a September receipt and its October reversal post nothing; an October payment still clears that utang", async () => {
     await withRollback(async (tx) => {
       const fixture = await setup(tx);
-      const november = await insertReceipt(tx, fixture, { receivedAt: "2026-11-20", qtyAccepted: 10, acceptedValue: 500_000 });
-      const other = await insertReceipt(tx, fixture, { receivedAt: "2026-11-21", qtyAccepted: 10, acceptedValue: 300_000, accessory: true });
-      const reversalItemId = await insertReceiptReversal(tx, fixture, other, "2026-12-02");
-      const paymentId = await insertPayment(tx, fixture, { paidAt: "2026-12-03", amount: 500_000 });
+      const september = await insertReceipt(tx, fixture, { receivedAt: "2026-09-20", qtyAccepted: 10, acceptedValue: 500_000 });
+      const other = await insertReceipt(tx, fixture, { receivedAt: "2026-09-21", qtyAccepted: 10, acceptedValue: 300_000, accessory: true });
+      const reversalItemId = await insertReceiptReversal(tx, fixture, other, "2026-10-02");
+      // From 9 Oct (Bank Ammari opened, Q-12): the fixture pays by transfer from Bank Ammari.
+      const paymentId = await insertPayment(tx, fixture, { paidAt: "2026-10-12", amount: 500_000 });
 
       await run(tx, chainSources());
 
-      expect(await journalsFor(tx, "goods_receipt_item", november.itemId)).toEqual([]);
+      expect(await journalsFor(tx, "goods_receipt_item", september.itemId)).toEqual([]);
       expect(await journalsFor(tx, "goods_receipt_item", reversalItemId)).toEqual([]);
-      expect(await openIssuesFor(tx, [november.itemId, reversalItemId])).toEqual([]);
+      expect(await openIssuesFor(tx, [september.itemId, reversalItemId])).toEqual([]);
       expect((await journalsFor(tx, "supplier_payment", paymentId)).map((entry) => entry.sides)).toEqual([["Dr 2-1101 500000", "Cr 1-1201 500000"]]);
     });
   });

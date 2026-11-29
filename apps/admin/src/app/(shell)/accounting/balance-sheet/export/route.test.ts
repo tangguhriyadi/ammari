@@ -16,7 +16,7 @@ const cashFlow = await import("../../cash-flow/export/route");
 // Neraca, Laba rugi and Arus kas exports (Session 10): accounting.view checked in the route itself,
 // before any read; the page's own parsers; every download audited; never cached.
 
-const RANGE = { from: "2027-01-01", to: "2027-01-31", segmentStart: "2027-01-01", segment: "official", adjusted: false };
+const RANGE = { from: "2027-01-01", to: "2027-01-31", segmentStart: "2026-10-01", segment: "official", adjusted: false, booksStart: "2026-10-01" };
 const STATEMENT = {
   columns: [{ key: "total", label: "Jumlah" }],
   rows: [
@@ -34,9 +34,9 @@ function session(permissionKeys: string[]) {
 
 beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
-  mocks.getBalanceSheet.mockResolvedValue({ kind: "balance_sheet", asOf: "2027-01-31", segment: "official", segmentStart: "2027-01-01", comparison: { kind: "opening", asOf: "2027-01-01" }, statement: STATEMENT, generatedAt: GENERATED });
+  mocks.getBalanceSheet.mockResolvedValue({ kind: "balance_sheet", asOf: "2027-01-31", segment: "official", segmentStart: "2026-10-01", booksStart: "2026-10-01", comparison: { kind: "date", asOf: "2026-12-31" }, statement: STATEMENT, generatedAt: GENERATED });
   mocks.getIncomeStatement.mockResolvedValue({ kind: "income_statement", range: RANGE, view: "month", monthsClamped: false, statement: STATEMENT, generatedAt: GENERATED });
-  mocks.getCashFlow.mockResolvedValue({ kind: "cash_flow", range: RANGE, statement: STATEMENT, nonCash: { ownerPaid: 0, priveReceipts: 0 }, generatedAt: GENERATED });
+  mocks.getCashFlow.mockResolvedValue({ kind: "cash_flow", range: RANGE, statement: STATEMENT, nonCash: { ownerPaid: 0, priveReceipts: 0, inKindContribution: 0 }, generatedAt: GENERATED });
 });
 
 const ROUTES = [

@@ -406,7 +406,7 @@ describe("isolation level", () => {
   });
 });
 
-describe("closed periods (D-23) and the trial month (D-22)", () => {
+describe("closed periods (D-23); no trial month since 0068 (D-22)", () => {
   test("nothing is posted into a closed month; a correction goes to the first open month; reopening needs a written reason", async () => {
     await post(balanced("2027-02-05"));
     await closeMonth("2027-02-01");
@@ -447,10 +447,22 @@ describe("closed periods (D-23) and the trial month (D-22)", () => {
     await reverse(id, "2027-05-01");
   });
 
-  test("a closed month needs its close stamp; months are first days; the trial month is never closed; periods are never deleted", async () => {
+  test("a closed month needs its close stamp; months are first days; December 2026 closes like any month (0068); periods are never deleted", async () => {
     await expect(client`insert into fiscal_periods (month, status) values ('2027-06-01', 'closed')`).rejects.toThrow(/fiscal_periods_closed_stamp_check/);
     await expect(client`insert into fiscal_periods (month) values ('2027-06-15')`).rejects.toThrow(/fiscal_periods_month_check/);
-    await expect(closeMonth("2026-12-01")).rejects.toThrow(/fiscal_periods_trial_month_open_check/);
+    // No trial month any more (0068 dropped fiscal_periods_trial_month_open_check): checked in a
+    // rolled-back transaction, so December stays open for the post below.
+    await client
+      .begin(async (tx) => {
+        const [row] = await tx`
+          insert into fiscal_periods (month, status, closed_at, closed_by_staff_user_id) values ('2026-12-01', 'closed', now(), ${staffId})
+          on conflict (month) do update set status = 'closed', closed_at = now(), closed_by_staff_user_id = ${staffId} returning status`;
+        expect(row!.status).toBe("closed");
+        throw new Error("rollback");
+      })
+      .catch((error: unknown) => {
+        if (!(error instanceof Error && error.message === "rollback")) throw error;
+      });
     await post(balanced("2026-12-20"));
     await client`insert into fiscal_periods (month) values ('2027-07-01')`;
     await expect(client`update fiscal_periods set month = '2027-08-01' where month = '2027-07-01'`).rejects.toThrow(/month is immutable/);

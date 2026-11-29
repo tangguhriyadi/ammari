@@ -1,45 +1,70 @@
 import { describe, expect, test } from "vitest";
-import { bookSegmentOf, crossesCutover, OFFICIAL_BOOKS_START, resolveReportRange, segmentStartOf, TRIAL_BOOKS_START } from "../src/books";
+import { bookSegmentOf, crossesCutover, resolveReportRange, segmentStartOf } from "../src/books";
 
-// How the December 2026 trial month and the official books coexist (D-22, Session 4): two separate
-// sets of books, so a balance is never summed across the cut-over.
+// One set of books from the books start (books-from-october.md §4.6, S5): 1 Oct 2026 after migration 0068.
+const START = "2026-10-01";
 
-describe("book segments", () => {
-  test("before the trial month, the trial month, the official books", () => {
-    expect(bookSegmentOf("2026-11-30")).toBe("before");
-    expect(bookSegmentOf(TRIAL_BOOKS_START)).toBe("trial");
-    expect(bookSegmentOf("2026-12-31")).toBe("trial");
-    expect(bookSegmentOf(OFFICIAL_BOOKS_START)).toBe("official");
-    expect(bookSegmentOf("2031-06-15")).toBe("official");
+describe("bookSegmentOf / segmentStartOf", () => {
+  test("before the start: no books; from the start: one official segment (no trial month)", () => {
+    expect(bookSegmentOf("2026-09-30", START)).toBe("before");
+    expect(bookSegmentOf(START, START)).toBe("official");
+    expect(bookSegmentOf("2026-12-15", START)).toBe("official");
+    expect(bookSegmentOf("2027-01-01", START)).toBe("official");
   });
 
-  test("balances are summed from the segment's first day", () => {
-    expect(segmentStartOf("2026-12-17")).toBe("2026-12-01");
-    expect(segmentStartOf("2027-03-17")).toBe("2027-01-01");
+  test("balances are summed from the books start; a date before them is an empty window", () => {
+    expect(segmentStartOf("2026-10-17", START)).toBe(START);
+    expect(segmentStartOf("2026-12-31", START)).toBe(START);
+    expect(segmentStartOf("2027-03-17", START)).toBe(START);
+    expect(segmentStartOf("2026-09-15", START)).toBe("2026-09-15");
   });
 
-  test("a void dated across the cut-over from its original crosses it; within one segment it does not", () => {
-    expect(crossesCutover("2026-12-20", "2027-01-02")).toBe(true);
-    expect(crossesCutover("2026-12-20", "2026-12-31")).toBe(false);
-    expect(crossesCutover("2027-01-01", "2027-02-02")).toBe(false);
+  test("the start is an argument: the value read from accounting_books", () => {
+    expect(bookSegmentOf("2026-10-15", "2026-12-01")).toBe("before");
+    expect(segmentStartOf("2027-01-05", "2026-12-01")).toBe("2026-12-01");
+  });
+});
+
+describe("crossesCutover", () => {
+  test("only between before-the-books and the books; December to January is the same books", () => {
+    expect(crossesCutover("2026-12-20", "2027-01-05", START)).toBe(false);
+    expect(crossesCutover("2026-10-01", "2026-11-30", START)).toBe(false);
+    expect(crossesCutover("2026-09-30", "2026-10-01", START)).toBe(true);
   });
 });
 
 describe("resolveReportRange", () => {
-  test("a 2027 range opens at the cut-over, never at the trial month, so December never reaches a 2027 opening balance", () => {
-    expect(resolveReportRange({ from: "2027-02-01", to: "2027-02-28" })).toEqual({ from: "2027-02-01", to: "2027-02-28", segmentStart: "2027-01-01", segment: "official", adjusted: false });
+  test("a range inside the books is kept, December to January included (no cut-over at 1 Jan)", () => {
+    expect(resolveReportRange({ from: "2026-12-01", to: "2027-01-31" }, START)).toEqual({
+      from: "2026-12-01",
+      to: "2027-01-31",
+      segmentStart: START,
+      segment: "official",
+      adjusted: false,
+      booksStart: START,
+    });
+    expect(resolveReportRange({ from: "2026-10-01", to: "2026-10-31" }, START)).toMatchObject({ from: "2026-10-01", adjusted: false });
   });
 
-  test("a range crossing the cut-over starts at the cut-over (December is reported on its own)", () => {
-    expect(resolveReportRange({ from: "2026-12-15", to: "2027-01-31" })).toEqual({ from: "2027-01-01", to: "2027-01-31", segmentStart: "2027-01-01", segment: "official", adjusted: true });
+  test("a range reaching back before the books starts at 1 Oct 2026", () => {
+    expect(resolveReportRange({ from: "2026-09-01", to: "2026-11-30" }, START)).toEqual({
+      from: START,
+      to: "2026-11-30",
+      segmentStart: START,
+      segment: "official",
+      adjusted: true,
+      booksStart: START,
+    });
   });
 
-  test("a trial-month range sums from 1 Dec 2026; a range reaching back before it starts there", () => {
-    expect(resolveReportRange({ from: "2026-12-10", to: "2026-12-31" })).toMatchObject({ from: "2026-12-10", segmentStart: "2026-12-01", segment: "trial", adjusted: false });
-    expect(resolveReportRange({ from: "2026-11-01", to: "2026-12-31" })).toMatchObject({ from: "2026-12-01", segmentStart: "2026-12-01", segment: "trial", adjusted: true });
-  });
-
-  test("a range wholly before the books has no segment start of its own and is left as is", () => {
-    expect(resolveReportRange({ from: "2026-10-01", to: "2026-10-31" })).toMatchObject({ from: "2026-10-01", to: "2026-10-31", segment: "before", adjusted: false });
+  test("a range wholly before the books is kept as asked (and is empty)", () => {
+    expect(resolveReportRange({ from: "2026-09-01", to: "2026-09-30" }, START)).toEqual({
+      from: "2026-09-01",
+      to: "2026-09-30",
+      segmentStart: "2026-09-01",
+      segment: "before",
+      adjusted: false,
+      booksStart: START,
+    });
   });
 });

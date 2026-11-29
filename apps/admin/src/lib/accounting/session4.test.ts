@@ -29,12 +29,17 @@ import { getTrialBalance } from "./trial-balance";
 
 // Session 4 against the real triggers in ammari_test (docs/plans/accounting.md §5, §6, §7; D-22,
 // D-23): manual journals (attachment, audit, reversal), period close/reopen, the opening balance
-// wizard, Neraca saldo and the trial-month / official-books split. Every test rolls back;
+// wizard, Neraca saldo and the one set of books from 1 Oct 2026 (books-from-october.md §4.6, S5; the
+// December trial month is gone since migration 0068). Every test rolls back;
 // `set constraints all immediate` makes the deferred balance and reversal-mirror triggers check
 // what was written before the rollback.
 
 const IN_JANUARY = new Date("2027-01-20T05:00:00Z");
 const IN_MARCH = new Date("2027-03-15T05:00:00Z");
+/** 8 Dec 2026 (Jakarta): October and November have ended, December has not. */
+const IN_DECEMBER = new Date("2026-12-08T05:00:00Z");
+/** 20 Oct 2026 (Jakarta): inside the books' first month. */
+const IN_OCTOBER = new Date("2026-10-20T05:00:00Z");
 
 async function checkDeferred(tx: TestTx) {
   await tx.execute(sql`set constraints all immediate`);
@@ -156,49 +161,54 @@ describe("manual journals (plan §5)", () => {
   });
 });
 
-describe("period close and reopen (plan §7, D-22, D-23)", () => {
+const OCTOBER_TOPUP = { ...TOPUP, entryDate: "2026-10-15" };
+
+describe("period close and reopen (plan §7, D-22, D-23; from October 2026, S5)", () => {
   test("close: stamped and audited; afterwards nothing can be posted into the month", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
-      const closed = await closePeriod("2027-01-01", null, staff.id, tx, IN_MARCH);
+      const closed = await closePeriod("2026-10-01", null, staff.id, tx, IN_DECEMBER);
       expect(closed).toMatchObject({ status: "closed", closedByStaffUserId: staff.id, closeOverrideReason: null });
-      expect((await auditActions(tx, "fiscal_period", "2027-01-01")).map((row) => row.action)).toEqual(["close"]);
+      expect((await auditActions(tx, "fiscal_period", "2026-10-01")).map((row) => row.action)).toEqual(["close"]);
 
-      const error = await rejection(postManualJournal({ ...TOPUP, entryDate: "2027-01-31" }, null, staff.id, tx, IN_MARCH));
+      const error = await rejection(postManualJournal({ ...OCTOBER_TOPUP, entryDate: "2026-10-31" }, null, staff.id, tx, IN_DECEMBER));
       expect(error.message).toBe(MANUAL_JOURNAL_MESSAGES.closedMonth);
       // The database refuses too, whatever the app checks (0049 period lock).
-      const direct = await rejection(insertStaffJournal(tx, { kind: "manual", entryDate: "2027-01-20", description: "Langsung", lines: [{ accountCode: "1-1603", debit: 1, credit: 0 }, { accountCode: "1-1201", debit: 0, credit: 1 }], file: null, actorStaffUserId: staff.id }));
-      expect(String((direct.cause as Error | undefined)?.message ?? direct.message)).toMatch(/accounting period 2027-01 is closed/);
+      const direct = await rejection(insertStaffJournal(tx, { kind: "manual", entryDate: "2026-10-20", description: "Langsung", lines: [{ accountCode: "1-1603", debit: 1, credit: 0 }, { accountCode: "1-1201", debit: 0, credit: 1 }], file: null, actorStaffUserId: staff.id }));
+      expect(String((direct.cause as Error | undefined)?.message ?? direct.message)).toMatch(/accounting period 2026-10 is closed/);
     });
   });
 
-  test("the trial month is never closable; a month that has not ended is not; months close in order", async () => {
+  test("months close in order from October 2026: November before October is refused; a month that has not ended is not closable; December is an ordinary month", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
-      expect((await rejection(closePeriod("2026-12-01", null, staff.id, tx, IN_MARCH))).message).toBe(PERIOD_MESSAGES.trialMonth);
-      expect((await rejection(closePeriod("2027-03-01", null, staff.id, tx, IN_MARCH))).message).toBe(PERIOD_MESSAGES.notEnded);
-      expect((await rejection(closePeriod("2027-02-01", null, staff.id, tx, IN_MARCH))).message).toBe(PERIOD_MESSAGES.earlierOpen("Januari 2027"));
-      await closePeriod("2027-01-01", null, staff.id, tx, IN_MARCH);
-      await closePeriod("2027-02-01", null, staff.id, tx, IN_MARCH);
-      expect((await rejection(closePeriod("2027-02-01", null, staff.id, tx, IN_MARCH))).message).toBe(PERIOD_MESSAGES.alreadyClosed);
+      expect((await rejection(closePeriod("2026-09-01", null, staff.id, tx, IN_DECEMBER))).message).toBe(PERIOD_MESSAGES.beforeBooks);
+      expect((await rejection(closePeriod("2026-12-01", null, staff.id, tx, IN_DECEMBER))).message).toBe(PERIOD_MESSAGES.notEnded);
+      expect((await rejection(closePeriod("2026-11-01", null, staff.id, tx, IN_DECEMBER))).message).toBe(PERIOD_MESSAGES.earlierOpen("Oktober 2026"));
+      await closePeriod("2026-10-01", null, staff.id, tx, IN_DECEMBER);
+      await closePeriod("2026-11-01", null, staff.id, tx, IN_DECEMBER);
+      expect((await rejection(closePeriod("2026-11-01", null, staff.id, tx, IN_DECEMBER))).message).toBe(PERIOD_MESSAGES.alreadyClosed);
+      // December 2026 is no trial month any more: it closes after November (0068 dropped the CHECK).
+      const december = await closePeriod("2026-12-01", null, staff.id, tx, IN_JANUARY);
+      expect(december.status).toBe("closed");
     });
   });
 
-  test("open posting issues block a close unless a written reason is given; trial-month issues never block", async () => {
+  test("open posting issues block a close unless a written reason is given; issues dated before the books never count", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
-      await tx.insert(postingIssues).values({ sourceType: "business_expense", sourceId: randomUUID(), sourceEvent: "paid", sourceDate: "2026-12-05", issueCode: "unmapped_expense_category" });
-      await tx.insert(postingIssues).values({ sourceType: "business_expense", sourceId: randomUUID(), sourceEvent: "paid", sourceDate: "2027-01-10", issueCode: "unmapped_expense_category" });
+      await tx.insert(postingIssues).values({ sourceType: "business_expense", sourceId: randomUUID(), sourceEvent: "paid", sourceDate: "2026-09-25", issueCode: "unmapped_expense_category" });
+      await tx.insert(postingIssues).values({ sourceType: "business_expense", sourceId: randomUUID(), sourceEvent: "paid", sourceDate: "2026-10-10", issueCode: "unmapped_expense_category" });
 
-      const january = (await listPeriods(tx, IN_MARCH)).find((row) => row.month === "2027-01-01");
-      expect(january?.openIssueCount).toBe(1);
-      const refused = await rejection(closePeriod("2027-01-01", "   ", staff.id, tx, IN_MARCH));
+      const october = (await listPeriods(tx, IN_DECEMBER)).find((row) => row.month === "2026-10-01");
+      expect(october?.openIssueCount).toBe(1);
+      const refused = await rejection(closePeriod("2026-10-01", "   ", staff.id, tx, IN_DECEMBER));
       expect(refused).toBeInstanceOf(FieldError);
       expect(refused.message).toBe(PERIOD_MESSAGES.overrideRequired);
 
-      const closed = await closePeriod("2027-01-01", "Kategori baru dipetakan Februari", staff.id, tx, IN_MARCH);
-      expect(closed.closeOverrideReason).toBe("Kategori baru dipetakan Februari");
-      const [audit] = await auditActions(tx, "fiscal_period", "2027-01-01");
+      const closed = await closePeriod("2026-10-01", "Kategori baru dipetakan November", staff.id, tx, IN_DECEMBER);
+      expect(closed.closeOverrideReason).toBe("Kategori baru dipetakan November");
+      const [audit] = await auditActions(tx, "fiscal_period", "2026-10-01");
       expect(audit?.after).toMatchObject({ openIssueCount: 1 });
     });
   });
@@ -206,41 +216,57 @@ describe("period close and reopen (plan §7, D-22, D-23)", () => {
   test("reopen: only a closed month, only with a written reason, audited; the override is cleared", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
-      expect((await rejection(reopenPeriod("2027-01-01", "Koreksi", staff.id, tx))).message).toBe(PERIOD_MESSAGES.notClosed);
-      await tx.insert(postingIssues).values({ sourceType: "business_expense", sourceId: randomUUID(), sourceEvent: "paid", sourceDate: "2027-01-10", issueCode: "unmapped_expense_category" });
-      await closePeriod("2027-01-01", "Menyusul", staff.id, tx, IN_MARCH);
+      expect((await rejection(reopenPeriod("2026-10-01", "Koreksi", staff.id, tx))).message).toBe(PERIOD_MESSAGES.notClosed);
+      await tx.insert(postingIssues).values({ sourceType: "business_expense", sourceId: randomUUID(), sourceEvent: "paid", sourceDate: "2026-10-10", issueCode: "unmapped_expense_category" });
+      await closePeriod("2026-10-01", "Menyusul", staff.id, tx, IN_DECEMBER);
 
-      const noReason = await rejection(reopenPeriod("2027-01-01", "  ", staff.id, tx, IN_MARCH));
+      const noReason = await rejection(reopenPeriod("2026-10-01", "  ", staff.id, tx, IN_DECEMBER));
       expect(noReason).toBeInstanceOf(FieldError);
       expect(noReason.message).toBe(PERIOD_MESSAGES.reopenReasonRequired);
 
-      const reopened = await reopenPeriod("2027-01-01", "Biaya listrik Januari terlewat", staff.id, tx, new Date("2027-03-16T05:00:00Z"));
-      expect(reopened).toMatchObject({ status: "open", reopenedReason: "Biaya listrik Januari terlewat", reopenedByStaffUserId: staff.id, closeOverrideReason: null });
-      const audits = await auditActions(tx, "fiscal_period", "2027-01-01");
+      const reopened = await reopenPeriod("2026-10-01", "Biaya listrik Oktober terlewat", staff.id, tx, new Date("2026-12-09T05:00:00Z"));
+      expect(reopened).toMatchObject({ status: "open", reopenedReason: "Biaya listrik Oktober terlewat", reopenedByStaffUserId: staff.id, closeOverrideReason: null });
+      const audits = await auditActions(tx, "fiscal_period", "2026-10-01");
       expect(audits.map((row) => row.action)).toEqual(["close", "reopen"]);
-      // Open again: a journal into January posts.
-      await postManualJournal({ ...TOPUP, entryDate: "2027-01-31" }, null, staff.id, tx, IN_MARCH);
+      // Open again: a journal into October posts.
+      await postManualJournal({ ...OCTOBER_TOPUP, entryDate: "2026-10-31" }, null, staff.id, tx, IN_DECEMBER);
     });
   });
 
-  test("months reopen newest first: January cannot reopen while February is closed (no open gap inside the closed run)", async () => {
+  test("months reopen newest first: October cannot reopen while November is closed (no open gap inside the closed run)", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
-      await closePeriod("2027-01-01", null, staff.id, tx, IN_MARCH);
-      await closePeriod("2027-02-01", null, staff.id, tx, IN_MARCH);
-      expect((await rejection(reopenPeriod("2027-01-01", "Koreksi Januari", staff.id, tx, IN_MARCH))).message).toBe(PERIOD_MESSAGES.laterClosed("Februari 2027"));
-      await reopenPeriod("2027-02-01", "Koreksi Februari", staff.id, tx, IN_MARCH);
-      await reopenPeriod("2027-01-01", "Koreksi Januari", staff.id, tx, IN_MARCH);
+      await closePeriod("2026-10-01", null, staff.id, tx, IN_DECEMBER);
+      await closePeriod("2026-11-01", null, staff.id, tx, IN_DECEMBER);
+      expect((await rejection(reopenPeriod("2026-10-01", "Koreksi Oktober", staff.id, tx, IN_DECEMBER))).message).toBe(PERIOD_MESSAGES.laterClosed("November 2026"));
+      await reopenPeriod("2026-11-01", "Koreksi November", staff.id, tx, IN_DECEMBER);
+      await reopenPeriod("2026-10-01", "Koreksi Oktober", staff.id, tx, IN_DECEMBER);
     });
   });
 
-  test("a missing opening journal (D-22) and the PPh final rate end (D-20) are warnings on January, never a block", async () => {
+  test("the list starts in October 2026: no trial month, no target date for October and November (A4), 10 Jan 2027 for December", async () => {
+    await withRollback(async (tx) => {
+      const rows = await listPeriods(tx, IN_JANUARY);
+      expect(rows.map((row) => row.month)).toEqual(["2026-10-01", "2026-11-01", "2026-12-01", "2027-01-01"]);
+      expect(rows.map((row) => [row.month, row.deadline, row.overdue])).toEqual([
+        ["2026-10-01", null, false],
+        ["2026-11-01", null, false],
+        ["2026-12-01", "2027-01-10", true],
+        ["2027-01-01", "2027-02-10", false],
+      ]);
+      expect(rows.find((row) => row.month === "2026-10-01")).toMatchObject({ closeRefusal: null, closesYear: false });
+      expect(rows.find((row) => row.month === "2026-12-01")).toMatchObject({ closeRefusal: PERIOD_MESSAGES.earlierOpen("Oktober 2026"), closesYear: true });
+    });
+  });
+
+  test("the PPh final rate end (D-20) is a warning, never a block", async () => {
     await withRollback(async (tx) => {
       const january = (await listPeriods(tx, IN_MARCH)).find((row) => row.month === "2027-01-01");
-      expect(january?.warnings).toEqual(["Saldo awal belum dibukukan. Bukukan saldo awal sebelum menutup Januari 2027.", "Tarif PPh final berakhir, periksa pengaturan pajak."]);
-      expect(january?.closeRefusal).toBeNull();
-      const trial = (await listPeriods(tx, IN_MARCH)).find((row) => row.month === "2026-12-01");
-      expect(trial).toMatchObject({ isTrial: true, closeRefusal: PERIOD_MESSAGES.trialMonth });
+      expect(january?.warnings).toEqual(["Tarif PPh final berakhir, periksa pengaturan pajak."]);
+      // October 2026 uses the 2026-10-01 row (0066), in force through 31 Dec 2026: no warning.
+      const october = (await listPeriods(tx, IN_MARCH)).find((row) => row.month === "2026-10-01");
+      expect(october?.warnings).toEqual([]);
+      expect(october?.closeRefusal).toBeNull();
     });
   });
 });
@@ -250,18 +276,21 @@ function confirmAll(proposals: OpeningProposal[]) {
   return proposals.map((proposal) => ({ key: proposal.key, confirmed: true, amount: String(Math.abs(proposal.amount)), proposedAmount: proposal.amount }));
 }
 
-const BANK_LINE = { accountCode: "1-1201", debit: "25.000.000", credit: "", memo: "Rekening koran 31/12" };
+// Kas held before 1 Oct 2026 (a typed line; S6 limits the typed lines, Bank Ammari was opened 9 Oct).
+const BANK_LINE = { accountCode: "1-1101", debit: "25.000.000", credit: "", memo: "Uang tunai 30/9" };
+/** Before the books start: what the 1 Oct contribution proposes (as of the end of 30 Sep 2026). */
+const IN_SEPTEMBER = new Date("2026-09-20T05:00:00Z");
 
-describe("opening balances (D-22, plan §5.4)", () => {
-  test("proposals as of 31 Dec 2026: an accessory stock value and a DP paid before anything arrived (advance, by supplier)", async () => {
+describe("opening balances (D-22, plan §5.4; the 1 Oct in-kind contribution since 0068)", () => {
+  test("proposals as of 30 Sep 2026: an accessory stock value and a DP paid before anything arrived (advance, by supplier)", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
       const before = new Map((await proposeOpeningBalances(tx)).map((proposal) => [proposal.key, proposal.amount]));
 
       const accessory = await insertAccessory(tx);
-      await tx.insert(accessoryMovements).values({ accessoryId: accessory.id, qty: 100, valueAmount: 150_000, type: "adjustment", refType: "manual", reason: "recount" });
+      await tx.insert(accessoryMovements).values({ accessoryId: accessory.id, qty: 100, valueAmount: 150_000, type: "adjustment", refType: "manual", reason: "recount", createdAt: IN_SEPTEMBER });
       const [vendor] = await tx.insert(suppliers).values({ name: `Uji Saldo Awal ${randomUUID().slice(0, 8)}` }).returning();
-      const [purchase] = await tx.insert(purchases).values({ purchaseNo: `PO-SA-${randomUUID().slice(0, 8)}`, supplierId: vendor!.id, orderedAt: "2026-12-10", createdByStaffUserId: staff.id }).returning();
+      const [purchase] = await tx.insert(purchases).values({ purchaseNo: `PO-SA-${randomUUID().slice(0, 8)}`, supplierId: vendor!.id, orderedAt: "2026-09-10", createdByStaffUserId: staff.id }).returning();
       const proofId = randomUUID();
       await tx.insert(privateFiles).values({
         id: proofId,
@@ -282,9 +311,12 @@ describe("opening balances (D-22, plan §5.4)", () => {
         purchaseId: purchase!.id,
         supplierId: vendor!.id,
         supplierName: vendor!.name,
-        paidAt: "2026-12-12",
+        paidAt: "2026-09-12",
         amount: 2_000_000,
         method: "transfer",
+        paidFrom: "owner_personal",
+        paidFromSetAt: IN_SEPTEMBER,
+        paidFromSetByStaffUserId: staff.id,
         proofFileId: proofId,
         recordedByStaffUserId: staff.id,
       });
@@ -303,7 +335,7 @@ describe("opening balances (D-22, plan §5.4)", () => {
   test("a paid web order not yet shipped by the cut-over is customer money held (2-1201), never revenue", async () => {
     await withRollback(async (tx) => {
       const before = (await proposeOpeningBalances(tx)).find((proposal) => proposal.key === "liability.customer_deposit")?.amount ?? 0;
-      await insertOrder(tx, { ...checkoutOrderValues(), status: "to_ship", paymentStatus: "paid", paidAt: new Date("2026-12-28T03:00:00Z"), subtotalAmount: 259_000 });
+      await insertOrder(tx, { ...checkoutOrderValues(), status: "to_ship", paymentStatus: "paid", paidAt: new Date("2026-09-28T03:00:00Z"), subtotalAmount: 259_000 });
       const deposit = (await proposeOpeningBalances(tx)).find((proposal) => proposal.key === "liability.customer_deposit");
       expect(deposit?.accountCode).toBe("2-1201");
       expect(deposit!.amount - before).toBe(-259_000);
@@ -317,11 +349,11 @@ describe("opening balances (D-22, plan §5.4)", () => {
         ...checkoutOrderValues(),
         status: "cancelled",
         paymentStatus: "partially_refunded",
-        paidAt: new Date("2026-12-20T03:00:00Z"),
-        cancelledAt: new Date("2026-12-21T03:00:00Z"),
+        paidAt: new Date("2026-09-20T03:00:00Z"),
+        cancelledAt: new Date("2026-09-21T03:00:00Z"),
         subtotalAmount: 300_000,
       });
-      // The gateway's partial refund (100.000) arrived on 22 Dec: 200.000 is still owed at the cut-over.
+      // The gateway's partial refund (100.000) arrived on 22 Sep: 200.000 is still owed at the books start.
       await tx.insert(payments).values({
         orderId: order.id,
         provider: "midtrans",
@@ -329,9 +361,9 @@ describe("opening balances (D-22, plan §5.4)", () => {
         attempt: 1,
         grossAmount: 300_000,
         status: "partially_refunded",
-        paidAt: new Date("2026-12-20T03:00:00Z"),
+        paidAt: new Date("2026-09-20T03:00:00Z"),
         refundedAmount: 100_000,
-        updatedAt: new Date("2026-12-22T03:00:00Z"),
+        updatedAt: new Date("2026-09-22T03:00:00Z"),
       });
       const refund = (await proposeOpeningBalances(tx)).find((proposal) => proposal.key === "liability.customer_refund");
       expect(refund?.accountCode).toBe("2-1202");
@@ -339,45 +371,45 @@ describe("opening balances (D-22, plan §5.4)", () => {
     });
   });
 
-  test("posting: only from 1 Jan 2027; every proposal confirmed; the rest balanced into 3-9001; one active opening; audited", async () => {
+  test("posting: only from 1 Oct 2026, dated 1 Oct (0068); every proposal confirmed; the rest balanced into 3-9001; one active opening; audited", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
       const proposals = await proposeOpeningBalances(tx);
       const input = { proposals: confirmAll(proposals), lines: [BANK_LINE] };
 
-      expect((await rejection(postOpeningBalance(input, null, staff.id, tx, new Date("2026-12-31T10:00:00Z")))).message).toBe(OPENING_BALANCE_MESSAGES.tooEarly);
+      expect((await rejection(postOpeningBalance(input, null, staff.id, tx, new Date("2026-09-30T10:00:00Z")))).message).toBe(OPENING_BALANCE_MESSAGES.tooEarly);
       if (proposals.length > 0) {
-        const unconfirmed = await rejection(postOpeningBalance({ ...input, proposals: input.proposals.map((answer, index) => (index === 0 ? { ...answer, confirmed: false } : answer)) }, null, staff.id, tx, IN_JANUARY));
+        const unconfirmed = await rejection(postOpeningBalance({ ...input, proposals: input.proposals.map((answer, index) => (index === 0 ? { ...answer, confirmed: false } : answer)) }, null, staff.id, tx, IN_OCTOBER));
         expect(unconfirmed.message).toBe(OPENING_BALANCE_MESSAGES.unconfirmed);
       }
-      const stale = await rejection(postOpeningBalance({ ...input, proposals: [...input.proposals, { key: "inventory.unknown", confirmed: true, amount: "1", proposedAmount: 1 }] }, null, staff.id, tx, IN_JANUARY));
+      const stale = await rejection(postOpeningBalance({ ...input, proposals: [...input.proposals, { key: "inventory.unknown", confirmed: true, amount: "1", proposedAmount: 1 }] }, null, staff.id, tx, IN_OCTOBER));
       expect(stale.message).toBe(OPENING_BALANCE_MESSAGES.proposalChanged);
 
-      const entry = await postOpeningBalance(input, fakeAttachment(), staff.id, tx, IN_JANUARY);
+      const entry = await postOpeningBalance(input, fakeAttachment(), staff.id, tx, IN_OCTOBER);
       await checkDeferred(tx);
-      expect(entry).toMatchObject({ kind: "opening", entryDate: "2027-01-01", description: "Saldo awal per 31 Desember 2026" });
+      expect(entry).toMatchObject({ kind: "opening", entryDate: "2026-10-01", description: "Setoran modal barang 1 Oktober 2026" });
       const sides = await sidesOf(tx, entry.id);
-      expect(sides).toContain("Dr 1-1201 25000000");
+      expect(sides).toContain("Dr 1-1101 25000000");
       expect(sides.filter((side) => side.includes(" 3-9001 "))).toHaveLength(1);
       expect((await getActiveOpening(tx))?.id).toBe(entry.id);
       expect((await auditActions(tx, "journal_entry", entry.id)).map((row) => row.action)).toEqual(["create_opening"]);
 
-      expect((await rejection(postOpeningBalance(input, null, staff.id, tx, IN_JANUARY))).message).toBe(OPENING_BALANCE_MESSAGES.alreadyPosted);
+      expect((await rejection(postOpeningBalance(input, null, staff.id, tx, IN_OCTOBER))).message).toBe(OPENING_BALANCE_MESSAGES.alreadyPosted);
     });
   });
 
-  test("a wrong opening is reversed and entered again, but never while January 2027 is closed", async () => {
+  test("a wrong opening is reversed and entered again, but never while October 2026 is closed", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
       const input = { proposals: confirmAll(await proposeOpeningBalances(tx)), lines: [BANK_LINE] };
-      const first = await postOpeningBalance(input, null, staff.id, tx, IN_JANUARY);
-      await closeDirectly(tx, "2027-01-01", staff.id);
-      expect((await rejection(reverseStaffJournal(first.id, "Saldo bank salah", staff.id, tx))).message).toBe(OPENING_MESSAGES.januaryClosed);
-      await tx.update(fiscalPeriods).set({ status: "open", reopenedAt: new Date(), reopenedByStaffUserId: staff.id, reopenedReason: "Koreksi saldo awal" }).where(eq(fiscalPeriods.month, "2027-01-01"));
+      const first = await postOpeningBalance(input, null, staff.id, tx, IN_OCTOBER);
+      await closeDirectly(tx, "2026-10-01", staff.id);
+      expect((await rejection(reverseStaffJournal(first.id, "Saldo kas salah", staff.id, tx))).message).toBe(OPENING_MESSAGES.firstMonthClosed("Oktober 2026"));
+      await tx.update(fiscalPeriods).set({ status: "open", reopenedAt: new Date(), reopenedByStaffUserId: staff.id, reopenedReason: "Koreksi saldo awal" }).where(eq(fiscalPeriods.month, "2026-10-01"));
 
-      const reversal = await reverseStaffJournal(first.id, "Saldo bank salah", staff.id, tx);
-      expect(reversal.entryDate).toBe("2027-01-01");
-      const second = await postOpeningBalance({ ...input, lines: [{ ...BANK_LINE, debit: "24.500.000" }] }, null, staff.id, tx, IN_JANUARY);
+      const reversal = await reverseStaffJournal(first.id, "Saldo kas salah", staff.id, tx);
+      expect(reversal.entryDate).toBe("2026-10-01");
+      const second = await postOpeningBalance({ ...input, lines: [{ ...BANK_LINE, debit: "24.500.000" }] }, null, staff.id, tx, IN_OCTOBER);
       await checkDeferred(tx);
       expect((await getActiveOpening(tx))?.id).toBe(second.id);
     });
@@ -387,11 +419,11 @@ describe("opening balances (D-22, plan §5.4)", () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
       const accessory = await insertAccessory(tx);
-      await tx.insert(accessoryMovements).values({ accessoryId: accessory.id, qty: 10, valueAmount: 40_000, type: "adjustment", refType: "manual", reason: "recount" });
+      await tx.insert(accessoryMovements).values({ accessoryId: accessory.id, qty: 10, valueAmount: 40_000, type: "adjustment", refType: "manual", reason: "recount", createdAt: IN_SEPTEMBER });
       const shown = confirmAll(await proposeOpeningBalances(tx));
-      // A stock movement lands between opening the page and pressing "Bukukan".
-      await tx.insert(accessoryMovements).values({ accessoryId: accessory.id, qty: 5, valueAmount: 20_000, type: "adjustment", refType: "manual", reason: "recount" });
-      const error = await rejection(postOpeningBalance({ proposals: shown, lines: [BANK_LINE] }, null, staff.id, tx, IN_JANUARY));
+      // A (back-dated) stock movement lands between opening the page and pressing "Bukukan".
+      await tx.insert(accessoryMovements).values({ accessoryId: accessory.id, qty: 5, valueAmount: 20_000, type: "adjustment", refType: "manual", reason: "recount", createdAt: IN_SEPTEMBER });
+      const error = await rejection(postOpeningBalance({ proposals: shown, lines: [BANK_LINE] }, null, staff.id, tx, IN_OCTOBER));
       expect(error.message).toBe(OPENING_BALANCE_MESSAGES.proposalChanged);
     });
   });
@@ -430,54 +462,42 @@ describe("opening balances (D-22, plan §5.4)", () => {
   });
 });
 
-describe("the trial month and the official books (D-22, books.ts)", () => {
-  test("December's journals never reach a 2027 balance; the opening journal is the official opening balance", async () => {
+describe("one set of books from 1 Oct 2026 (D-22, books.ts, S5)", () => {
+  test("the 1 Oct in-kind contribution is an October movement, the opening balance is zero; December carries on into 2027", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
       const journal = (entryDate: string, kind: "manual" | "opening", lines: [string, number, number][]) =>
         insertStaffJournal(tx, { kind, entryDate, description: "Uji", lines: lines.map(([accountCode, debit, credit]) => ({ accountCode, debit, credit })), file: null, actorStaffUserId: staff.id });
-      // Trial month: a Biteship top-up of 500.000 out of the bank.
-      await journal("2026-12-10", "manual", [["1-1603", 500_000, 0], ["1-1201", 0, 500_000]]);
-      // Official books: the opening (bank 10.000.000), then a January top-up of 1.000.000.
-      await journal("2027-01-01", "opening", [["1-1201", 10_000_000, 0], ["3-9001", 0, 10_000_000]]);
-      await journal("2027-01-05", "manual", [["1-1603", 1_000_000, 0], ["1-1201", 0, 1_000_000]]);
+      // The contribution (Kas held before the start, 10.000.000), an October top-up of 1.000.000, a
+      // December one of 500.000 (no trial month: December is an ordinary month of the books).
+      await journal("2026-10-01", "opening", [["1-1101", 10_000_000, 0], ["3-1001", 0, 10_000_000]]);
+      await journal("2026-10-05", "manual", [["1-1603", 1_000_000, 0], ["1-1101", 0, 1_000_000]]);
+      await journal("2026-12-10", "manual", [["1-1603", 500_000, 0], ["1-1101", 0, 500_000]]);
       await checkDeferred(tx);
 
-      const january = await getTrialBalance({ from: "2027-01-01", to: "2027-01-31" }, tx);
-      const bankJanuary = january.rows.find((row) => row.code === "1-1201");
-      expect(bankJanuary).toMatchObject({ openingDebit: 10_000_000, credit: 1_000_000, debit: 0, closingDebit: 9_000_000 });
-      expect(january.rows.find((row) => row.code === "1-1603")).toMatchObject({ openingDebit: 0, debit: 1_000_000, closingDebit: 1_000_000 });
-      expect(january.balanced).toBe(true);
-
-      const february = await getTrialBalance({ from: "2027-02-01", to: "2027-02-28" }, tx);
-      expect(february.rows.find((row) => row.code === "1-1201")).toMatchObject({ openingDebit: 9_000_000, closingDebit: 9_000_000 });
+      const october = await getTrialBalance({ from: "2026-10-01", to: "2026-10-31" }, tx);
+      expect(october.range).toMatchObject({ segment: "official", segmentStart: "2026-10-01", adjusted: false });
+      expect(october.rows.find((row) => row.code === "1-1101")).toMatchObject({ openingDebit: 0, debit: 10_000_000, credit: 1_000_000, closingDebit: 9_000_000 });
+      expect(october.rows.find((row) => row.code === "3-1001")).toMatchObject({ openingCredit: 0, credit: 10_000_000, closingCredit: 10_000_000 });
+      expect(october.balanced).toBe(true);
 
       const december = await getTrialBalance({ from: "2026-12-01", to: "2026-12-31" }, tx);
-      expect(december.range.segment).toBe("trial");
-      expect(december.rows.find((row) => row.code === "1-1201")).toMatchObject({ openingDebit: 0, credit: 500_000, closingCredit: 500_000 });
+      expect(december.range.segment).toBe("official");
+      expect(december.rows.find((row) => row.code === "1-1101")).toMatchObject({ openingDebit: 9_000_000, credit: 500_000, closingDebit: 8_500_000 });
+      const january = await getTrialBalance({ from: "2027-01-01", to: "2027-01-31" }, tx);
+      expect(january.rows.find((row) => row.code === "1-1101")).toMatchObject({ openingDebit: 8_500_000, closingDebit: 8_500_000 });
 
-      // A range across the cut-over is the official books from 1 Jan 2027.
-      const crossing = await getTrialBalance({ from: "2026-12-15", to: "2027-01-31" }, tx);
-      expect(crossing.range).toMatchObject({ from: "2027-01-01", adjusted: true });
-      expect(crossing.rows.find((row) => row.code === "1-1201")).toMatchObject({ openingDebit: 10_000_000, closingDebit: 9_000_000 });
+      // A range reaching back before the books starts at 1 Oct 2026.
+      const crossing = await getTrialBalance({ from: "2026-09-15", to: "2026-10-31" }, tx);
+      expect(crossing.range).toMatchObject({ from: "2026-10-01", adjusted: true });
+      expect(crossing.rows.find((row) => row.code === "1-1101")).toMatchObject({ openingDebit: 0, closingDebit: 9_000_000 });
 
-      const ledger = await getLedger(parseLedgerFilters({ account: "1-1201", from: "2027-01-01", to: "2027-01-31" }, "2027-01-20"), undefined, undefined, tx);
-      expect(ledger?.openingBalance).toBe(10_000_000);
-      expect(ledger?.rows.map((row) => [row.entryDate, row.credit, row.balance])).toEqual([["2027-01-05", 1_000_000, 9_000_000]]);
-    });
-  });
-
-  test("closing January checks the official books only, so December's trial journals cannot unbalance it", async () => {
-    await withRollback(async (tx) => {
-      const staff = await insertStaffUser(tx);
-      await insertStaffJournal(tx, { kind: "manual", entryDate: "2026-12-10", description: "Uji", lines: [{ accountCode: "1-1603", debit: 1, credit: 0 }, { accountCode: "1-1201", debit: 0, credit: 1 }], file: null, actorStaffUserId: staff.id });
-      const closed = await closePeriod("2027-01-01", null, staff.id, tx, IN_MARCH);
-      const [audit] = await auditActions(tx, "fiscal_period", "2027-01-01");
-      expect(closed.status).toBe("closed");
-      // The December line (1 rupiah) is not in January's totals.
-      const totals = audit?.after as { debitTotal: number; creditTotal: number };
-      expect(totals.debitTotal).toBe(totals.creditTotal);
-      expect(totals.debitTotal % 2 === 1 ? "odd" : "even").toBe("even");
+      const ledger = await getLedger(parseLedgerFilters({ account: "1-1101", from: "2026-10-01", to: "2026-10-31" }, "2026-10-20"), undefined, undefined, tx);
+      expect(ledger?.openingBalance).toBe(0);
+      expect(ledger?.rows.map((row) => [row.entryDate, row.debit, row.credit, row.balance])).toEqual([
+        ["2026-10-01", 10_000_000, 0, 10_000_000],
+        ["2026-10-05", 0, 1_000_000, 9_000_000],
+      ]);
     });
   });
 });

@@ -1,7 +1,7 @@
 import "server-only";
 import { sql } from "drizzle-orm";
 import { batchWipAsOf, bookSegmentOf, jakartaDateOf, orderAccountMovements, segmentStartOf, type BookSegment } from "@ammari/accounting";
-import { checkPostingCompleteness, loadOrderSnapshots, loadProductionBatchSnapshots, type PostingCompleteness } from "@ammari/accounting/runner";
+import { checkPostingCompleteness, getBooksStart, loadOrderSnapshots, loadProductionBatchSnapshots, type PostingCompleteness } from "@ammari/accounting/runner";
 import type { ChannelId } from "@ammari/db/schema";
 import { defaultDb, type Database } from "@/lib/db";
 import {
@@ -24,11 +24,11 @@ import {
 // barang jadi vs stock_movements; 1-1506 barang cacat vs defect_movements) and check 2 for supplier
 // payables (utang per purchase document vs the app's tagihan); Session 9: check 1 for 1-1505 and checks 3
 // (2-1201 Uang muka pelanggan), 3b (1-1603 Saldo Biteship vs the dashboard) and 3c (2-1203 Titipan
-// ongkir pembeli), per order. Read-only. The ledger side is summed within one set of books
-// (books.ts): from 1 Dec 2026 for the trial month, from the cut-over 1 Jan 2027 for the official
-// books (the opening journal included), so the stock side uses the same window: in the official
-// books everything before the cut-over is the opening balance; in the trial month nothing before
-// 1 Dec 2026 is booked at all.
+// ongkir pembeli), per order. Read-only. The ledger side is summed from the books start, read from the
+// database (accounting_books.books_start, 1 Oct 2026 since migration 0068; books-from-october.md §4.6),
+// so the stock side uses the same window: everything that existed before the start is expected in the
+// ledger through the 1 Oct in-kind capital contribution (the opening journal, dated the start day and so
+// inside the window, Q-3); until that journal is posted (S6) the difference shows here.
 //
 // The stock side dates a movement by its economic date, the same date its journal carries: a
 // receipt's received_at (not when it was typed in), a production consumption its batch's posted_at
@@ -118,6 +118,7 @@ export interface Reconciliation {
   asOf: string;
   segment: BookSegment;
   segmentStart: string;
+  booksStart: string;
   materials: MaterialRow[];
   /** 1-1503, 1-1504 and 1-1506 (Session 8). */
   stockAccounts: StockAccountRow[];
@@ -343,9 +344,9 @@ async function wipReconciliation(db: Database, wipAccount: string, from: string,
     if (row.appWip !== 0 || row.ledger !== 0 || row.difference !== 0 || row.status === "mismatch") rows.push(row);
   }
   rows.sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || a.batchNo.localeCompare(b.batchNo));
-  // Official books: the opening journal (in the ledger total) carries what was in process at the
-  // cut-over. Trial month: no opening, so a batch's pre-December part is in no journal.
-  const notJournaled = official ? [] : [{ label: "Sisa batch dari sebelum pembukuan (bulan uji coba tanpa saldo awal)", value: beforeBooksTotal }];
+  // In the books: the 1 Oct in-kind contribution (in the ledger total) carries what was in process
+  // before the start. Before the books (a date before the start): nothing is journaled at all.
+  const notJournaled = official ? [] : [{ label: "Sisa batch dari sebelum pembukuan", value: beforeBooksTotal }];
   return { rows, account: reconcileStockAccount({ ledger: ledgerTotal, stockValue, notJournaled }) };
 }
 
@@ -531,8 +532,9 @@ async function biteshipCheck(db: Database, account: { code: string; name: string
 
 /** `biteshipDashboard`: the Saldo Biteship typed from the dashboard for check 3b (not stored). */
 export async function getReconciliation(asOf: string, db: Database = defaultDb, biteshipDashboard: number | null = null): Promise<Reconciliation> {
-  const segment = bookSegmentOf(asOf);
-  const segmentStart = segmentStartOf(asOf);
+  const booksStart = await getBooksStart(db);
+  const segment = bookSegmentOf(asOf, booksStart);
+  const segmentStart = segmentStartOf(asOf, booksStart);
   const official = segment === "official";
   const keys = await accountByKey(db);
   const fabricAccount = keys.get("inventory.fabric");
@@ -601,6 +603,7 @@ export async function getReconciliation(asOf: string, db: Database = defaultDb, 
     asOf,
     segment,
     segmentStart,
+    booksStart,
     materials,
     stockAccounts,
     wipBatches: wip.rows,
@@ -612,8 +615,8 @@ export async function getReconciliation(asOf: string, db: Database = defaultDb, 
   };
 }
 
-/** Check 5 (Session 10): every source event dated in the set of books of `asOf`, up to `asOf`, has
- * its active journal or an open posting issue. A read-only dry run of the posting runner. */
+/** Check 5 (Session 10): every source event dated from the books start (the database's) up to `asOf`
+ * has its active journal or an open posting issue. A read-only dry run of the posting runner. */
 export async function getPostingCompleteness(asOf: string, db: Database = defaultDb): Promise<PostingCompleteness> {
-  return checkPostingCompleteness(db, { from: segmentStartOf(asOf), to: asOf });
+  return checkPostingCompleteness(db, { from: segmentStartOf(asOf, await getBooksStart(db)), to: asOf });
 }

@@ -5,7 +5,7 @@ import { PRODUCTION_CHAIN_RULE_VERSION, supplierPaymentPaidOutcome } from "@amma
 import { loadSupplierPaymentSnapshots, runPosting, type Database as LedgerDatabase, type PostingSource } from "@ammari/accounting/runner";
 import { costComponents, defectMovements, journalEntries, journalLines, postingIssues, productionBatchItems, stockMovements, suppliers } from "@ammari/db/schema";
 import { insertProductVariant, insertStaffUser, insertVariantForProduct } from "@ammari/db/test-fixtures";
-import { withRollback, type TestTx } from "@ammari/db/test-utils";
+import { withRollback, withTriggerDisabled, type TestTx } from "@ammari/db/test-utils";
 import { disposeDefects, returnDefectsToSupplier, reverseDefectMovement } from "@/lib/defects/dispositions";
 import { recordFabricPurchase } from "@/lib/inventory/fabric-stock";
 import { createDraft, postBatch } from "@/lib/production/queries";
@@ -19,8 +19,8 @@ import { getReconciliation } from "./reconciliation";
 // §6.3): post a batch, pay the tailor, receive output (with rejects), short-close, return a defect
 // to the tailor (which reopens the batch), receive the replacement, release defects, then the
 // posting runner and the Rekonsiliasi checks. The ledger only reads these records. The clock is faked
-// through December 2026 (the trial month), since every form refuses a future date. Every test rolls
-// back.
+// (mostly December 2026; September for the pre-October case), since every form refuses a future date.
+// Every test rolls back.
 
 afterEach(() => {
   vi.useRealTimers();
@@ -70,8 +70,8 @@ const UNIT = Math.ceil(TOTAL / 24);
 const ROUNDING = 24 * UNIT - TOTAL;
 
 /** A Haura batch posted on 2 Dec 2026. */
-async function hauraBatch(tx: TestTx) {
-  setToday("2026-12-02");
+async function hauraBatch(tx: TestTx, postedOn = "2026-12-02") {
+  setToday(postedOn);
   const staff = await insertStaffUser(tx);
   const { fabric, color, variant: variantM } = await insertProductVariant(tx);
   const { variant: variantL } = await insertVariantForProduct(tx, fabric.id, color.id, {}, "L");
@@ -82,7 +82,7 @@ async function hauraBatch(tx: TestTx) {
   const draft = await createDraft(
     {
       fabricId: fabric.id,
-      producedAt: "2026-12-02",
+      producedAt: postedOn,
       fabricYards: 10,
       fabricUsages: [{ fabricColorId: null, yards: 10 }],
       lines: [
@@ -140,6 +140,9 @@ async function receiptItemIds(tx: TestTx, batchId: string): Promise<string[]> {
 describe("Session 8 through the real production write paths", () => {
   test("Haura beige L: 12 planned, 6 made, short-closed → the missing pieces' cost goes to 6-4102; WIP and stock reconcile; idempotent", async () => {
     await withRollback(async (tx) => {
+      // Rows other suites left in ammari_test may sit inside the window (the books start 1 Oct 2026).
+      await postAll(tx);
+      const baseline = new Map((await getReconciliation("2026-12-20", tx)).materials.map((row) => [row.material, row.difference]));
       const { staff, tailor, batch, lineM, lineL } = await hauraBatch(tx);
       setToday("2026-12-05");
       await recordBatchPayment({ productionBatchId: batch.id, supplierId: tailor.id, paidAt: "2026-12-05", amount: 500_000, method: "transfer", paidFrom: "owner_personal" }, storedFile(), staff.id, tx);
@@ -178,7 +181,10 @@ describe("Session 8 through the real production write paths", () => {
       for (const row of report.stockAccounts) expect(row.difference, row.accountCode).toBe(0);
       const fabric = report.materials.find((row) => row.material === "fabric")!;
       expect(fabric.production).toBeLessThanOrEqual(-FABRIC);
-      expect(fabric.difference).toBe(0);
+      // The fixture's fabric was bought on 1 Sep 2026, before the books: on the stock side, but in the
+      // ledger only through the 1 Oct in-kind contribution (Q-3, posted on Saldo awal, S6), which this
+      // test does not post. Everything the batch did after it reconciles exactly.
+      expect(fabric.difference).toBe(baseline.get("fabric")! - FABRIC);
 
       // A third run changes nothing.
       expect(await postAll(tx)).toMatchObject({ insertedCount: 0, reversedCount: 0, failedCount: 0 });
@@ -305,21 +311,26 @@ describe("Session 8 through the real production write paths", () => {
     });
   });
 
-  test("opening balance (D-22): a batch short-closed in December that gets a return to the tailor in January is still in process at the cut-over, as R3 dates its end", async () => {
+  test("opening balance (D-22, the 1 Oct contribution): a batch short-closed in September that gets a return to the tailor in October is still in process at the books start, as R3 dates its end", async () => {
     await withRollback(async (tx) => {
       const wipProposal = async () => (await proposeOpeningBalances(tx)).find((proposal) => proposal.key === "inventory.wip")?.amount ?? 0;
       const baseline = await wipProposal();
-      const { staff, batch, lineM } = await hauraBatch(tx);
-      setToday("2026-12-10");
-      await postGoodsReceiptForBatch({ batchId: batch.id, receivedAt: "2026-12-10", lines: [{ productionBatchItemId: lineM.id, qtyAccepted: 11, qtyRejected: 1 }] }, staff.id, tx);
-      setToday("2026-12-20");
+      const { staff, batch, lineM } = await hauraBatch(tx, "2026-09-02");
+      // The faked clock dates the batch (posted_at) in September, but its fabric consumption row takes
+      // created_at from the database clock; date it as it would have been on a real 2 Sep posting.
+      await withTriggerDisabled(tx, "fabric_stock_movements", "prevent_fabric_stock_movement_mutation", () =>
+        tx.execute(sql`update fabric_stock_movements set created_at = '2026-09-02T03:00:00Z' where ref_type = 'production_batch' and ref_id = ${batch.id}`),
+      );
+      setToday("2026-09-10");
+      await postGoodsReceiptForBatch({ batchId: batch.id, receivedAt: "2026-09-10", lines: [{ productionBatchItemId: lineM.id, qtyAccepted: 11, qtyRejected: 1 }] }, staff.id, tx);
+      setToday("2026-09-20");
       await closeBatchShort(batch.id, "Sisa tidak dijahit", staff.id, tx);
-      // Closed before the cut-over with nothing after it: R3 settled it in December, nothing to carry.
+      // Closed before the books start with nothing after it: nothing in process to carry.
       expect(await wipProposal()).toBe(baseline);
 
-      setToday("2027-01-05");
-      await returnDefectsToSupplier({ source: { productionBatchItemId: lineM.id }, qty: 1, reason: "Tukar ke penjahit", occurredAt: "2027-01-05" }, staff.id, tx);
-      // R3 now ends on 5 Jan 2027, so on 31 Dec the batch still held cost − the 12 pcs that arrived.
+      setToday("2026-10-05");
+      await returnDefectsToSupplier({ source: { productionBatchItemId: lineM.id }, qty: 1, reason: "Tukar ke penjahit", occurredAt: "2026-10-05" }, staff.id, tx);
+      // R3 now ends on 5 Oct 2026, so on 30 Sep the batch still held cost − the 12 pcs that arrived.
       expect((await wipProposal()) - baseline).toBe(TOTAL - 12 * UNIT);
     });
   });

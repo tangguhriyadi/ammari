@@ -3,7 +3,6 @@ import { and, eq, isNull, lte, ne, sql } from "drizzle-orm";
 import {
   journalContentHash,
   monthEndOf,
-  OFFICIAL_BOOKS_START,
   PPH_FINAL_RULE_VERSION,
   PPH_FINAL_SOURCE_ID,
   PPH_FINAL_SOURCE_TYPE,
@@ -20,9 +19,10 @@ import {
   type PphFinalProposal,
 } from "@ammari/accounting";
 import { insertLines, insertReversal, nextEntryNo, truncateDescription, type Tx } from "@ammari/accounting/ledger-write";
+import { getBooksStart, type Database as LedgerDatabase } from "@ammari/accounting/runner";
 import { accounts, journalEntries, taxSettings, type AccountType } from "@ammari/db/schema";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
-import { IS_CLOSING_SQL, IS_OPENING_SQL } from "./trial-balance";
+import { IS_CLOSING_SQL } from "./trial-balance";
 
 // What closing a month posts (docs/plans/accounting.md §5.6, §5.7, §7; D-20; Session 11), inside
 // closePeriod's transaction, under the month's exclusive lock (so no other journal can land in the
@@ -31,8 +31,9 @@ import { IS_CLOSING_SQL, IS_OPENING_SQL } from "./trial-balance";
 //     last day), computed from the ledger's net sales and the tax_settings row in force. Shown on the
 //     Tutup buku page before the close. No setting, a rate past rate_valid_until or a company taxpayer:
 //     nothing is proposed (a warning instead, never a guess);
-//   - for December of an official year, the year-end closing journal (key year_close/YYYY/closing,
-//     kind closing, dated 31 December): the year's P&L into Saldo laba, Prive into Modal pemilik.
+//   - for December, the year-end closing journal (key year_close/YYYY/closing, kind closing, dated
+//     31 December): the year's P&L into Saldo laba, Prive into Modal pemilik. 2026 is a short first book
+//     year (Oct-Dec, Q-7): December 2026's close posts year_close/2026 from the books start.
 // Both are re-derived on a re-close after a reopen: identical → kept; changed → the old one is
 // reversed (dated in the month, which is open again) and the new one posted; nothing left → reversed.
 // A late correction after the close lands in the first open month (D-23) and is in that month's base.
@@ -57,10 +58,12 @@ function requireSystem(map: Map<string, string>, key: string): string {
 }
 
 /** Σ credit − debit on the revenue and contra-revenue accounts (net sales, D-20 base) for the tax
- * year of `month` before the month and within it, in the official books, leaving out the opening and
- * closing journals. */
+ * year of `month` before the month and within it, leaving out the closing journals. The Rp500 juta
+ * exemption counts per tax year from 1 January (Q-4), never from the books start: for 2026 that is
+ * 1 Jan 2026, and since no journal exists before the books start (Jan-Sep 2026 had no turnover), 2026's
+ * year-to-date is the Oct-Dec turnover. */
 async function netSales(db: Database, month: string): Promise<{ ytdBefore: number; monthBase: number }> {
-  const yearStart = `${month.slice(0, 4)}-01-01` < OFFICIAL_BOOKS_START ? OFFICIAL_BOOKS_START : `${month.slice(0, 4)}-01-01`;
+  const yearStart = `${month.slice(0, 4)}-01-01`;
   const [row] = (await db.execute(sql`
     select coalesce(sum(l.credit - l.debit) filter (where e.entry_date < ${month}), 0)::bigint as ytd_before,
            coalesce(sum(l.credit - l.debit) filter (where e.entry_date >= ${month}), 0)::bigint as month_base
@@ -70,14 +73,15 @@ async function netSales(db: Database, month: string): Promise<{ ytdBefore: numbe
     join accounts a on a.code = l.account_code
     where a.type in ('revenue', 'contra_revenue')
       and e.entry_date >= ${yearStart} and e.entry_date <= ${monthEndOf(month)}
-      and not ${IS_OPENING_SQL} and not ${IS_CLOSING_SQL}
+      and not ${IS_CLOSING_SQL}
   `)) as unknown as { ytd_before: string; month_base: string }[];
   return { ytdBefore: Number(row?.ytd_before ?? 0), monthBase: Number(row?.month_base ?? 0) };
 }
 
-/** The PPh final proposal for an official month (null for the trial month or earlier). */
+/** The PPh final proposal for a month in the books (null before the books start). October and
+ * November 2026 use the 2026-10-01 tax_settings row (migration 0066). */
 export async function proposePphFinalFor(month: string, db: Database = defaultDb): Promise<PphFinalProposal | null> {
-  if (month < OFFICIAL_BOOKS_START) return null;
+  if (month < (await getBooksStart(db as unknown as LedgerDatabase))) return null;
   const [settings, sales] = await Promise.all([
     db
       .select({
@@ -187,12 +191,12 @@ export interface PeriodClosePostings {
 
 /** Called by closePeriod inside its transaction, after the locks and checks, before the status update. */
 export async function postPeriodCloseJournals(tx: Tx, month: string, actorStaffUserId: string): Promise<PeriodClosePostings> {
-  if (month < OFFICIAL_BOOKS_START) return { pphFinal: null, yearClose: null };
+  if (month < (await getBooksStart(tx as unknown as LedgerDatabase))) return { pphFinal: null, yearClose: null };
   const system = await systemAccounts(tx);
   const entryDate = monthEndOf(month);
 
   const proposal = await proposePphFinalFor(month, tx);
-  if (!proposal) throw new Error(`no PPh final proposal for official month ${month}`);
+  if (!proposal) throw new Error(`no PPh final proposal for month ${month}`);
   const pphLines = pphFinalLines(proposal, { expense: requireSystem(system, PPH_FINAL_EXPENSE_KEY), liability: requireSystem(system, PPH_FINAL_LIABILITY_KEY) });
   const pphFinal = await syncCloseJournal(
     tx,

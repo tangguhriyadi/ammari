@@ -477,6 +477,13 @@
       "when": 1795954910566,
       "tag": "0067_money_out_paid_from",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1795963726805,
+      "tag": "0068_books_from_october",
+      "breakpoints": true
     }
   ]
 }

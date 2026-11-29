@@ -207,13 +207,13 @@ describe("Batal after shipping (owner 28 Nov 2026): the ship date is stored, M1 
 });
 
 describe("opening 1-1505 proposal uses the recognition date (plan §19.9 7b)", () => {
-  test("a Shopee order handed over in January per col 7 is still sold-not-shipped at the cut-over; one handed over in December, or shipped in the app before it without a ship time, is not", async () => {
+  test("a Shopee order handed over in October per col 7 is still sold-not-shipped at the books start (1 Oct 2026); one handed over in September, or shipped in the app before it without a ship time, is not", async () => {
     await withRollback(async (tx) => {
       const { variant, staff } = await setup(tx);
       const lines = [{ sku: variant.sku, qty: 1, lineTotal: 249_000 }];
-      const now = new Date("2027-01-10T05:00:00Z");
-      const january = uniqueNo("S7J");
-      const december = uniqueNo("S7K");
+      const now = new Date("2026-10-10T05:00:00Z");
+      const october = uniqueNo("S7J");
+      const september = uniqueNo("S7K");
       const noShipTime = uniqueNo("S7L");
       const amountOf = async () => (await proposeOpeningBalances(tx as never)).find((proposal) => proposal.key === "inventory.sold_not_shipped")?.amount ?? 0;
       const before = await amountOf();
@@ -224,11 +224,11 @@ describe("opening 1-1505 proposal uses the recognition date (plan §19.9 7b)", (
         tx,
         parseAt(
           [
-            { orderNo: january, status: "Dikirim", orderedAt: "2026-12-29 10:00", shippedAt: "2027-01-02 09:00", lines },
-            { orderNo: december, status: "Dikirim", orderedAt: "2026-12-29 10:00", shippedAt: "2026-12-30 09:00", lines },
+            { orderNo: october, status: "Dikirim", orderedAt: "2026-09-29 10:00", shippedAt: "2026-10-02 09:00", lines },
+            { orderNo: september, status: "Dikirim", orderedAt: "2026-09-29 10:00", shippedAt: "2026-09-30 09:00", lines },
             // No ship time, shipped in the app before the cut-over: S3 treats it as recognised before the
             // books ("none") and never relieves 1-1505, so the opening must not hold its goods either.
-            { orderNo: noShipTime, status: "Dikirim", orderedAt: "2026-11-20 10:00", lines },
+            { orderNo: noShipTime, status: "Dikirim", orderedAt: "2026-08-20 10:00", lines },
           ],
           now,
         ),
@@ -237,14 +237,14 @@ describe("opening 1-1505 proposal uses the recognition date (plan §19.9 7b)", (
       // The sale movements carry the database clock; pinned before the cut-over so the case always runs.
       // (stock_movements is append-only: its guard trigger is lifted for this one update, inside the rollback.)
       await withTriggerDisabled(tx, "stock_movements", "prevent_stock_movement_mutation", () =>
-        tx.update(stockMovements).set({ createdAt: new Date("2026-12-29T03:00:00Z") }).where(and(eq(stockMovements.sku, variant.sku), eq(stockMovements.type, "sale"))),
+        tx.update(stockMovements).set({ createdAt: new Date("2026-09-29T03:00:00Z") }).where(and(eq(stockMovements.sku, variant.sku), eq(stockMovements.type, "sale"))),
       );
       // The app's shipped_at is the import time; pinned before the cut-over too, so the old rule
       // (o.shipped_at) would leave all three out.
       await tx
         .update(orders)
-        .set({ shippedAt: new Date("2026-12-30T05:00:00Z") })
-        .where(and(eq(orders.channelId, "shopee"), inArray(orders.channelOrderNo, [january, december, noShipTime])));
+        .set({ shippedAt: new Date("2026-09-30T05:00:00Z") })
+        .where(and(eq(orders.channelId, "shopee"), inArray(orders.channelOrderNo, [october, september, noShipTime])));
       expect((await amountOf()) - before).toBe(87_917);
     });
   });

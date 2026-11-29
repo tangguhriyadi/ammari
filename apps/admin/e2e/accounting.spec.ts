@@ -108,7 +108,7 @@ async function checkJournal(page: Page, layout: Layout): Promise<void> {
 async function checkReconciliation(page: Page, layout: Layout): Promise<void> {
   await page.goto("/accounting/reconciliation?date=2026-12-31");
   await expect(page.getByRole("heading", { name: "Rekonsiliasi", exact: true })).toBeVisible();
-  await expect(page.getByTestId("reconciliation-books-note")).toContainText("Buku uji coba Desember 2026");
+  await expect(page.getByTestId("reconciliation-books-note")).toContainText("Dihitung sejak 1 Okt 2026, awal pembukuan");
   const materials = page.getByTestId("reconciliation-inventory");
   await expect(materials).toHaveCount(5);
   for (const code of ["1-1501", "1-1502", "1-1503", "1-1504", "1-1506"]) await expect(materials.filter({ hasText: code })).toBeVisible();

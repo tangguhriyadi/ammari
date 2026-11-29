@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { bigint, boolean, check, customType, index, integer, jsonb, pgTable, primaryKey, smallint, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { productVariants } from "./catalog";
 import { checkArraySubset, checkIn, createdAtOnly, timestamps } from "./columns";
-import { ACCOUNTING_TRIAL_MONTH, RECEIVED_INTO_DESTINATIONS, type ReceivedIntoDestination } from "./constants";
+import { ACCOUNTING_BOOKS_START, RECEIVED_INTO_DESTINATIONS, type ReceivedIntoDestination } from "./constants";
 import { orders } from "./orders";
 import { staffUsers } from "./rbac";
 
@@ -695,9 +695,9 @@ export const tiktokPayoutDestinations = pgTable(
 export const TIKTOK_BACKFILL_STATES = ["fetching", "fetched", "confirmed"] as const;
 export type TikTokBackfillState = (typeof TIKTOK_BACKFILL_STATES)[number];
 
-/** A backfill never reaches before the books start: the December 2026 trial month (D-22), Jakarta
+/** A backfill never reaches before the books start, 1 October 2026 (migration 0068, D-22), Jakarta
  * midnight. Nothing before it is posted, so nothing before it is fetched. */
-export const TIKTOK_BACKFILL_FLOOR = new Date(`${ACCOUNTING_TRIAL_MONTH}T00:00:00+07:00`);
+export const TIKTOK_BACKFILL_FLOOR = new Date(`${ACCOUNTING_BOOKS_START}T00:00:00+07:00`);
 /** Order slices start at 6 hours (the live poll's) and halve, down to one minute, when one does not
  * finish within a run (the T4 known limit). */
 export const TIKTOK_BACKFILL_MAX_SLICE_SECONDS = 6 * 3600;

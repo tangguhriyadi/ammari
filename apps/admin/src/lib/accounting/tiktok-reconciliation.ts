@@ -1,6 +1,7 @@
 import "server-only";
 import { sql } from "drizzle-orm";
 import { segmentStartOf, TIKTOK_PAYOUT_PAID_STATUS } from "@ammari/accounting";
+import { getBooksStart } from "@ammari/accounting/runner";
 import { defaultDb, type Database } from "@/lib/db";
 import type { ReconciliationStatus } from "./reconciliation-rules";
 import {
@@ -253,9 +254,9 @@ async function adsPairs(db: Database, from: string, asOf: string): Promise<AdsPa
   return pairAdsLines(adjustments.map(line), expenses.map(line));
 }
 
-/** Rekonsiliasi "TikTok Shop" for the set of books of `asOf`, up to `asOf`. */
+/** Rekonsiliasi "TikTok Shop" from the books start (the database's) up to `asOf`. */
 export async function getTikTokReconciliation(asOf: string, db: Database = defaultDb): Promise<TikTokReconciliation> {
-  const from = segmentStartOf(asOf);
+  const from = segmentStartOf(asOf, await getBooksStart(db));
   const account = await sellerBalanceAccount(db);
   const [orders, statements, payouts, owed, pairs, [ledgerRow]] = await Promise.all([
     orderRows(db, account.code, from, asOf),

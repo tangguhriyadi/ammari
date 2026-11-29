@@ -1,5 +1,7 @@
 import { Breadcrumb, PageHeader } from "@ammari/ui";
 import { jakartaDate } from "@ammari/commerce/jakarta-day";
+import { getBooksStart } from "@ammari/accounting/runner";
+import { defaultDb } from "@/lib/db";
 import { requireAllPermissions } from "@/lib/auth/require-all-permissions";
 import { defaultManualJournalDate, MANUAL_JOURNAL_TEMPLATES } from "@/lib/accounting/manual-journal-input";
 import { listJournalAccountChoices } from "@/lib/accounting/manual-journals";
@@ -12,7 +14,7 @@ import { ManualJournalForm, type ResolvedTemplate } from "../_components/manual-
 
 export default async function NewManualJournalPage() {
   await requireAllPermissions(["accounting.view", "accounting.manage"]);
-  const choices = await listJournalAccountChoices();
+  const [choices, booksStart] = await Promise.all([listJournalAccountChoices(), getBooksStart(defaultDb)]);
   const bySystemKey = new Map(choices.filter((row) => row.systemKey).map((row) => [row.systemKey as string, row.code]));
   const templates: ResolvedTemplate[] = MANUAL_JOURNAL_TEMPLATES.flatMap((template) => {
     const lines = template.lines.map((line) => ({ accountCode: bySystemKey.get(line.systemKey), side: line.side }));
@@ -27,7 +29,7 @@ export default async function NewManualJournalPage() {
         title="Catat Jurnal Manual"
         description="Hanya untuk hal yang tidak dicatat aplikasi: modal, prive, top-up Biteship, penarikan saldo, penyesuaian akhir bulan. Jurnal tidak bisa diubah; yang salah dibalik lalu dicatat ulang."
       />
-      <ManualJournalForm accounts={choices.map((row) => ({ code: row.code, name: row.name }))} templates={templates} defaultDate={defaultManualJournalDate(jakartaDate())} />
+      <ManualJournalForm accounts={choices.map((row) => ({ code: row.code, name: row.name }))} templates={templates} defaultDate={defaultManualJournalDate(jakartaDate(), booksStart)} />
     </>
   );
 }

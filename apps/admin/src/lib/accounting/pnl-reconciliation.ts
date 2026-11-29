@@ -1,6 +1,7 @@
 import "server-only";
 import { sql } from "drizzle-orm";
 import { resolveReportRange, type ReportRange } from "@ammari/accounting";
+import { getBooksStart } from "@ammari/accounting/runner";
 import { businessExpenses, orderItems, orders, type AccountType } from "@ammari/db/schema";
 import { defaultDb, type Database } from "@/lib/db";
 import { dateRangeToTimeRange } from "@/lib/expenses/summary";
@@ -15,7 +16,7 @@ import {
   type ComponentReconciliation,
   type PnlComponent,
 } from "./pnl-reconciliation-rules";
-import { IS_CLOSING_SQL, IS_OPENING_SQL } from "./trial-balance";
+import { IS_CLOSING_SQL } from "./trial-balance";
 
 // Rekonsiliasi check 4 (docs/plans/accounting.md §6.3, Session 10): the ledger's Laba rugi against
 // the management P&L for the same range. The management side is built from the SAME SQL fragments
@@ -46,7 +47,7 @@ function num(value: string | number | null | undefined): number {
 
 
 export async function getPnlReconciliation(requested: DateRange, db: Database = defaultDb, now: Date = new Date()): Promise<PnlReconciliation> {
-  const range = resolveReportRange(requested);
+  const range = resolveReportRange(requested, await getBooksStart(db));
   const time = dateRangeToTimeRange(range, now);
 
   const [accountRows, ledgerRows, orderRows, expenseRows, refundRows] = await Promise.all([
@@ -61,7 +62,7 @@ export async function getPnlReconciliation(requested: DateRange, db: Database = 
       join journal_entries e on e.id = l.entry_id
       left join journal_entries reversed on reversed.id = e.reverses_entry_id
       join accounts a on a.code = l.account_code
-      where e.entry_date >= ${range.from} and e.entry_date <= ${range.to} and not ${IS_OPENING_SQL} and not ${IS_CLOSING_SQL}
+      where e.entry_date >= ${range.from} and e.entry_date <= ${range.to} and not ${IS_CLOSING_SQL}
         and a.type in ('revenue', 'contra_revenue', 'cogs', 'expense', 'other_income', 'other_expense', 'tax')
       group by 1, 2, 3
     `) as unknown as Promise<{ account_code: string; order_id: string | null; expense_id: string | null; net: string }[]>,

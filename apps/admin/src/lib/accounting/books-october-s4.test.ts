@@ -38,7 +38,8 @@ import { getCashFlow } from "./statements";
 // repost), legacy purchases on their purchase date, money received into the owner's personal account
 // (manual orders, TikTok payouts) as Prive, the Arus kas non-cash note, Rekonsiliasi check 1 on
 // purchased_at, and the prod-shaped fixture: records from before the books start with no journal post
-// nothing and repost nothing. The books start is the database's (still 2026-12-01). Every test rolls
+// nothing and repost nothing. The books start is the database's (2026-10-01 since 0068, S5; the
+// prod-shaped test pins S4's 2026-12-01 inside its own transaction). Every test rolls
 // back; assertions are per key, since ammari_test may hold seeded rows the runner also scans.
 
 afterEach(() => {
@@ -72,7 +73,7 @@ function storedFile(purpose: PrivateFilePurpose): StoredPrivateFile {
   };
 }
 
-/** `postingStartDate` overrides the database's books start (still 2026-12-01) where a test needs a row
+/** `postingStartDate` overrides the database's books start (2026-10-01 since 0068) where a test needs a row
  * stamped by the database clock (created_at = the real today) inside the books. */
 async function postAll(tx: TestTx, postingStartDate?: string) {
   const result = await runPosting(tx as unknown as LedgerDatabase, { trigger: "cron", ...(postingStartDate ? { postingStartDate } : {}) });
@@ -414,10 +415,10 @@ describe("money received into the owner's personal account (Prive) through the r
       expect(after.nonCash.ownerPaid - before.nonCash.ownerPaid).toBe(500_000);
       expect(after.nonCash.priveReceipts - before.nonCash.priveReceipts).toBe(120_000);
       expect(after.statement.figures.netChange).toBe(before.statement.figures.netChange);
-      expect(cashFlowNonCashNotes({ ownerPaid: 500_000, priveReceipts: 120_000 })).toEqual([
+      expect(cashFlowNonCashNotes({ ownerPaid: 500_000, priveReceipts: 120_000, inKindContribution: 0 })).toEqual([
         "Transaksi nonkas (tidak termasuk arus kas di atas): setoran modal dalam bentuk pembayaran langsung oleh pemilik Rp 500.000; prive dalam bentuk penerimaan ke rekening pribadi pemilik Rp 120.000.",
       ]);
-      expect(cashFlowNonCashNotes({ ownerPaid: 0, priveReceipts: 0 })).toEqual([]);
+      expect(cashFlowNonCashNotes({ ownerPaid: 0, priveReceipts: 0, inKindContribution: 0 })).toEqual([]);
     });
   });
 });
@@ -425,6 +426,9 @@ describe("money received into the owner's personal account (Prive) through the r
 describe("prod-shaped fixture: Oct-Nov records, no journals, books start 1 Dec", () => {
   test("posting after S4 inserts, reverses and reposts nothing for them, and raises no issue over them", async () => {
     await withRollback(async (tx) => {
+      // Prod as S4 deployed it, before release B (0068): the books start on 1 Dec 2026. The test user
+      // owns accounting_books (as the migrator does), so it may move the start inside this rollback.
+      await tx.execute(sql`update accounting_books set books_start = '2026-12-01'`);
       // Whatever ammari_test already holds is posted first, so the second run sees only the fixture.
       await postAll(tx);
 

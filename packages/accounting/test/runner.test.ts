@@ -398,16 +398,16 @@ describe("runPosting", () => {
     });
   });
 
-  test("nothing dated before the posting start (the trial month, D-22) is posted, nor its later void: no journal, no issue (plan §2)", async () => {
+  test("nothing dated before the books start (1 Oct 2026, 0068) is posted, nor its later void: no journal, no issue (plan §2)", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
       const docs = await insertDocuments(tx, staff.id);
-      const expenseId = await insertExpense(tx, staff.id, { date: "2026-11-30", voidedAt: new Date("2026-12-02T03:00:00Z") });
-      const paymentId = await insertPurchasePayment(tx, staff.id, docs, { paidAt: "2026-11-29", voidedAt: new Date("2026-12-03T03:00:00Z") });
-      // Even an unmapped pre-cut-over record raises nothing for its void.
+      const expenseId = await insertExpense(tx, staff.id, { date: "2026-09-30", method: "cash", voidedAt: new Date("2026-10-02T03:00:00Z") });
+      const paymentId = await insertPurchasePayment(tx, staff.id, docs, { paidAt: "2026-09-29", method: "cash", voidedAt: new Date("2026-10-03T03:00:00Z") });
+      // Even an unmapped record from before the books raises nothing for its void.
       const code = `uji_${randomUUID().slice(0, 8)}`;
       await tx.insert(expenseCategories).values({ code, name: `Uji ${code}`, kind: "operating" });
-      const unmappedId = await insertExpense(tx, staff.id, { date: "2026-11-28", category: code, voidedAt: new Date("2026-12-04T03:00:00Z") });
+      const unmappedId = await insertExpense(tx, staff.id, { date: "2026-09-28", method: "cash", category: code, voidedAt: new Date("2026-10-04T03:00:00Z") });
 
       await run(tx);
       await run(tx);
@@ -419,24 +419,23 @@ describe("runPosting", () => {
     });
   });
 
-  test("a void never crosses the cut-over (Session 4, books.ts): a December original voided in 2027 posts nothing in 2027, a December void still posts in December", async () => {
+  test("one set of books (S5): a December 2026 original voided in January 2027 posts its void in January, like any month", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
-      const docs = await insertDocuments(tx, staff.id);
-      // Voided on 2 Jan 2027 WIB: the trial-month journal stays, no 2027 negation, no issue.
+      // Voided on 2 Jan 2027 WIB: no cut-over at 1 Jan any more, so the negation posts on its own date.
       const crossingExpense = await insertExpense(tx, staff.id, { date: "2026-12-20", voidedAt: new Date("2027-01-02T03:00:00Z") });
-      const crossingPayment = await insertPurchasePayment(tx, staff.id, docs, { paidAt: "2026-12-21", voidedAt: new Date("2027-01-03T03:00:00Z") });
-      // Voided on 22 Dec 2026 WIB: both sides in the trial books, so the void posts as before.
-      const trialExpense = await insertExpense(tx, staff.id, { date: "2026-12-20", voidedAt: new Date("2026-12-22T03:00:00Z") });
+      // Voided on 22 Dec 2026 WIB: as before.
+      const decemberExpense = await insertExpense(tx, staff.id, { date: "2026-12-20", voidedAt: new Date("2026-12-22T03:00:00Z") });
 
       await run(tx);
       const second = await run(tx);
 
-      expect((await journalsFor(tx, "business_expense", crossingExpense)).map((entry) => [entry.sourceEvent, entry.entryDate])).toEqual([["paid", "2026-12-20"]]);
-      expect((await journalsFor(tx, "supplier_payment", crossingPayment)).map((entry) => [entry.sourceEvent, entry.entryDate])).toEqual([["paid", "2026-12-21"]]);
+      expect((await journalsFor(tx, "business_expense", crossingExpense)).map((entry) => [entry.sourceEvent, entry.entryDate])).toEqual([
+        ["paid", "2026-12-20"],
+        ["void", "2027-01-02"],
+      ]);
       expect(await openIssuesFor(tx, crossingExpense)).toEqual([]);
-      expect(await openIssuesFor(tx, crossingPayment)).toEqual([]);
-      expect((await journalsFor(tx, "business_expense", trialExpense)).map((entry) => [entry.sourceEvent, entry.entryDate])).toEqual([
+      expect((await journalsFor(tx, "business_expense", decemberExpense)).map((entry) => [entry.sourceEvent, entry.entryDate])).toEqual([
         ["paid", "2026-12-20"],
         ["void", "2026-12-22"],
       ]);

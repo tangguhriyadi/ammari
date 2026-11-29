@@ -1,6 +1,7 @@
 # Books from 1 October 2026, "Dibayar dari", and multi-attachments
 
-Status: **plan, 29 Nov 2026; S1 (release A) built 29 Nov 2026, not yet deployed.** Owner decisions
+Status: **plan, 29 Nov 2026; S1 (release A) built 29 Nov 2026, not yet deployed; S2-S4 built; S5 (release B
+core, 0068) built 29 Nov 2026, not yet deployed.** Owner decisions
 A1-A6 and B7-B11 were given on 29 Nov 2026. All questions in §14 were answered by the owner on 29 Nov
 2026, and **all are final**: on 29 Nov 2026 the owner decided Q-1 to Q-9 (and the husband's-name bank
 account note) as final; the accountant will not sign off separately, so nothing in this plan waits on
@@ -246,6 +247,24 @@ DML grants through R1's default privileges; add them to `PROTECTED_TABLES`
 - Backward compatible with the release before it (S4's code): that release already reads
   `books_start` from the table (S1) and already has the funding rules (S3/S4), so after a rollback it
   posts Oct-Nov with the same rules; only its reports still show the old trial-month wording.
+- **Who runs it (verified in S5, 29 Nov 2026).** `accounting_books_guard` (0066) lets only the table
+  **owner** change the row (`current_user` = `pg_class.relowner`); it does **not** special-case a
+  superuser. Prod's migrator uses `env/migrator.env` (`remote-deploy.sh` prefers it over `admin.env`),
+  whose `DATABASE_URL` is the Postgres container superuser `POSTGRES_USER` = `ammari`
+  (`make-prod-env.sh`), copied from `admin.env` before R1 (`ops/app-role.ts`: "the OWNER role (today's
+  DATABASE_URL user) keeps owning every table"). That login ran 0066, so it owns `accounting_books`
+  and 0068's `UPDATE` passes. `migration-0068.test.ts` covers the three cases on a scratch database
+  migrated the same way: the migrating login is the owner and a superuser, and the UPDATE passes;
+  `ammari_app` is refused; a superuser that is **not** the owner is refused too. So the one condition
+  for prod is that `migrator.env` keeps the same login that ran 0066; if it ever changed, 0068 fails
+  inside the migrator's transaction and the deploy stops before any app container is touched (nothing
+  half-applied). Before release B, the runbook's P1 can confirm it read-only:
+  `select pg_get_userbyid(relowner) from pg_class where oid = 'accounting_books'::regclass` must print
+  the user in `migrator.env`.
+- **As built (S5):** the count runs after `journal_entries` is locked ACCESS EXCLUSIVE (its first
+  `DROP CONSTRAINT`), so nothing can be inserted between the check and the move; it counts opening
+  journals reversed or not (the new CHECK would refuse a 2027-01-01 one anyway). The migration also
+  relaxes `tiktok_backfills_from_floor_check` to 1 Oct 2026 00:00 WIB (the TikTok history floor, §4.5).
 
 ### 3.4 0069 `record_attachments` (S7)
 

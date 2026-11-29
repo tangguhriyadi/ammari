@@ -2,9 +2,9 @@ import "server-only";
 import { and, asc, eq, gte, isNull, lte, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { inReadCommitted, loadClosedMonths } from "@ammari/accounting/ledger-write";
-import { checkPostingCompleteness, defaultPostingSources, type Database as LedgerDatabase } from "@ammari/accounting/runner";
-import { monthEndOf, OFFICIAL_BOOKS_START, segmentStartOf } from "@ammari/accounting";
-import { fiscalPeriods, journalEntries, postingIssues, staffUsers } from "@ammari/db/schema";
+import { checkPostingCompleteness, defaultPostingSources, getBooksStart, type Database as LedgerDatabase } from "@ammari/accounting/runner";
+import { monthEndOf } from "@ammari/accounting";
+import { fiscalPeriods, postingIssues, staffUsers } from "@ammari/db/schema";
 import { ActionError, FieldError } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
@@ -22,7 +22,9 @@ import {
   isMonthStart,
 } from "./period-rules";
 
-// Tutup buku: closing and reopening a month (docs/plans/accounting.md §7, D-22, D-23, Session 4).
+// Tutup buku: closing and reopening a month (docs/plans/accounting.md §7, D-22, D-23, Session 4;
+// books-from-october.md §4.6, S5: one set of books from accounting_books.books_start, 1 Oct 2026, closed in
+// order from October; October and November 2026 have no "by the 10th" target, A4).
 // Callers check accounting.view (reads) or accounting.view + accounting.close (writes).
 //
 // Closing a month: under the month's EXCLUSIVE advisory lock (the same lock every journal insert
@@ -30,10 +32,11 @@ import {
 // commits first and is counted, or waits and then sees the month closed. Requires no open posting
 // issues for it (or a written override reason, stored on fiscal_periods.close_override_reason and
 // in audit_log) and a balanced trial balance; warns, never blocks, when the PPh final rate has
-// ended (D-20), and for January 2027 when no opening journal exists yet (D-22).
+// ended (D-20).
 //
 // Session 11: before setting `closed`, the close posts the month's PPh final accrual and, for
 // December, the year-end closing journal (period-close-postings.ts), under the same exclusive lock.
+// December 2026 closes the short first book year Oct-Dec 2026 (Q-7).
 // TikTok T8 (Q9, the D-8 pattern): the close also warns, never blocks, while a TikTok order recognised in
 // the month (M1 on the Jakarta date of marketplace_shipped_at) still has estimated fees
 // (order_channel_fees.source = 'estimate', from Get Unsettled Transactions): the actuals replace them
@@ -53,16 +56,16 @@ import {
 export interface PeriodRow {
   month: string;
   label: string;
-  isTrial: boolean;
   status: "open" | "closed";
   ended: boolean;
-  deadline: string;
+  /** D-23's target (the 10th of the next month); null for October and November 2026 (A4). */
+  deadline: string | null;
   overdue: boolean;
   openIssueCount: number;
   warnings: string[];
-  /** Official months still open: what closing would post as PPh final (D-20). */
+  /** Months still open: what closing would post as PPh final (D-20). */
   pphFinal: PphFinalProposal | null;
-  /** December of an official year: closing also posts the year-end closing journal (§5.7). */
+  /** December: closing also posts the year-end closing journal (§5.7; 2026 is a short year, Q-7). */
   closesYear: boolean;
   closeRefusal: string | null;
   closedAt: Date | null;
@@ -73,29 +76,29 @@ export interface PeriodRow {
   reopenedReason: string | null;
 }
 
-/** Unresolved posting issues a close of `month` would leave behind: every issue dated in the
- * official books up to the month's end (earlier official months are closed first, so their late
- * corrections land in this month, D-23), plus undated ones. */
-async function countOpenIssues(db: Database, month: string): Promise<number> {
+/** Unresolved posting issues a close of `month` would leave behind: every issue dated in the books up
+ * to the month's end (earlier months are closed first, so their late corrections land in this month,
+ * D-23), plus undated ones. */
+async function countOpenIssues(db: Database, month: string, booksStart: string): Promise<number> {
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(postingIssues)
     .where(
       and(
         isNull(postingIssues.resolvedAt),
-        or(isNull(postingIssues.sourceDate), and(gte(postingIssues.sourceDate, OFFICIAL_BOOKS_START), lte(postingIssues.sourceDate, monthEndOf(month)))),
+        or(isNull(postingIssues.sourceDate), and(gte(postingIssues.sourceDate, booksStart), lte(postingIssues.sourceDate, monthEndOf(month)))),
       ),
     );
   return row?.count ?? 0;
 }
 
-/** Σ debit and Σ credit of the month's set of books through the month's end (always equal while
- * the 0049 balance trigger holds; checked anyway before locking a month). */
-async function trialBalanceTotals(db: Database, month: string): Promise<{ debitTotal: number; creditTotal: number }> {
+/** Σ debit and Σ credit of the books through the month's end (always equal while the 0049 balance
+ * trigger holds; checked anyway before locking a month). */
+async function trialBalanceTotals(db: Database, month: string, booksStart: string): Promise<{ debitTotal: number; creditTotal: number }> {
   const [row] = (await db.execute(sql`
     select coalesce(sum(l.debit), 0)::bigint as debit_total, coalesce(sum(l.credit), 0)::bigint as credit_total
     from journal_lines l join journal_entries e on e.id = l.entry_id
-    where e.entry_date between ${segmentStartOf(month)} and ${monthEndOf(month)}
+    where e.entry_date between ${booksStart} and ${monthEndOf(month)}
   `)) as unknown as { debit_total: string; credit_total: string }[];
   return { debitTotal: Number(row?.debit_total ?? 0), creditTotal: Number(row?.credit_total ?? 0) };
 }
@@ -124,14 +127,10 @@ export function estimatedFeesWarning(found: { count: number; orderNos: string[] 
   return `${found.count} pesanan TikTok di bulan ini masih memakai biaya perkiraan (${found.orderNos.join(", ")}${more > 0 ? ` dan ${more} lainnya` : ""}). Biaya sebenarnya menggantikannya setelah laporan TikTok cair; selisihnya masuk bulan pertama yang masih terbuka.`;
 }
 
-/** D-20: the PPh final setting in force for the month has ended (or there is none). D-22: January
- * 2027 has no opening journal yet (closing it would then need a reopen to enter one). */
+/** D-20: the PPh final setting in force for the month has ended (or there is none). TikTok fees still
+ * estimated (Q9). (The 1 Oct in-kind contribution's October blocker is S6, books-from-october.md §5.) */
 async function periodWarnings(db: Database, month: string): Promise<{ warnings: string[]; proposal: PphFinalProposal | null }> {
   const warnings: string[] = [];
-  if (month === OFFICIAL_BOOKS_START) {
-    const [opening] = await db.select({ id: journalEntries.id }).from(journalEntries).where(and(eq(journalEntries.kind, "opening"), isNull(journalEntries.reversedByEntryId))).limit(1);
-    if (!opening) warnings.push("Saldo awal belum dibukukan. Bukukan saldo awal sebelum menutup Januari 2027.");
-  }
   const estimateWarning = estimatedFeesWarning(await tiktokOrdersOnEstimatedFees(db, month));
   if (estimateWarning) warnings.push(estimateWarning);
   const proposal = await proposePphFinalFor(month, db);
@@ -141,6 +140,7 @@ async function periodWarnings(db: Database, month: string): Promise<{ warnings: 
 
 export async function listPeriods(db: Database = defaultDb, now: Date = new Date()): Promise<PeriodRow[]> {
   const today = todayInJakarta(now);
+  const booksStart = await getBooksStart(db as unknown as LedgerDatabase);
   const closedBy = alias(staffUsers, "closed_by");
   const reopenedBy = alias(staffUsers, "reopened_by");
   const rows = await db
@@ -161,31 +161,27 @@ export async function listPeriods(db: Database = defaultDb, now: Date = new Date
   const byMonth = new Map(rows.map((row) => [row.month, row]));
   const closedMonths = new Set(rows.filter((row) => row.status === "closed").map((row) => row.month));
 
-  const months = periodMonthsToShow(today);
+  const months = periodMonthsToShow(today, booksStart);
   return Promise.all(
     months.map(async (month): Promise<PeriodRow> => {
       const row = byMonth.get(month);
       const status = row?.status ?? "open";
-      const isTrial = month < OFFICIAL_BOOKS_START;
       const ended = monthEndOf(month) < today;
       const deadline = closeDeadlineOf(month);
-      const [openIssueCount, { warnings, proposal }] = isTrial
-        ? [0, { warnings: [], proposal: null }]
-        : await Promise.all([countOpenIssues(db, month), periodWarnings(db, month)]);
+      const [openIssueCount, { warnings, proposal }] = await Promise.all([countOpenIssues(db, month, booksStart), periodWarnings(db, month)]);
       const pphFinal = status === "open" ? proposal : null;
       return {
         month,
         label: monthLabel(month),
-        isTrial,
         status,
         ended,
         deadline,
-        overdue: !isTrial && status === "open" && today > deadline,
+        overdue: deadline !== null && status === "open" && today > deadline,
         openIssueCount,
         warnings,
         pphFinal,
-        closesYear: !isTrial && month.slice(5, 7) === "12",
-        closeRefusal: status === "closed" ? null : periodCloseRefusal(month, today, closedMonths),
+        closesYear: month.slice(5, 7) === "12",
+        closeRefusal: status === "closed" ? null : periodCloseRefusal(month, today, closedMonths, booksStart),
         closedAt: row?.closedAt ?? null,
         closedByName: row?.closedByName ?? null,
         closeOverrideReason: row?.closeOverrideReason ?? null,
@@ -206,10 +202,11 @@ export async function closePeriod(month: string, overrideReason: string | null, 
   if (reason !== null && reason.length > MAX_PERIOD_REASON_LENGTH) throw new FieldError("overrideReason", PERIOD_MESSAGES.overrideTooLong);
 
   return inReadCommitted(db, async (tx) => {
+    const booksStart = await getBooksStart(tx as unknown as LedgerDatabase);
     // Locks in ascending month order: the previous month's (a concurrent reopen of it takes the same
     // lock, so "the earlier month is closed" cannot change under this close), then this month's
     // exclusive lock (every journal insert into this month holds it shared).
-    if (month > OFFICIAL_BOOKS_START) {
+    if (month > booksStart) {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext('ammari.fiscal_period'), accounting_period_lock_key((${month}::date - interval '1 month')::date))`);
     }
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('ammari.fiscal_period'), accounting_period_lock_key(${month}::date))`);
@@ -217,22 +214,20 @@ export async function closePeriod(month: string, overrideReason: string | null, 
     const [before] = await tx.select().from(fiscalPeriods).where(eq(fiscalPeriods.month, month)).for("update");
     if (!before) throw new Error(`fiscal period ${month} missing after insert`);
     // Re-read after the locks: a concurrent close or reopen of an earlier month is seen.
-    const refusal = periodCloseRefusal(month, today, await loadClosedMonths(tx));
+    const refusal = periodCloseRefusal(month, today, await loadClosedMonths(tx), booksStart);
     if (refusal) throw new ActionError(refusal);
 
-    const [openIssueCount, totals, { warnings }] = await Promise.all([countOpenIssues(tx, month), trialBalanceTotals(tx, month), periodWarnings(tx, month)]);
+    const [openIssueCount, totals, { warnings }] = await Promise.all([countOpenIssues(tx, month, booksStart), trialBalanceTotals(tx, month, booksStart), periodWarnings(tx, month)]);
     if (totals.debitTotal !== totals.creditTotal) throw new ActionError(PERIOD_MESSAGES.unbalanced);
     if (openIssueCount > 0 && reason === null) throw new FieldError("overrideReason", PERIOD_MESSAGES.overrideRequired);
 
     // Session 11: the PPh final accrual and the year-end closing are computed from the ledger, so the
-    // ledger must be up to date first: every source event dated in the official books through the
+    // ledger must be up to date first: every source event dated in the books through the
     // month's end is posted or explained by an open issue (Rekonsiliasi check 5). Otherwise a sale or
     // a depreciation the runner has not posted yet would be left out of the base and land, too late,
     // in the next open month.
-    if (month >= OFFICIAL_BOOKS_START) {
-      const completeness = await checkPostingCompleteness(tx as unknown as LedgerDatabase, { from: OFFICIAL_BOOKS_START, to: monthEndOf(month) }, { sources: defaultPostingSources(now) });
-      if (completeness.gaps.length > 0) throw new ActionError(PERIOD_MESSAGES.postingStale(completeness.gaps.length));
-    }
+    const completeness = await checkPostingCompleteness(tx as unknown as LedgerDatabase, { from: booksStart, to: monthEndOf(month) }, { sources: defaultPostingSources(now) });
+    if (completeness.gaps.length > 0) throw new ActionError(PERIOD_MESSAGES.postingStale(completeness.gaps.length));
 
     // Session 11: the PPh final accrual and (December) the year-end closing, while the month is open.
     const postings = await postPeriodCloseJournals(tx, month, actorStaffUserId);
