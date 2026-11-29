@@ -219,3 +219,12 @@ describe("Pengeluaran produksi params and the cash summary month (expense-master
     expect(cashSummaryMonth({ tab: "pnl", period: "range", from: "2030-11", to: "2031-01" }, "pnl", now)).toBe("2031-01");
   });
 });
+
+describe("Dibayar dari filter (books-from-october.md §7.1)", () => {
+  test("parsed for both menus, kept in the URL, anything else dropped", () => {
+    const params = parseExpenseListParams({ paidFrom: "unreviewed" }, [], "marketing");
+    expect(params.paidFrom).toBe("unreviewed");
+    expect(expenseListHref(params)).toBe("/ads?paidFrom=unreviewed");
+    expect(parseExpenseListParams({ paidFrom: "semua" }, [], "operational").paidFrom).toBeUndefined();
+  });
+});

@@ -54,6 +54,7 @@ function recordForm(overrides: Record<string, string | File | null> = {}): FormD
     category: "ads_shopee",
     amount: "500.000",
     method: "platform_balance",
+    paidFrom: "",
     channelId: "shopee",
     campaign: "",
     note: "",
@@ -105,10 +106,19 @@ describe("input validation, before any storage call", () => {
     expect(await recordBusinessExpenseAction(recordForm({ amount: "0" }))).toMatchObject({ ok: false, fieldErrors: { amount: expect.any(String) } });
     expect(await recordBusinessExpenseAction(recordForm({ amount: "1,5" }))).toMatchObject({ ok: false, fieldErrors: { amount: expect.any(String) } });
     expect(await recordBusinessExpenseAction(recordForm({ channelId: "tiktok" }))).toMatchObject({ ok: false, fieldErrors: { channelId: expect.stringMatching(/Shopee/) } });
-    expect(await recordBusinessExpenseAction(recordForm({ scope: "operational", category: "other", channelId: "", method: "cash" }))).toMatchObject({
+    expect(await recordBusinessExpenseAction(recordForm({ scope: "operational", category: "other", channelId: "", method: "cash", paidFrom: "cash" }))).toMatchObject({
       ok: false,
       fieldErrors: { note: "Untuk kategori Lainnya, tulis di catatan biaya apa ini." },
     });
+    // "Dibayar dari": required, never defaulted; Bank Ammari not before 9 Oct 2026; none for a marketplace balance.
+    const cashPaid = { scope: "operational", category: "other", channelId: "", method: "cash", note: "Servis" };
+    expect(await recordBusinessExpenseAction(recordForm(cashPaid))).toMatchObject({ ok: false, fieldErrors: { paidFrom: "Pilih sumber dana di Dibayar dari." } });
+    expect(await recordBusinessExpenseAction(recordForm({ ...cashPaid, paidFrom: "brankas" }))).toMatchObject({ ok: false, fieldErrors: { paidFrom: "Pilih sumber dana di Dibayar dari." } });
+    expect(await recordBusinessExpenseAction(recordForm({ ...cashPaid, paidFrom: "bank", expenseDate: "2026-10-08" }))).toMatchObject({
+      ok: false,
+      fieldErrors: { paidFrom: "Rekening Bank Ammari baru dibuka 9 Oktober 2026. Pilih Dana pribadi pemilik." },
+    });
+    expect(await recordBusinessExpenseAction(recordForm({ paidFrom: "cash" }))).toMatchObject({ ok: false, fieldErrors: { paidFrom: "Biaya dari saldo marketplace tidak memakai Dibayar dari." } });
     expect(await recordBusinessExpenseAction(recordForm({ expenseDate: "2999-01-01" }))).toMatchObject({ ok: false, fieldErrors: { expenseDate: "Tanggal bayar tidak boleh di masa depan." } });
     expect(storePrivateUploadMock).not.toHaveBeenCalled();
   });

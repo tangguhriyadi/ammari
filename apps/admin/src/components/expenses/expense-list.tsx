@@ -1,8 +1,10 @@
+import { monthStartOf } from "@ammari/accounting";
 import { Badge, Card, CardList, EmptyState, TableContainer, TableHead, Td, Th, Tr } from "@ammari/ui";
 import { formatDate, formatDateTime, formatRupiah } from "@ammari/ui/lib";
 import type { BusinessExpenseRow } from "@/lib/expenses/records";
 import { expenseCategoryLabel, type ExpenseCategoryInfo } from "@/lib/expense-categories/catalog";
 import { EXPENSE_METHOD_LABELS, MARKETING_CHANNEL_LABELS, type ExpenseCategoryGroup, type MarketingChannelId } from "@/lib/expenses/labels";
+import { PaidFromValue } from "@/components/paid-from/paid-from-value";
 import { PrivateFileLink } from "@/components/supplier-payments/private-file-link";
 import { Struck, voidedLine } from "@/components/supplier-payments/payment-history";
 import { VoidRecordButton } from "@/components/supplier-payments/void-record-button";
@@ -37,10 +39,13 @@ export function ExpenseList({
   rows,
   categories,
   scope,
+  closedMonths,
 }: {
   rows: BusinessExpenseRow[];
   categories: readonly Pick<ExpenseCategoryInfo, "code" | "name">[];
   scope: ExpenseCategoryGroup;
+  /** First days of the closed months: "Dibayar dari" cannot change in them. */
+  closedMonths: ReadonlySet<string>;
 }) {
   if (rows.length === 0) {
     return scope === "marketing" ? (
@@ -50,6 +55,23 @@ export function ExpenseList({
     );
   }
 
+  // The page's keys (ads_expenses.manage + finance.view_profit) are also what changing needs (§8).
+  const paidFromCell = (row: BusinessExpenseRow, showLabel: boolean) => (
+    <PaidFromValue
+      record={{
+        paidFrom: row.paidFrom,
+        setByStaff: row.paidFromSetByStaff,
+        date: row.expenseDate,
+        method: row.method,
+        voided: row.voidedAt !== null,
+        monthClosed: closedMonths.has(monthStartOf(row.expenseDate)),
+      }}
+      target={{ kind: "expense", id: row.id }}
+      documentLabel={row.expenseNo}
+      canChange
+      showLabel={showLabel}
+    />
+  );
   const proofCell = (row: BusinessExpenseRow) => <PrivateFileLink file={row.proof} label="Lihat bukti" title={`Bukti ${row.expenseNo}`} />;
   const voidButton = (row: BusinessExpenseRow) =>
     row.voidedAt === null ? <VoidRecordButton kind="expense" id={row.id} label={row.expenseNo} voidAction={voidBusinessExpenseAction} /> : null;
@@ -79,6 +101,7 @@ export function ExpenseList({
                     {voided && <Badge variant="neutral">Dibatalkan</Badge>}
                   </div>
                 </div>
+                {paidFromCell(row, true)}
                 {marketing && <p className="text-sm text-neutral-800">{marketing}</p>}
                 {row.note && <p className="text-sm text-neutral-800">{row.note}</p>}
                 <p className="text-sm text-neutral-600">
@@ -103,6 +126,7 @@ export function ExpenseList({
           <Th>Kanal / kampanye</Th>
           <Th>Jumlah</Th>
           <Th>Metode</Th>
+          <Th>Dibayar dari</Th>
           <Th>Dicatat oleh</Th>
           <Th>Bukti</Th>
           <Th>Catatan</Th>
@@ -126,6 +150,7 @@ export function ExpenseList({
                   <Struck voided={voided}>{formatRupiah(row.amount)}</Struck>
                 </Td>
                 <Td className="text-neutral-700">{EXPENSE_METHOD_LABELS[row.method]}</Td>
+                <Td>{paidFromCell(row, false)}</Td>
                 <Td className="text-neutral-700">
                   {row.recordedByName ?? "-"}
                   <span className="block text-sm text-neutral-600">{formatDateTime(row.createdAt)}</span>

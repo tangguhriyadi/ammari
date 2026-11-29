@@ -112,7 +112,7 @@ describe("Session 7 through the real purchase write paths", () => {
     vi.useFakeTimers({ now: TODAY, toFake: ["Date"] });
     await withRollback(async (tx) => {
       const { staff, purchase, fabricLine, accessoryLine } = await purchaseFixture(tx);
-      await recordPurchasePayment({ purchaseId: purchase.id, paidAt: "2026-12-01", amount: 600_000, method: "transfer" }, storedFile(), staff.id, tx);
+      await recordPurchasePayment({ purchaseId: purchase.id, paidAt: "2026-12-01", amount: 600_000, method: "transfer", paidFrom: "owner_personal" }, storedFile(), staff.id, tx);
       await postGoodsReceiptForPurchase(
         {
           purchaseId: purchase.id,
@@ -149,7 +149,7 @@ describe("Session 7 through the real purchase write paths", () => {
     vi.useFakeTimers({ now: TODAY, toFake: ["Date"] });
     await withRollback(async (tx) => {
       const { staff, purchase, fabricLine } = await purchaseFixture(tx);
-      await recordPurchasePayment({ purchaseId: purchase.id, paidAt: "2026-12-02", amount: 200_000, method: "cash" }, storedFile(), staff.id, tx);
+      await recordPurchasePayment({ purchaseId: purchase.id, paidAt: "2026-12-02", amount: 200_000, method: "cash", paidFrom: "owner_personal" }, storedFile(), staff.id, tx);
       const first = await postGoodsReceiptForPurchase(
         { purchaseId: purchase.id, receivedAt: "2026-12-04", lines: [{ purchaseItemId: fabricLine.id, qtyAccepted: 2, qtyRejected: 1 }] },
         staff.id,
@@ -159,7 +159,7 @@ describe("Session 7 through the real purchase write paths", () => {
       await postAll(tx);
       await reverseGoodsReceipt(second.receipt.id, staff.id, tx);
       await returnDefectsToSupplier({ source: { purchaseItemId: fabricLine.id }, qty: 1, reason: "Tukar kain cacat", occurredAt: "2026-12-10" }, staff.id, tx);
-      await recordPurchasePayment({ purchaseId: purchase.id, paidAt: "2026-12-12", amount: 100_000, method: "transfer" }, storedFile(), staff.id, tx);
+      await recordPurchasePayment({ purchaseId: purchase.id, paidAt: "2026-12-12", amount: 100_000, method: "transfer", paidFrom: "owner_personal" }, storedFile(), staff.id, tx);
 
       const result = await postAll(tx);
       expect(result.failedCount).toBe(0);

@@ -1,6 +1,7 @@
 import "server-only";
 import { z } from "zod";
-import { SUPPLIER_PAYMENT_METHODS } from "@ammari/db/schema";
+import { PAID_FROM_SOURCES, SUPPLIER_PAYMENT_METHODS } from "@ammari/db/schema";
+import { PAID_FROM_MESSAGES } from "@/lib/paid-from/rules";
 import { parseRupiah } from "@/lib/products/money";
 import { MAX_NOTE_LENGTH, PAYMENT_MESSAGES } from "./payment-records";
 import { PRIVATE_UPLOAD_MAX_INPUT_BYTES, PROOF_MESSAGES } from "./messages";
@@ -40,6 +41,7 @@ export const paymentFieldsSchema = z.object({
     return parsed;
   }),
   method: z.enum(SUPPLIER_PAYMENT_METHODS, { message: "Pilih metode pembayaran." }),
+  paidFrom: z.enum(PAID_FROM_SOURCES, { message: PAID_FROM_MESSAGES.required }),
   note: noteSchema,
 });
 
@@ -48,6 +50,7 @@ export function paymentFields(formData: FormData) {
     paidAt: text(formData, "paidAt"),
     amount: text(formData, "amount") ?? "",
     method: text(formData, "method"),
+    paidFrom: text(formData, "paidFrom"),
     note: text(formData, "note"),
   };
 }

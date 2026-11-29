@@ -76,13 +76,14 @@ async function insertComponent(tx: TestDatabase) {
   return component;
 }
 
-const payPurchase = (purchaseId: string, amount: number) => ({ purchaseId, paidAt: "2026-10-02", amount, method: "transfer" as const });
+const payPurchase = (purchaseId: string, amount: number) => ({ purchaseId, paidAt: "2026-10-02", amount, method: "transfer" as const, paidFrom: "owner_personal" as const });
 const payBatch = (productionBatchId: string, supplierId: string | null, amount: number) => ({
   productionBatchId,
   supplierId,
   paidAt: "2026-10-02",
   amount,
   method: "cash" as const,
+  paidFrom: "owner_personal" as const,
 });
 
 /** One supplier who sells fabric AND sews:

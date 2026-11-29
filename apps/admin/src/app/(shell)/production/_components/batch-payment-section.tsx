@@ -21,12 +21,14 @@ export function BatchPaymentSection({
   summary,
   payments,
   canRecord,
+  closedMonths,
 }: {
   batchId: string;
   batchNo: string;
   summary: BatchPaymentSummary;
   payments: SupplierPaymentRow[];
   canRecord: boolean;
+  closedMonths: ReadonlySet<string>;
 }) {
   const payable = summary.payees
     .filter((payee) => payee.remaining > 0)
@@ -107,7 +109,7 @@ export function BatchPaymentSection({
       )}
 
       <h3 className="mt-4 mb-2 text-base font-semibold text-neutral-900">Riwayat pembayaran</h3>
-      <PaymentHistory payments={payments} canRecord={canRecord} />
+      <PaymentHistory payments={payments} canRecord={canRecord} closedMonths={closedMonths} />
     </section>
   );
 }

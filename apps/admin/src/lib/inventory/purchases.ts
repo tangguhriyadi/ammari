@@ -1,6 +1,6 @@
 import "server-only";
 import { and, count, desc, eq, ilike, ne, sql } from "drizzle-orm";
-import { accessories, accessoryMovements, fabricStockMovements, fabrics, staffUsers } from "@ammari/db/schema";
+import { accessories, accessoryMovements, fabricStockMovements, fabrics, legacyPurchaseFunding, staffUsers, type PaidFromSource } from "@ammari/db/schema";
 import { resolvePagination, type Pagination } from "@ammari/ui/lib";
 import { defaultDb, type Database } from "@/lib/db";
 
@@ -26,9 +26,20 @@ export interface PurchaseListRow {
   // `string | null` and re-checked at every call site for a case that can't occur.
   purchasedAt: string;
   supplier: string | null;
+  /** "Dibayar dari" of a legacy purchase (legacy_purchase_funding); null = not chosen yet. */
+  paidFrom: PaidFromSource | null;
+  /** False with a source = set by 0067's backfill, "Default, belum diperiksa". */
+  paidFromSetByStaff: boolean;
   voidedAt: Date | null;
   createdAt: Date;
 }
+
+/** One funding row per movement at most (each target column is unique), so the joins below never
+ * multiply rows. */
+const PAID_FROM_COLUMNS = {
+  paidFrom: legacyPurchaseFunding.paidFrom,
+  paidFromSetByStaff: sql<boolean>`${legacyPurchaseFunding.setByStaffUserId} is not null`,
+};
 
 export interface PurchaseDetail extends PurchaseListRow {
   note: string | null;
@@ -90,11 +101,13 @@ async function listFabricPurchasesOnly(
       totalAmountPaid: fabricStockMovements.valueAmount,
       purchasedAt: fabricStockMovements.purchasedAt,
       supplier: fabricStockMovements.supplier,
+      ...PAID_FROM_COLUMNS,
       voidedAt: fabricStockMovements.voidedAt,
       createdAt: fabricStockMovements.createdAt,
     })
     .from(fabricStockMovements)
     .innerJoin(fabrics, eq(fabrics.id, fabricStockMovements.fabricId))
+    .leftJoin(legacyPurchaseFunding, eq(legacyPurchaseFunding.fabricStockMovementId, fabricStockMovements.id))
     .where(where)
     .orderBy(desc(fabricStockMovements.createdAt), desc(fabricStockMovements.id))
     .limit(pagination.limit)
@@ -136,11 +149,13 @@ async function listAccessoryPurchasesOnly(
       totalAmountPaid: accessoryMovements.valueAmount,
       purchasedAt: accessoryMovements.purchasedAt,
       supplier: accessoryMovements.supplier,
+      ...PAID_FROM_COLUMNS,
       voidedAt: accessoryMovements.voidedAt,
       createdAt: accessoryMovements.createdAt,
     })
     .from(accessoryMovements)
     .innerJoin(accessories, eq(accessories.id, accessoryMovements.accessoryId))
+    .leftJoin(legacyPurchaseFunding, eq(legacyPurchaseFunding.accessoryMovementId, accessoryMovements.id))
     .where(where)
     .orderBy(desc(accessoryMovements.createdAt), desc(accessoryMovements.id))
     .limit(pagination.limit)
@@ -168,6 +183,8 @@ interface RawUnionRow {
   totalAmountPaid: string;
   purchasedAt: string;
   supplier: string | null;
+  paidFrom: PaidFromSource | null;
+  paidFromSetByStaff: boolean;
   voidedAt: Date | null;
   createdAt: Date;
 }
@@ -205,9 +222,11 @@ async function listAllPurchases(
              ${fabrics.name} as "itemName", ${fabricStockMovements.qty}::numeric as qty,
              ${fabricStockMovements.valueAmount} as "totalAmountPaid", ${fabricStockMovements.purchasedAt} as "purchasedAt",
              ${fabricStockMovements.supplier} as supplier, ${fabricStockMovements.voidedAt} as "voidedAt",
+             ${legacyPurchaseFunding.paidFrom} as "paidFrom", ${legacyPurchaseFunding.setByStaffUserId} is not null as "paidFromSetByStaff",
              ${fabricStockMovements.createdAt} as "createdAt"
       from ${fabricStockMovements}
       inner join ${fabrics} on ${fabrics.id} = ${fabricStockMovements.fabricId}
+      left join ${legacyPurchaseFunding} on ${legacyPurchaseFunding.fabricStockMovementId} = ${fabricStockMovements.id}
       where ${fabricStockMovements.type} = 'purchase' and ${fabricStockMovements.refType} <> 'goods_receipt'
       ${qPattern ? sql`and ${fabrics.name} ilike ${qPattern}` : sql``}
     )
@@ -217,9 +236,11 @@ async function listAllPurchases(
              ${accessories.name} as "itemName", ${accessoryMovements.qty}::numeric as qty,
              ${accessoryMovements.valueAmount} as "totalAmountPaid", ${accessoryMovements.purchasedAt} as "purchasedAt",
              ${accessoryMovements.supplier} as supplier, ${accessoryMovements.voidedAt} as "voidedAt",
+             ${legacyPurchaseFunding.paidFrom} as "paidFrom", ${legacyPurchaseFunding.setByStaffUserId} is not null as "paidFromSetByStaff",
              ${accessoryMovements.createdAt} as "createdAt"
       from ${accessoryMovements}
       inner join ${accessories} on ${accessories.id} = ${accessoryMovements.accessoryId}
+      left join ${legacyPurchaseFunding} on ${legacyPurchaseFunding.accessoryMovementId} = ${accessoryMovements.id}
       where ${accessoryMovements.type} = 'purchase' and ${accessoryMovements.refType} <> 'goods_receipt'
       ${qPattern ? sql`and ${accessories.name} ilike ${qPattern}` : sql``}
     )
@@ -239,6 +260,8 @@ async function listAllPurchases(
       totalAmountPaid: Number(row.totalAmountPaid),
       purchasedAt: row.purchasedAt,
       supplier: row.supplier,
+      paidFrom: row.paidFrom,
+      paidFromSetByStaff: row.paidFromSetByStaff,
       voidedAt: row.voidedAt,
       createdAt: row.createdAt,
     })),
@@ -274,6 +297,7 @@ export async function getPurchaseById(id: string, db: Database = defaultDb): Pro
       totalAmountPaid: fabricStockMovements.valueAmount,
       purchasedAt: fabricStockMovements.purchasedAt,
       supplier: fabricStockMovements.supplier,
+      ...PAID_FROM_COLUMNS,
       note: fabricStockMovements.note,
       voidedAt: fabricStockMovements.voidedAt,
       createdAt: fabricStockMovements.createdAt,
@@ -282,6 +306,7 @@ export async function getPurchaseById(id: string, db: Database = defaultDb): Pro
     .from(fabricStockMovements)
     .innerJoin(fabrics, eq(fabrics.id, fabricStockMovements.fabricId))
     .leftJoin(staffUsers, eq(staffUsers.id, fabricStockMovements.createdByStaffUserId))
+    .leftJoin(legacyPurchaseFunding, eq(legacyPurchaseFunding.fabricStockMovementId, fabricStockMovements.id))
     .where(and(eq(fabricStockMovements.id, id), ...fabricPurchaseConditions(undefined)))
     .limit(1);
   if (fabricRow)
@@ -302,6 +327,7 @@ export async function getPurchaseById(id: string, db: Database = defaultDb): Pro
       totalAmountPaid: accessoryMovements.valueAmount,
       purchasedAt: accessoryMovements.purchasedAt,
       supplier: accessoryMovements.supplier,
+      ...PAID_FROM_COLUMNS,
       note: accessoryMovements.note,
       voidedAt: accessoryMovements.voidedAt,
       createdAt: accessoryMovements.createdAt,
@@ -310,6 +336,7 @@ export async function getPurchaseById(id: string, db: Database = defaultDb): Pro
     .from(accessoryMovements)
     .innerJoin(accessories, eq(accessories.id, accessoryMovements.accessoryId))
     .leftJoin(staffUsers, eq(staffUsers.id, accessoryMovements.createdByStaffUserId))
+    .leftJoin(legacyPurchaseFunding, eq(legacyPurchaseFunding.accessoryMovementId, accessoryMovements.id))
     .where(and(eq(accessoryMovements.id, id), ...accessoryPurchaseConditions(undefined)))
     .limit(1);
   if (accessoryRow)

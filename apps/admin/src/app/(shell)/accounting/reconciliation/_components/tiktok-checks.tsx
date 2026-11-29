@@ -217,7 +217,7 @@ export function TikTokChecks({ check, asOf, segmentStart }: { check: TikTokRecon
       <Block
         id="reconciliation-tiktok-payouts"
         title="Per pencairan ke bank"
-        description="Uang yang ditransfer TikTok ke bank harus sama dengan jumlah laporan yang dibayarnya, dan setiap pencairan yang sudah berhasil harus sudah dijurnal (Bank utama / Saldo Penjual TikTok)."
+        description="Uang yang ditransfer TikTok ke bank harus sama dengan jumlah laporan yang dibayarnya, dan setiap pencairan yang sudah berhasil harus sudah dijurnal (Bank Ammari / Saldo Penjual TikTok)."
       >
         {check.payouts.rows.length === 0 ? (
           <EmptyState title="Belum ada pencairan TikTok" description="Pencairan muncul setelah sinkronisasi keuangan TikTok berjalan." />

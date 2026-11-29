@@ -1,6 +1,7 @@
 import type { BusinessExpenseCategory } from "@ammari/db/schema";
 import { calendarDaysBetween, isCalendarDate } from "@ammari/commerce/jakarta-day";
 import { expenseGroupOfKind, findExpenseCategory, type ExpenseCategoryInfo } from "@/lib/expense-categories/catalog";
+import { parsePaidFromFilter, type PaidFromFilter } from "@/lib/paid-from/rules";
 import { monthRange, monthToDate, shiftMonth, type DateRange } from "./figures";
 import { MARKETING_CHANNEL_OPTIONS, type ExpenseCategoryGroup, type MarketingChannelId } from "./labels";
 
@@ -31,6 +32,8 @@ export interface ExpenseListParams {
   category?: BusinessExpenseCategory;
   /** Iklan only: "Kanal". */
   channelId?: MarketingChannelId;
+  /** "Dibayar dari" (books-from-october.md §7.1). */
+  paidFrom?: PaidFromFilter;
   showVoided: boolean;
   q?: string;
 }
@@ -60,7 +63,8 @@ export function parseExpenseListParams(
   const rawChannel = single(raw.channel);
   const channelId = group === "marketing" ? MARKETING_CHANNEL_OPTIONS.find((key) => key === rawChannel) : undefined;
   const q = single(raw.q)?.trim().slice(0, 100) || undefined;
-  return { month, range: parseListRange(raw, now), group, category, channelId, showVoided: single(raw.voided) === "1", q };
+  const paidFrom = parsePaidFromFilter(single(raw.paidFrom));
+  return { month, range: parseListRange(raw, now), group, category, channelId, paidFrom, showVoided: single(raw.voided) === "1", q };
 }
 
 /** Longest `from`/`to` window the list accepts, both ends included. */
@@ -89,6 +93,7 @@ export function expenseListHref(params: ExpenseListParams, now: Date = new Date(
   }
   if (params.category) search.set("category", params.category);
   if (params.channelId && params.group === "marketing") search.set("channel", params.channelId);
+  if (params.paidFrom) search.set("paidFrom", params.paidFrom);
   if (params.showVoided) search.set("voided", "1");
   if (params.q) search.set("q", params.q);
   const query = search.toString();

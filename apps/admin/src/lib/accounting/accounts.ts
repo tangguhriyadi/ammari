@@ -123,7 +123,7 @@ export async function listAccounts(db: Database = defaultDb): Promise<AccountLis
   return rows.map((row) => ({ ...row, depth: depthOf(row.code), isCashBank: !row.isHeader && isCashBankAccountCode(row.code) }));
 }
 
-/** Active postable Kas & Bank accounts (D-17): today Kas tunai and Bank utama. The payment-method
+/** Active postable Kas & Bank accounts (D-17): today Kas tunai and Bank Ammari. The payment-method
  * mappings and (Session 6) the manual-order account picker list these. */
 export function cashBankAccounts(rows: readonly AccountListRow[]): AccountListRow[] {
   return rows.filter((row) => row.isCashBank && row.isActive);

@@ -18,7 +18,7 @@ import { MarketplaceSection } from "./_components/marketplace-section";
 import { productDiscountSummary } from "@/lib/orders/product-discount-summary";
 import { isOpenShipmentStatus } from "@/lib/orders/shipment-labels";
 import { getManualPaymentState, loadManualPaymentOptions } from "@/lib/orders/manual-payment";
-import { MANUAL_PAYMENT_METHOD_LABELS, type ManualPaymentOptions } from "@/lib/orders/manual-payment-input";
+import { MANUAL_PAYMENT_METHOD_LABELS, OWNER_PERSONAL_DESTINATION_LABEL, OWNER_PERSONAL_OPTION, type ManualPaymentOptions } from "@/lib/orders/manual-payment-input";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { ManualPaymentSection, type ManualPaymentDisplay } from "./_components/manual-payment-section";
 
@@ -44,7 +44,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     ? {
         methodLabel: MANUAL_PAYMENT_METHOD_LABELS[manualPayment.payment.method],
         // Account names can carry bank details: managers and finance staff only.
-        accountName: canManage || canViewProfit ? manualPayment.payment.cashAccountName : null,
+        accountName: !(canManage || canViewProfit)
+          ? null
+          : manualPayment.payment.receivedInto
+            ? OWNER_PERSONAL_DESTINATION_LABEL
+            : manualPayment.payment.cashAccountName,
         paidOnLabel: formatDate(new Date(`${manualPayment.payment.paidOn}T00:00:00+07:00`)),
         recordedLabel: `${formatDateTime(manualPayment.payment.updatedAt)}${manualPayment.payment.recordedByName ? ` · ${manualPayment.payment.recordedByName}` : ""}`,
       }
@@ -52,7 +56,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // The edit form's starting values: sent to the client only for staff who may edit.
   const savedPaymentDraft =
     manualPayment?.payment && paymentOptions
-      ? { method: manualPayment.payment.method, cashAccountCode: manualPayment.payment.cashAccountCode, paidOn: manualPayment.payment.paidOn }
+      ? {
+          method: manualPayment.payment.method,
+          cashAccountCode: manualPayment.payment.receivedInto ? OWNER_PERSONAL_OPTION : manualPayment.payment.cashAccountCode,
+          paidOn: manualPayment.payment.paidOn,
+        }
       : null;
   const discountSummary = productDiscountSummary(detail.items, detail.subtotalAmount);
   const refundableAttempts: RefundableAttempt[] = (checkout?.attempts ?? [])

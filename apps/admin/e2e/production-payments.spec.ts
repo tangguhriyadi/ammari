@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 import { loginAs } from "./helpers/login";
+import { choosePaidFrom } from "./helpers/paid-from";
 import { openCreated } from "./helpers/open-created";
 import { addVariants, createProductDraft } from "./helpers/product";
 import { postBatch } from "./helpers/production";
@@ -162,6 +163,7 @@ async function runFlow(page: Page, layout: Layout): Promise<void> {
   await dialog.locator('input[type="file"]').setInputFiles({ name: `struk-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(1) });
   await expect(dialog.getByTestId("private-file-selected")).toContainText(`struk-${marker}.jpg`);
   await dialog.getByLabel("Jumlah").fill("100.001");
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
   await expect(dialog.getByText("Jumlah melebihi sisa tagihan (Rp 100.000).")).toBeVisible({ timeout: 15_000 });
 
@@ -169,6 +171,7 @@ async function runFlow(page: Page, layout: Layout): Promise<void> {
   await dialog.getByLabel("Jumlah").fill("40.000");
   await dialog.getByLabel("Metode").selectOption({ label: "Tunai" });
   await dialog.getByLabel("Catatan").fill("DP jahit");
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
   await expect(page.getByRole("status")).toContainText("dicatat", { timeout: 15_000 });
   await expect(dialog).toBeHidden();
@@ -196,6 +199,7 @@ async function runFlow(page: Page, layout: Layout): Promise<void> {
   await expect(dialog.getByLabel("Jumlah")).toHaveValue("60.000");
   await dialog.locator('input[type="file"]').setInputFiles({ name: `struk2-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(2) });
   await expect(dialog.getByTestId("private-file-selected")).toContainText(`struk2-${marker}.jpg`);
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
   await expect(page.getByRole("status")).toContainText(`Tagihan ${tailorName} lunas.`, { timeout: 15_000 });
   await expectPayee(page, layout, tailorName, "Lunas", []);

@@ -49,7 +49,9 @@ function storedFile(purpose: PrivateFilePurpose = "expense_proof", originalSha25
 }
 
 function expense(overrides: Partial<BusinessExpenseInput> = {}): BusinessExpenseInput {
-  return { expenseDate: "2026-10-05", category: "ads_shopee", amount: 500_000, method: "platform_balance", channelId: null, ...overrides };
+  // "Dibayar dari" is required for every method but platform_balance, which takes none.
+  const paidFrom = (overrides.method ?? "platform_balance") === "platform_balance" ? null : "owner_personal";
+  return { expenseDate: "2026-10-05", category: "ads_shopee", amount: 500_000, method: "platform_balance", paidFrom, channelId: null, ...overrides };
 }
 
 /** normalizeExpenseInput against the seeded category row, as the action passes the catalog's. */
@@ -75,6 +77,7 @@ describe("normalizeExpenseInput", () => {
       itemId: null,
       amount: 500_000,
       method: "platform_balance",
+      paidFrom: null,
       channelId: "shopee",
       campaign: "11.11",
       note: null,

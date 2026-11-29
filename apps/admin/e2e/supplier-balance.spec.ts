@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
 import { loginAs } from "./helpers/login";
+import { choosePaidFrom } from "./helpers/paid-from";
 import { createPurchase, createSupplier } from "./helpers/purchase";
 import { E2E_PAYMENTS_NO_FINANCE_EMAIL, E2E_SUPPLIER_PAYMENTS_EMAIL } from "./global-setup";
 
@@ -55,6 +56,7 @@ async function recordPayment(page: Page, amount: string, seed: number): Promise<
   await dialog.getByLabel("Jumlah").fill(amount);
   await dialog.locator('input[type="file"]').setInputFiles({ name: `bukti-${seed}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(seed) });
   await expect(dialog.getByTestId("private-file-selected")).toContainText(`bukti-${seed}.jpg`);
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
   await expect(page.getByRole("status")).toContainText("dicatat", { timeout: 15_000 });
   await expect(dialog).toBeHidden();

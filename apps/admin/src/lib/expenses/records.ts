@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, gte, ilike, inArray, isNull, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { alias, unionAll } from "drizzle-orm/pg-core";
 import {
   businessExpenses,
@@ -12,12 +12,15 @@ import {
   type BusinessExpenseMethod,
   type ChannelId,
   type ExpenseCategoryKind,
+  type PaidFromSource,
 } from "@ammari/db/schema";
 import { resolvePagination, type Pagination } from "@ammari/ui/lib";
 import { ActionError, FieldError } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { nextDocumentNumber } from "@/lib/documents/document-number";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
+import { mapPaidFromWriteError } from "@/lib/paid-from/db-errors";
+import { paidFromProblem, type PaidFromFilter } from "@/lib/paid-from/rules";
 import { privateFileValues, type PrivateFileRef } from "@/lib/supplier-payments/payment-records";
 import type { StoredPrivateFile } from "@/lib/supplier-payments/store-upload";
 import type { ExpenseCategoryRule } from "@/lib/expense-categories/catalog";
@@ -62,6 +65,9 @@ export interface BusinessExpenseInput {
   itemId?: string | null;
   amount: number;
   method: BusinessExpenseMethod;
+  /** "Dibayar dari": required for every method except platform_balance, which takes none. Never
+   * defaulted (books-from-october.md §0 A6). */
+  paidFrom: PaidFromSource | null;
   channelId: ChannelId | null;
   campaign?: string | null;
   note?: string | null;
@@ -90,6 +96,9 @@ export function normalizeExpenseInput(input: BusinessExpenseInput, category: Exp
     throw new FieldError("amount", EXPENSE_MESSAGES.amount);
   }
 
+  const paidFromError = paidFromProblem(input.paidFrom, input.expenseDate, input.method);
+  if (paidFromError) throw new FieldError("paidFrom", paidFromError);
+
   const rule = expenseChannelRule(category);
   const channelId = rule.kind === "fixed" && input.channelId === null ? rule.channelId : input.channelId;
   const channelError = expenseChannelError(category, channelId);
@@ -103,7 +112,7 @@ export function normalizeExpenseInput(input: BusinessExpenseInput, category: Exp
   if (input.category === "other" && note === null) throw new FieldError("note", EXPENSE_MESSAGES.noteRequired);
 
   const itemId = optionalText(input.itemId);
-  return { expenseDate: input.expenseDate, category: input.category, itemId, amount: input.amount, method: input.method, channelId, campaign, note };
+  return { expenseDate: input.expenseDate, category: input.category, itemId, amount: input.amount, method: input.method, paidFrom: input.paidFrom, channelId, campaign, note };
 }
 
 export function normalizeVoidReason(reason: string): string {
@@ -124,7 +133,7 @@ export function normalizeVoidReason(reason: string): string {
 export async function recordBusinessExpense(input: BusinessExpenseInput, file: StoredPrivateFile, actorStaffUserId: string, db: Database = defaultDb) {
   if (file.purpose !== "expense_proof") throw new Error(`expected an expense_proof file, got ${file.purpose}`);
 
-  return db.transaction(async (tx) => {
+  const write = db.transaction(async (tx) => {
     const { category, item } = await lockSelectableExpenseCategoryAndItem(tx, input.category, optionalText(input.itemId));
     const values = normalizeExpenseInput(input, category);
     const expenseNo = await nextDocumentNumber(tx, "BYA", businessExpenses.expenseNo);
@@ -132,13 +141,21 @@ export async function recordBusinessExpense(input: BusinessExpenseInput, file: S
     if (!fileRow) throw new Error("failed to insert private file");
     const [row] = await tx
       .insert(businessExpenses)
-      .values({ ...values, expenseNo, proofFileId: fileRow.id, recordedByStaffUserId: actorStaffUserId })
+      .values({
+        ...values,
+        paidFromSetAt: values.paidFrom === null ? null : new Date(),
+        paidFromSetByStaffUserId: values.paidFrom === null ? null : actorStaffUserId,
+        expenseNo,
+        proofFileId: fileRow.id,
+        recordedByStaffUserId: actorStaffUserId,
+      })
       .returning();
     if (!row) throw new Error("failed to insert business expense");
 
     await writeAuditLog(tx, { actorStaffUserId, action: "record", entityType: "business_expense", entityId: row.id, after: { expense: row, file: fileRow, item } });
     return row;
   });
+  return write.catch((error: unknown) => mapPaidFromWriteError(error));
 }
 
 /** Void once (plan G3): a conditional UPDATE; zero rows back means it was voided already (or
@@ -147,7 +164,8 @@ export async function voidBusinessExpense(expenseId: string, reason: string, act
   const trimmed = normalizeVoidReason(reason);
 
   return db.transaction(async (tx) => {
-    const [before] = await tx.select().from(businessExpenses).where(eq(businessExpenses.id, expenseId));
+    // FOR UPDATE: "Dibayar dari" can change too, and the audit's `before` must be what this void saw.
+    const [before] = await tx.select().from(businessExpenses).where(eq(businessExpenses.id, expenseId)).for("update");
     if (!before) throw new ActionError(EXPENSE_MESSAGES.notFound);
     const [row] = await tx
       .update(businessExpenses)
@@ -208,6 +226,8 @@ export interface BusinessExpenseFilters {
   category?: BusinessExpenseCategory;
   /** Iklan's "Kanal" filter (expense-master-data.md §3.8): only expenses tagged with it. */
   channelId?: ChannelId;
+  /** "Dibayar dari": a source, the unchecked backfill default, or not chosen yet. */
+  paidFrom?: PaidFromFilter;
   showVoided?: boolean;
   q?: string;
 }
@@ -219,6 +239,9 @@ export interface BusinessExpenseRow {
   category: BusinessExpenseCategory;
   amount: number;
   method: BusinessExpenseMethod;
+  paidFrom: PaidFromSource | null;
+  /** False with a source = set by 0067's backfill, "Default, belum diperiksa". */
+  paidFromSetByStaff: boolean;
   channelId: ChannelId | null;
   campaign: string | null;
   note: string | null;
@@ -235,6 +258,13 @@ export interface BusinessExpenseRow {
 
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (match) => `\\${match}`);
+}
+
+function paidFromCondition(filter: PaidFromFilter): SQL | undefined {
+  // A marketplace-balance payment never has a source, so it is not "belum dipilih".
+  if (filter === "unset") return and(isNull(businessExpenses.paidFrom), ne(businessExpenses.method, "platform_balance"));
+  if (filter === "unreviewed") return and(isNotNull(businessExpenses.paidFrom), isNull(businessExpenses.paidFromSetByStaffUserId));
+  return eq(businessExpenses.paidFrom, filter);
 }
 
 /** One month of expenses, newest payment date first, paginated, plus the total of the
@@ -258,6 +288,7 @@ export async function listBusinessExpenses(
       : undefined,
     filters.category ? eq(businessExpenses.category, filters.category) : undefined,
     filters.channelId ? eq(businessExpenses.channelId, filters.channelId) : undefined,
+    filters.paidFrom ? paidFromCondition(filters.paidFrom) : undefined,
     pattern
       ? or(
           ilike(businessExpenses.expenseNo, pattern),
@@ -287,6 +318,8 @@ export async function listBusinessExpenses(
       category: businessExpenses.category,
       amount: businessExpenses.amount,
       method: businessExpenses.method,
+      paidFrom: businessExpenses.paidFrom,
+      paidFromSetByStaff: sql<boolean>`${businessExpenses.paidFromSetByStaffUserId} is not null`,
       channelId: businessExpenses.channelId,
       campaign: businessExpenses.campaign,
       note: businessExpenses.note,

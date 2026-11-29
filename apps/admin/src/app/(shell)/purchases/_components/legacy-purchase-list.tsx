@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Badge, Card, EmptyState, TableContainer, TableHead, Th, Tr, Td, CardList } from "@ammari/ui";
 import { formatDate, formatRupiah } from "@ammari/ui/lib";
+import { PaidFromText } from "@/components/paid-from/paid-from-value";
 import type { PurchaseListRow } from "@/lib/inventory/purchases";
 
 const ITEM_TYPE_LABELS: Record<PurchaseListRow["itemType"], string> = { fabric: "Kain", accessory: "Aksesoris" };
@@ -9,16 +10,20 @@ function qtyLabel(row: PurchaseListRow): string {
   return row.itemType === "fabric" ? `${row.qty.toFixed(2)} yard` : `${row.qty} pcs`;
 }
 
-export function LegacyPurchaseList({ rows }: { rows: PurchaseListRow[] }) {
+export function LegacyPurchaseList({ rows, showPaidFrom }: { rows: PurchaseListRow[]; /** Funding data: finance staff and whoever may change it. */ showPaidFrom: boolean }) {
   if (rows.length === 0) {
     return <EmptyState title="Tidak ada pembelian lama" description="Pembelian yang dicatat sebelum ada pesanan pembelian akan muncul di sini." />;
   }
+
+  // A legacy purchase records no payment method, so every one has a source to show. "Ubah" is on
+  // its detail page (a phone card is one link).
+  const paidFrom = (row: PurchaseListRow) => <PaidFromText record={{ paidFrom: row.paidFrom, setByStaff: row.paidFromSetByStaff, method: null }} />;
 
   return (
     <>
       <CardList>
         {rows.map((row) => (
-          <li key={row.id}>
+          <li key={row.id} data-testid="legacy-card">
             <Link href={`/purchases/${row.id}`}>
               <Card className="flex items-center justify-between gap-3">
                 <div>
@@ -37,6 +42,12 @@ export function LegacyPurchaseList({ rows }: { rows: PurchaseListRow[] }) {
                     {" · "}
                     {qtyLabel(row)}
                   </p>
+                  {showPaidFrom && (
+                    <div className="flex items-baseline gap-1 text-sm text-neutral-800" data-testid="legacy-paid-from">
+                      <span className="text-neutral-600">Dibayar dari:</span>
+                      {paidFrom(row)}
+                    </div>
+                  )}
                 </div>
                 {row.totalAmountPaid !== null && (
                   <span className="text-base font-semibold tabular-nums text-neutral-900">{formatRupiah(row.totalAmountPaid)}</span>
@@ -54,11 +65,12 @@ export function LegacyPurchaseList({ rows }: { rows: PurchaseListRow[] }) {
           <Th>Supplier</Th>
           <Th>Jumlah</Th>
           <Th>Total harga</Th>
+          {showPaidFrom && <Th>Dibayar dari</Th>}
           <Th>Status</Th>
         </TableHead>
         <tbody>
           {rows.map((row) => (
-            <Tr key={row.id}>
+            <Tr key={row.id} data-testid="legacy-row">
               <Td>
                 <Link href={`/purchases/${row.id}`} className="font-medium text-brand hover:underline">
                   {row.itemName}
@@ -71,6 +83,7 @@ export function LegacyPurchaseList({ rows }: { rows: PurchaseListRow[] }) {
               <Td className="text-neutral-700 tabular-nums">
                 {row.totalAmountPaid !== null ? formatRupiah(row.totalAmountPaid) : "-"}
               </Td>
+              {showPaidFrom && <Td className="text-neutral-700">{paidFrom(row)}</Td>}
               <Td>{row.voidedAt !== null ? <Badge variant="neutral">Dibatalkan</Badge> : null}</Td>
             </Tr>
           ))}

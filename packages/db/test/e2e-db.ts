@@ -3,6 +3,7 @@ import path from "node:path";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { ACCOUNTING_TRIAL_MONTH } from "../src/schema/constants";
 import { seed } from "../src/seed";
 
 const packageRoot = path.resolve(fileURLToPath(import.meta.url), "../..");
@@ -71,6 +72,11 @@ export async function ensureE2eDatabase(rawUrl: string): Promise<string> {
       const tableList = tables.map((row) => `"${row.tablename}"`).join(", ");
       await e2eClient.unsafe(`TRUNCATE TABLE ${tableList} RESTART IDENTITY CASCADE`);
     }
+
+    // The one accounting_books row comes only from migration 0066 (the app never writes it, so
+    // seed.ts does not either), and the truncate above removes it: put it back as the migration
+    // left it, or every posting run refuses ("accounting_books has no row").
+    await e2eClient`insert into accounting_books (id, books_start) values (1, ${ACCOUNTING_TRIAL_MONTH}) on conflict (id) do nothing`;
 
     await seed(e2eDb);
   } finally {

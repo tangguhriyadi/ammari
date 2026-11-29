@@ -61,7 +61,7 @@ describe("listJournalEntries", () => {
       expect(pagination.totalCount).toBe(2);
       expect(rows[1]!.lines).toEqual([
         { lineNo: 1, accountCode: "6-2101", accountName: "Gaji", debit: 100, credit: 0, memo: null },
-        { lineNo: 2, accountCode: "1-1201", accountName: "Bank utama", debit: 0, credit: 100, memo: null },
+        { lineNo: 2, accountCode: "1-1201", accountName: "Bank Ammari", debit: 0, credit: 100, memo: null },
       ]);
       expect(rows[1]!.debitTotal).toBe(100);
 

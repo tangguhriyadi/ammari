@@ -1,14 +1,18 @@
 "use client";
 
 import { Input, Label, Select } from "@ammari/ui";
-import { MANUAL_ORDER_PAYMENT_METHODS, type ManualOrderPaymentMethod } from "@ammari/db/schema";
+import { BANK_AMMARI_ACCOUNT_CODE, MANUAL_ORDER_PAYMENT_METHODS, type ManualOrderPaymentMethod, type ReceivedIntoDestination } from "@ammari/db/schema";
 import {
   MANUAL_PAYMENT_MESSAGES,
   MANUAL_PAYMENT_METHOD_LABELS,
+  OWNER_PERSONAL_DESTINATION_LABEL,
+  OWNER_PERSONAL_OPTION,
   accountAfterMethodChange,
+  manualPaymentBankProblem,
   manualPaymentDateProblem,
   type ManualPaymentOptions,
 } from "@/lib/orders/manual-payment-input";
+import { PAID_FROM_MESSAGES, bankAmmariAllowedOn } from "@/lib/paid-from/rules";
 
 // Cara bayar, rekening tujuan, tanggal bayar (D-3, docs/plans/accounting.md Session 6). Shared by the
 // order form, "Siap Kirim" on an order waiting for payment, and "Isi cara bayar" on the order page.
@@ -17,6 +21,7 @@ import {
 
 export interface ManualPaymentDraft {
   method: ManualOrderPaymentMethod | "";
+  /** A Kas & Bank account code, OWNER_PERSONAL_OPTION, or "" (not chosen). */
   cashAccountCode: string;
   paidOn: string;
 }
@@ -29,13 +34,20 @@ export function emptyManualPaymentDraft(paidOn = ""): ManualPaymentDraft {
 export function manualPaymentFromDraft(
   draft: ManualPaymentDraft,
   maxDate: string,
-): { ok: true; payment: { method: ManualOrderPaymentMethod; cashAccountCode: string; paidOn: string } } | { ok: false; error: string } {
+):
+  | { ok: true; payment: { method: ManualOrderPaymentMethod; cashAccountCode?: string; receivedInto?: ReceivedIntoDestination; paidOn: string } }
+  | { ok: false; error: string } {
   if (!draft.method) return { ok: false, error: MANUAL_PAYMENT_MESSAGES.method };
   if (!draft.cashAccountCode) return { ok: false, error: MANUAL_PAYMENT_MESSAGES.account };
   if (!draft.paidOn) return { ok: false, error: MANUAL_PAYMENT_MESSAGES.paidOn };
   const dateProblem = manualPaymentDateProblem(draft.paidOn, maxDate);
   if (dateProblem) return { ok: false, error: dateProblem };
-  return { ok: true, payment: { method: draft.method, cashAccountCode: draft.cashAccountCode, paidOn: draft.paidOn } };
+  const destination =
+    draft.cashAccountCode === OWNER_PERSONAL_OPTION ? { receivedInto: "owner_personal" as const } : { cashAccountCode: draft.cashAccountCode };
+  const payment = { method: draft.method, ...destination, paidOn: draft.paidOn };
+  const bankProblem = manualPaymentBankProblem(payment);
+  if (bankProblem) return { ok: false, error: bankProblem };
+  return { ok: true, payment };
 }
 
 export function ManualPaymentFields({
@@ -59,6 +71,8 @@ export function ManualPaymentFields({
   disabled?: boolean;
   autoFocus?: boolean;
 }) {
+  const bankClosed = !bankAmmariAllowedOn(value.paidOn);
+  const bankHintId = `${idPrefix}-bank-hint`;
   return (
     <div className={`grid grid-cols-1 gap-3 ${layout === "row" ? "sm:grid-cols-3" : ""}`}>
       <div>
@@ -94,15 +108,22 @@ export function ManualPaymentFields({
           value={value.cashAccountCode}
           disabled={disabled}
           aria-required="true"
+          aria-describedby={bankClosed ? bankHintId : undefined}
           onChange={(event) => onChange({ ...value, cashAccountCode: event.target.value })}
         >
           <option value="">Pilih rekening</option>
           {options.accounts.map((account) => (
-            <option key={account.code} value={account.code}>
+            <option key={account.code} value={account.code} disabled={bankClosed && account.code === BANK_AMMARI_ACCOUNT_CODE}>
               {account.name}
             </option>
           ))}
+          <option value={OWNER_PERSONAL_OPTION}>{OWNER_PERSONAL_DESTINATION_LABEL}</option>
         </Select>
+        {bankClosed && (
+          <p id={bankHintId} className="mt-1 text-sm text-neutral-600">
+            {PAID_FROM_MESSAGES.bankNotOpenedHint}
+          </p>
+        )}
       </div>
       <div>
         <Label htmlFor={`${idPrefix}-paid-on`} required>

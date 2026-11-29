@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button, Dialog, Input, Label, Select, Textarea, useToast } from "@ammari/ui";
 import { formatNumber } from "@ammari/ui/lib";
-import type { BusinessExpenseCategory, BusinessExpenseMethod } from "@ammari/db/schema";
+import type { BusinessExpenseCategory, BusinessExpenseMethod, PaidFromSource } from "@ammari/db/schema";
 import {
   amountAfterItemChange,
   expenseCategoriesInGroup,
@@ -25,6 +25,8 @@ import {
   expenseCategoryHint,
   type ExpenseCategoryGroup,
 } from "@/lib/expenses/labels";
+import { paidFromApplies, paidFromProblem } from "@/lib/paid-from/rules";
+import { PaidFromField, selectablePaidFrom } from "@/components/paid-from/paid-from-field";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { parseRupiah } from "@/lib/products/money";
 import { PROOF_MESSAGES } from "@/lib/supplier-payments/messages";
@@ -49,7 +51,7 @@ import { findExpenseProofDuplicatesAction, recordBusinessExpenseAction } from ".
 
 const NOTE_MAX = 500;
 const CAMPAIGN_MAX = 120;
-const FIELDS = ["expenseDate", "category", "itemId", "amount", "method", "channelId", "campaign", "note", "proof"] as const;
+const FIELDS = ["expenseDate", "category", "itemId", "amount", "method", "paidFrom", "channelId", "campaign", "note", "proof"] as const;
 const METHODS = Object.keys(EXPENSE_METHOD_LABELS) as BusinessExpenseMethod[];
 
 type FieldErrors = Partial<Record<(typeof FIELDS)[number], string>>;
@@ -83,6 +85,8 @@ export function RecordExpenseButton({
   const [itemId, setItemId] = useState("");
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<BusinessExpenseMethod>("transfer");
+  // No preselection: staff always choose (books-from-october.md §0 A6).
+  const [paidFrom, setPaidFrom] = useState<PaidFromSource | null>(null);
   const [channelId, setChannelId] = useState("");
   const [campaign, setCampaign] = useState("");
   const [note, setNote] = useState("");
@@ -108,6 +112,7 @@ export function RecordExpenseButton({
     setItemId("");
     setAmount("");
     setMethod("transfer");
+    setPaidFrom(null);
     setChannelId("");
     setCampaign("");
     setNote("");
@@ -171,6 +176,9 @@ export function RecordExpenseButton({
     if (parsedAmount === null || parsedAmount <= 0) early.amount = "Jumlah harus bilangan bulat lebih dari 0, maksimal Rp1.000.000.000.";
     if (expenseDate > todayInJakarta()) early.expenseDate = "Tanggal bayar tidak boleh di masa depan.";
     if (category === "other" && note.trim() === "") early.note = "Untuk kategori Lainnya, tulis di catatan biaya apa ini.";
+    const chosenPaidFrom = paidFromApplies(method) ? selectablePaidFrom(paidFrom, expenseDate) : null;
+    const paidFromError = paidFromProblem(chosenPaidFrom, expenseDate, method);
+    if (paidFromError) early.paidFrom = paidFromError;
     if (!upload) early.proof = PROOF_MESSAGES.missing;
     if (Object.keys(early).length > 0 || !upload) {
       setFieldErrors(early);
@@ -184,6 +192,7 @@ export function RecordExpenseButton({
     formData.set("itemId", itemId);
     formData.set("amount", amount);
     formData.set("method", method);
+    formData.set("paidFrom", chosenPaidFrom ?? "");
     formData.set("channelId", channelId);
     formData.set("campaign", campaign);
     formData.set("note", note);
@@ -246,7 +255,10 @@ export function RecordExpenseButton({
               type="date"
               value={expenseDate}
               max={todayInJakarta()}
-              onChange={(event) => setExpenseDate(event.target.value)}
+              onChange={(event) => {
+                setExpenseDate(event.target.value);
+                setFieldErrors((current) => ({ ...current, paidFrom: undefined }));
+              }}
               error={fieldErrors.expenseDate}
               disabled={pending}
             />
@@ -357,6 +369,19 @@ export function RecordExpenseButton({
               ))}
             </Select>
           </div>
+          {paidFromApplies(method) && (
+            <PaidFromField
+              value={paidFrom}
+              onChange={(next) => {
+                setPaidFrom(next);
+                setFieldErrors((current) => ({ ...current, paidFrom: undefined }));
+              }}
+              date={expenseDate}
+              method={method}
+              error={fieldErrors.paidFrom}
+              disabled={pending}
+            />
+          )}
           {rule && rule.kind !== "none" && (
             <>
               <div className="flex flex-col gap-1.5">

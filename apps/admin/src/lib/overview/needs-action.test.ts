@@ -171,7 +171,7 @@ describe("getUnpaidProduction", () => {
       const partial = await postedBatch(tx, staff.id, "2000-01-03", 50_000);
       const paid = await postedBatch(tx, staff.id, "2000-01-04", 50_000);
       const pay = (batchId: string, amount: number) =>
-        recordBatchPayment({ productionBatchId: batchId, supplierId: null, paidAt: "2000-01-05", amount, method: "cash" }, storedFile(), staff.id, tx);
+        recordBatchPayment({ productionBatchId: batchId, supplierId: null, paidAt: "2000-01-05", amount, method: "cash", paidFrom: "owner_personal" }, storedFile(), staff.id, tx);
       await pay(partial.id, 20_000);
       await pay(paid.id, 50_000);
 

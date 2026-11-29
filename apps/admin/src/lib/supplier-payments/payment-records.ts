@@ -1,10 +1,11 @@
 import "server-only";
-import { and, asc, eq, isNull, type SQL } from "drizzle-orm";
+import { and, asc, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   privateFiles,
   staffUsers,
   supplierPayments,
+  type PaidFromSource,
   type PrivateFileContentType,
   type SupplierPaymentMethod,
 } from "@ammari/db/schema";
@@ -14,6 +15,7 @@ import { nextDocumentNumber } from "@/lib/documents/document-number";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { lockProductionBatchForUpdate } from "@/lib/production/db";
 import { lockPurchaseForUpdate } from "@/lib/purchases/queries";
+import { paidFromProblem } from "@/lib/paid-from/rules";
 import { paymentAmountError, type PaymentSummary } from "./status";
 import type { StoredPrivateFile } from "./store-upload";
 
@@ -59,6 +61,12 @@ export function assertPaidAt(paidAt: string): void {
   if (paidAt > todayInJakarta()) throw new FieldError("paidAt", PAYMENT_MESSAGES.futureDate);
 }
 
+/** "Dibayar dari": required, never defaulted; Bank Ammari not before 9 Oct 2026. */
+export function assertPaidFrom(paidFrom: PaidFromSource | null, paidAt: string, method: SupplierPaymentMethod): asserts paidFrom is PaidFromSource {
+  const problem = paidFromProblem(paidFrom, paidAt, method);
+  if (problem) throw new FieldError("paidFrom", problem);
+}
+
 export function normalizeNote(note: string | null | undefined): string | null {
   const trimmed = note?.trim() ?? "";
   if (trimmed.length > MAX_NOTE_LENGTH) throw new FieldError("note", PAYMENT_MESSAGES.noteTooLong);
@@ -102,6 +110,7 @@ export interface SupplierPaymentInsert {
   paidAt: string;
   amount: number;
   method: SupplierPaymentMethod;
+  paidFrom: PaidFromSource;
   note: string | null;
 }
 
@@ -125,6 +134,9 @@ export async function insertSupplierPayment(tx: Tx, values: SupplierPaymentInser
       paidAt: values.paidAt,
       amount: values.amount,
       method: values.method,
+      paidFrom: values.paidFrom,
+      paidFromSetAt: new Date(),
+      paidFromSetByStaffUserId: actorStaffUserId,
       note: values.note,
       proofFileId: fileRow.id,
       recordedByStaffUserId: actorStaffUserId,
@@ -160,6 +172,10 @@ export async function voidSupplierPayment(paymentId: string, reason: string, act
       throw new Error(`supplier payment ${paymentId} has no target`);
     }
 
+    // The payment row too (after the parent, same lock order): "Dibayar dari" can change under it,
+    // and the audit's `before` must be what this void saw.
+    const [before] = await tx.select().from(supplierPayments).where(eq(supplierPayments.id, paymentId)).for("update");
+
     const [payment] = await tx
       .update(supplierPayments)
       .set({ voidedAt: new Date(), voidedByStaffUserId: actorStaffUserId, voidReason: trimmed })
@@ -167,7 +183,7 @@ export async function voidSupplierPayment(paymentId: string, reason: string, act
       .returning();
     if (!payment) throw new ActionError(PAYMENT_MESSAGES.alreadyVoided);
 
-    await writeAuditLog(tx, { actorStaffUserId, action: "void", entityType: "supplier_payment", entityId: paymentId, before: target, after: payment });
+    await writeAuditLog(tx, { actorStaffUserId, action: "void", entityType: "supplier_payment", entityId: paymentId, before: before ?? target, after: payment });
     return payment;
   });
 }
@@ -185,6 +201,9 @@ export interface SupplierPaymentRow {
   paymentNo: string;
   paidAt: string;
   method: SupplierPaymentMethod;
+  paidFrom: PaidFromSource | null;
+  /** False with a source = set by 0067's backfill, "Default, belum diperiksa". */
+  paidFromSetByStaff: boolean;
   amount: number;
   supplierId: string | null;
   supplierName: string | null;
@@ -208,6 +227,8 @@ export async function listSupplierPayments(target: SQL, db: Database = defaultDb
       paymentNo: supplierPayments.paymentNo,
       paidAt: supplierPayments.paidAt,
       method: supplierPayments.method,
+      paidFrom: supplierPayments.paidFrom,
+      paidFromSetByStaff: sql<boolean>`${supplierPayments.paidFromSetByStaffUserId} is not null`,
       amount: supplierPayments.amount,
       supplierId: supplierPayments.supplierId,
       supplierName: supplierPayments.supplierName,

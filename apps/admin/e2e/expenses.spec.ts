@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 import * as XLSX from "xlsx";
 import { loginAs } from "./helpers/login";
+import { choosePaidFrom } from "./helpers/paid-from";
 import { E2E_EXPENSES_CS_EMAIL, E2E_EXPENSES_EMAIL, E2E_EXPENSE_SUMMARY_MONTH, E2E_ITEM_CATEGORY } from "./global-setup";
 
 // docs/plans/growth.md session S2, on the "Biaya" menu since the menu split
@@ -75,6 +76,7 @@ async function runExpenseFlow(page: Page, layout: Layout): Promise<void> {
   await expect(categoryOptions.filter({ hasText: "Gaji" })).toHaveCount(1);
   await expect(categoryOptions.filter({ hasText: "Lainnya" })).toHaveCount(1);
   await expect(categoryOptions.filter({ hasText: /Iklan|Endorse/ })).toHaveCount(0);
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan biaya" }).click();
   await expect(dialog.getByText("Pilih kategori.")).toBeVisible();
   await expect(dialog.getByText("Bukti bayar wajib diunggah.")).toBeVisible();
@@ -88,6 +90,7 @@ async function runExpenseFlow(page: Page, layout: Layout): Promise<void> {
   await dialog.getByLabel("Catatan").fill(`Kardus ${marker}`);
   await dialog.locator('input[type="file"]').setInputFiles({ name: `kardus-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(1) });
   await expect(dialog.getByTestId("private-file-selected")).toContainText(`kardus-${marker}.jpg`);
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan biaya" }).click();
   await expect(page.getByRole("status")).toContainText(/Biaya BYA-\d{6}-\d{3} dicatat\./, { timeout: 15_000 });
   await expect(dialog).toBeHidden();
@@ -108,9 +111,11 @@ async function runExpenseFlow(page: Page, layout: Layout): Promise<void> {
   await dialog.getByLabel("Jumlah").fill("120.000");
   await dialog.getByLabel("Metode").selectOption("cash");
   await dialog.locator('input[type="file"]').setInputFiles({ name: `servis-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(2) });
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan biaya" }).click();
   await expect(dialog.getByText("Untuk kategori Lainnya, tulis di catatan biaya apa ini.")).toBeVisible();
   await dialog.getByLabel("Catatan").fill(`Servis mesin jahit ${marker}`);
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan biaya" }).click();
   await expect(dialog).toBeHidden({ timeout: 15_000 });
   await expect(page.locator(layout.row).filter({ hasText: marker })).toHaveCount(2);
@@ -187,6 +192,7 @@ async function runItemFlow(page: Page, layout: Layout): Promise<void> {
   await expect(dialog.getByLabel("Jumlah")).toHaveValue("");
   await dialog.locator('input[type="file"]').setInputFiles({ name: `langganan-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(3) });
   await expect(dialog.getByTestId("private-file-selected")).toContainText(`langganan-${marker}.jpg`);
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan biaya" }).click();
   await expect(dialog.getByText("Pilih item biaya.")).toBeVisible();
 
@@ -211,6 +217,7 @@ async function runItemFlow(page: Page, layout: Layout): Promise<void> {
   await item.selectOption({ label: "Biteship Grow" });
   await expect(dialog.getByLabel("Jumlah")).toHaveValue("150.000");
   await dialog.getByLabel("Catatan").fill(`Paket bulanan ${marker}`);
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan biaya" }).click();
   await expect(page.getByRole("status")).toContainText(/Biaya BYA-\d{6}-\d{3} dicatat\./, { timeout: 15_000 });
   await expect(dialog).toBeHidden();

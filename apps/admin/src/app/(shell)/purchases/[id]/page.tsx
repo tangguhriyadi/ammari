@@ -17,6 +17,9 @@ import {
 import { getLineDefectTotals, listDefectMovementsForPurchase, stripDefectMovementAmounts } from "@/lib/defects/queries";
 import type { LineDefectTotals } from "@/lib/defects/valuation";
 import { purchaseVariance, summarizeDefectValues, type PurchaseVariance } from "@/lib/defects/variance";
+import { monthStartOf } from "@ammari/accounting";
+import { PaidFromValue } from "@/components/paid-from/paid-from-value";
+import { listClosedMonths } from "@/lib/paid-from/closed-months";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
 import {
   getPurchasePaymentSummary,
@@ -49,7 +52,7 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
   if (document) return <PurchaseDocumentView document={document} session={session} />;
 
   const legacy = await getPurchaseById(id);
-  if (legacy) return <LegacyPurchaseView purchaseRaw={legacy} session={session} />;
+  if (legacy) return <LegacyPurchaseView purchaseRaw={legacy} session={session} closedMonths={await listClosedMonths()} />;
 
   const documentId = await findPurchaseIdForReceiptMovement(id);
   if (documentId) redirect(`/purchases/${documentId}`);
@@ -64,12 +67,13 @@ async function PurchaseDocumentView({ document: documentRaw, session }: { docume
   // Supplier payments (docs/plans/purchase-payments.md §7): the status badge for every viewer
   // (A8); amounts, history and notas only for finance.view_profit, queried only then.
   const canRecordPayments = canViewProfit && session.permissionKeys.includes("supplier_payments.manage");
-  const [receipts, defectRowsRaw, paymentSummary, payments, attachments] = await Promise.all([
+  const [receipts, defectRowsRaw, paymentSummary, payments, attachments, closedMonths] = await Promise.all([
     listReceiptsForPurchase(document.id),
     listDefectMovementsForPurchase(document.id),
     getPurchasePaymentSummary(document.id),
     canViewProfit ? listPurchasePayments(document.id) : Promise.resolve([]),
     canViewProfit ? listPurchaseAttachments(document.id) : Promise.resolve([]),
+    listClosedMonths(),
   ]);
   if (!paymentSummary) notFound();
   const defectRows = stripDefectMovementAmounts(defectRowsRaw, canViewProfit);
@@ -217,6 +221,7 @@ async function PurchaseDocumentView({ document: documentRaw, session }: { docume
             summary={paymentSummary}
             payments={payments}
             canRecord={canRecordPayments}
+            closedMonths={closedMonths}
           />
           <PurchaseInvoiceSection purchaseId={document.id} attachments={attachments} canManage={canManage} />
         </>
@@ -386,10 +391,21 @@ const ITEM_TYPE_LABELS = { fabric: "Kain", accessory: "Aksesoris" } as const;
 const ITEM_MASTER_PATH = { fabric: "/fabrics", accessory: "/accessories" } as const;
 
 /** A legacy single-row purchase (D11), displayed exactly as before purchase documents existed. */
-function LegacyPurchaseView({ purchaseRaw, session }: { purchaseRaw: PurchaseDetail; session: StaffSessionData }) {
+function LegacyPurchaseView({
+  purchaseRaw,
+  session,
+  closedMonths,
+}: {
+  purchaseRaw: PurchaseDetail;
+  session: StaffSessionData;
+  closedMonths: ReadonlySet<string>;
+}) {
   const canViewProfit = session.permissionKeys.includes("finance.view_profit");
   const canManage = session.permissionKeys.includes("inventory.manage");
   const purchase = stripPurchaseAmount(purchaseRaw, canViewProfit);
+  // supplier_payments.manage (+ inventory.view, this page) chooses the source (books-from-october.md
+  // §8); it is shown to them and to finance staff.
+  const canChangePaidFrom = session.permissionKeys.includes("supplier_payments.manage");
 
   // /fabrics/[id] is gated by products.manage — a different permission domain from this page's
   // own inventory.view — so an accessory purchase's master link is always reachable (accessories
@@ -413,6 +429,26 @@ function LegacyPurchaseView({ purchaseRaw, session }: { purchaseRaw: PurchaseDet
         {purchase.totalAmountPaid !== null && <Row label="Total harga" value={formatRupiah(purchase.totalAmountPaid)} />}
         {unitPrice !== null && <Row label="Harga satuan" value={`≈ ${formatRupiah(unitPrice)}/${unitLabel} (otomatis)`} />}
         <Row label="Supplier" value={purchase.supplier ?? "-"} />
+        {(canViewProfit || canChangePaidFrom) && (
+          <Row
+            label="Dibayar dari"
+            value={
+              <PaidFromValue
+                record={{
+                  paidFrom: purchase.paidFrom,
+                  setByStaff: purchase.paidFromSetByStaff,
+                  date: purchase.purchasedAt,
+                  method: null,
+                  voided: purchase.voidedAt !== null,
+                  monthClosed: closedMonths.has(monthStartOf(purchase.purchasedAt)),
+                }}
+                target={{ kind: "legacy", id: purchase.id, itemType: purchase.itemType }}
+                documentLabel={purchase.itemName}
+                canChange={canChangePaidFrom}
+              />
+            }
+          />
+        )}
         {purchase.note && <Row label="Catatan" value={purchase.note} />}
         <Row label="Dicatat" value={`${formatDateTime(purchase.createdAt)}${purchase.createdByName ? ` · ${purchase.createdByName}` : ""}`} />
       </div>

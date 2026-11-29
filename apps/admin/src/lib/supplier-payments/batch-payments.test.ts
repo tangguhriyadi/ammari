@@ -110,7 +110,7 @@ async function batchFixture(tx: TestDatabase, options: { post?: boolean; noServi
 }
 
 function pay(productionBatchId: string, supplierId: string | null, amount: number, overrides: Partial<RecordBatchPaymentInput> = {}): RecordBatchPaymentInput {
-  return { productionBatchId, supplierId, paidAt: "2026-10-02", amount, method: "transfer", ...overrides };
+  return { productionBatchId, supplierId, paidAt: "2026-10-02", amount, method: "transfer", paidFrom: "owner_personal", ...overrides };
 }
 
 async function rejection(promise: Promise<unknown>): Promise<Error> {

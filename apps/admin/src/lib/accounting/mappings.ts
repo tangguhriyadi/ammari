@@ -15,7 +15,9 @@ import {
   channels,
   expenseCategories,
   expenseItems,
+  PAID_FROM_MAPPING_KEYS,
   postingIssues,
+  RECEIVED_INTO_OWNER_PERSONAL_MAPPING_KEY,
   tiktokStatements,
   tiktokStatementTransactions,
   type AccountType,
@@ -23,7 +25,7 @@ import {
 } from "@ammari/db/schema";
 import { ActionError, FieldError, isPostgresErrorCode } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
-import { PAYMENT_METHOD_MAPPING_LABELS } from "./labels";
+import { FUNDING_MAPPING_LABELS, PAYMENT_METHOD_MAPPING_LABELS } from "./labels";
 
 // Pemetaan akun (docs/plans/accounting.md Session 3, §2.1, D-25): which account each expense
 // category (and optionally each item), payment method and sales channel posts to. A missing key is a
@@ -43,7 +45,7 @@ export const MAPPING_MESSAGES = {
     not_found: "Akun tidak ditemukan.",
     not_postable: "Akun tujuan harus aktif dan bukan akun kelompok.",
     inventory: "Biaya tidak boleh dipetakan ke akun persediaan (1-15xx). Bahan masuk persediaan hanya lewat penerimaan barang.",
-    not_cash_bank: "Cara bayar dan pencairan hanya bisa dipetakan ke akun Kas & Bank (1-11xx, 1-12xx).",
+    not_cash_bank: "Cara bayar, pencairan, dan Dibayar dari Bank Ammari atau Kas hanya bisa dipetakan ke akun Kas & Bank (1-11xx, 1-12xx).",
     not_revenue: "Penjualan kanal hanya bisa dipetakan ke akun pendapatan.",
     not_liability: "Utang supplier hanya bisa dipetakan ke akun kewajiban.",
     seller_balance: "Penyesuaian TikTok tidak bisa dipetakan ke Saldo Penjual TikTok sendiri.",
@@ -53,8 +55,10 @@ export const MAPPING_MESSAGES = {
 
 /** The mapping keys this editor writes (plan Session 3: expense categories and items, payment
  * methods, channels; TikTok T8: the TikTok payout and every TikTok adjustment type seen in a
- * statement). supplier_payable.* stays as the migration set it. */
+ * statement; 0067: "Dibayar dari" and Prive). supplier_payable.* stays as the migration set it. */
 export const PAYMENT_METHOD_MAPPING_KEYS = ["cash.method.cash", "cash.method.transfer", "cash.method.card", "cash.midtrans_payout", "cash.tiktok_payout"] as const;
+
+export const FUNDING_MAPPING_KEYS: readonly string[] = [...Object.values(PAID_FROM_MAPPING_KEYS), RECEIVED_INTO_OWNER_PERSONAL_MAPPING_KEY];
 
 const ITEM_PREFIX = "expense.item.";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -93,6 +97,8 @@ export interface TikTokAdjustmentMappingRow extends MappingRow {
 export interface MappingPage {
   categories: CategoryMappingRow[];
   paymentMethods: MappingRow[];
+  /** "Dibayar dari" (three sources) and money received into the owner's account (Prive). */
+  funding: MappingRow[];
   channels: MappingRow[];
   /** Unmapped first, then by type. */
   tiktokAdjustments: TikTokAdjustmentMappingRow[];
@@ -177,6 +183,7 @@ export async function getMappingPage(db: Database = defaultDb): Promise<MappingP
         })),
     })),
     paymentMethods: PAYMENT_METHOD_MAPPING_KEYS.map((key) => ({ mappingKey: key, label: PAYMENT_METHOD_MAPPING_LABELS[key] ?? key, accountCode: mapped.get(key) ?? null })),
+    funding: FUNDING_MAPPING_KEYS.map((key) => ({ mappingKey: key, label: FUNDING_MAPPING_LABELS[key] ?? key, accountCode: mapped.get(key) ?? null })),
     channels: channelRows.map((channel) => ({
       mappingKey: `revenue.channel.${channel.id}`,
       label: channel.name,
@@ -208,6 +215,8 @@ async function assertKnownKey(db: Database, mappingKey: string): Promise<void> {
     exists = UUID.test(id) && (await db.select({ id: expenseItems.id }).from(expenseItems).where(eq(expenseItems.id, id)).limit(1)).length > 0;
   } else if (family === "cash_method" || family === "midtrans_payout" || family === "tiktok_payout") {
     exists = (PAYMENT_METHOD_MAPPING_KEYS as readonly string[]).includes(mappingKey);
+  } else if (family === "paid_from_cash_bank" || family === "owner_equity") {
+    exists = FUNDING_MAPPING_KEYS.includes(mappingKey);
   } else if (family === "tiktok_adjustment") {
     // Only a type TikTok's statements actually carried (or one already mapped): the editor never
     // invents a type.

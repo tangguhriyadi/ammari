@@ -8,7 +8,7 @@ import { AccountList } from "./_components/account-list";
 // Data Master Akun (docs/plans/accounting.md Session 3, §5.2): the Chart of Accounts. Read with
 // accounting.view; adding and editing need accounting.manage too (the button is hidden without it,
 // and every action re-checks). "Kas & Bank" lists the active postable cash and bank accounts
-// (D-17: today Kas tunai and Bank utama), the same list payment methods map to.
+// (D-17: today Kas tunai and Bank Ammari), the same list payment methods map to.
 
 const FILTER_OPTIONS = [
   { label: "Semua", value: undefined },

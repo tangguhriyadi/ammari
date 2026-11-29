@@ -26,6 +26,11 @@ export const FIELD_LABELS: Record<string, string> = {
   createdAt: "Dibuat",
   updatedAt: "Diubah",
   createdByStaffUserId: "Dibuat oleh (ID staf)",
+  // "Dibayar dari" (books-from-october.md)
+  paidFrom: "Dibayar dari",
+  paidFromSetAt: "Dibayar dari dipilih",
+  paidFromSetByStaffUserId: "Dibayar dari dipilih oleh (ID staf)",
+  receivedInto: "Uang masuk ke rekening pribadi",
   // Orders
   orderId: "Pesanan (ID)",
   orderNo: "No. pesanan",

@@ -10,6 +10,7 @@ import { defaultDb } from "@/lib/db";
 import { ActionError } from "@/lib/errors";
 import { getTikTokRuntime, TIKTOK_PERMISSION } from "@/lib/integrations/tiktok";
 import { pushTikTokStockAfterResponse } from "@/lib/integrations/tiktok-stock-push";
+import { PAYOUT_DESTINATION_MESSAGES, markPayoutToOwner, unmarkPayoutToOwner } from "@/lib/paid-from/payout-destination";
 import { TIKTOK_BACKFILL_ERRORS, TIKTOK_CONNECT_ERRORS } from "@/lib/integrations/tiktok-messages";
 
 /** "Hubungkan TikTok Shop" / "Hubungkan ulang" (docs/plans/tiktok-shop-integration.md §7.3 step 1):
@@ -122,4 +123,28 @@ export async function confirmTikTokBackfillAction(): Promise<ActionResult> {
     revalidateOverview();
     return undefined;
   });
+}
+
+const payoutSchema = z.object({ paymentId: z.string().min(1).max(100) });
+
+// "Dicairkan ke rekening pribadi pemilik" is a bookkeeping decision (Prive), so it takes
+// accounting.manage (docs/plans/books-from-october.md §8), not integrations.manage. Audited
+// (`set_owner_destination` / `remove_owner_destination`); refused once the payout's month is closed.
+async function changePayoutDestination(input: z.input<typeof payoutSchema>, write: typeof markPayoutToOwner): Promise<ActionResult> {
+  const session = await requirePermission("accounting.manage");
+  const parsed = payoutSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: PAYOUT_DESTINATION_MESSAGES.notFound };
+  return runAction(async () => {
+    await write(parsed.data.paymentId, session.staffUser.id);
+    revalidateAdmin("/settings");
+    return undefined;
+  });
+}
+
+export async function markTikTokPayoutToOwnerAction(input: z.input<typeof payoutSchema>): Promise<ActionResult> {
+  return changePayoutDestination(input, markPayoutToOwner);
+}
+
+export async function unmarkTikTokPayoutToOwnerAction(input: z.input<typeof payoutSchema>): Promise<ActionResult> {
+  return changePayoutDestination(input, unmarkPayoutToOwner);
 }

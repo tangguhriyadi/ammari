@@ -162,3 +162,11 @@ export const PAYMENT_METHOD_MAPPING_LABELS: Record<string, string> = {
   "cash.midtrans_payout": "Pencairan Midtrans",
   "cash.tiktok_payout": "Pencairan Saldo Penjual TikTok",
 };
+
+/** "Dibayar dari" and Prive (docs/plans/books-from-october.md §3.2, migration 0067). */
+export const FUNDING_MAPPING_LABELS: Record<string, string> = {
+  "paid_from.bank": "Dibayar dari: Bank Ammari",
+  "paid_from.cash": "Dibayar dari: Kas",
+  "paid_from.owner_personal": "Dibayar dari: Dana pribadi pemilik (setoran modal)",
+  "received_into.owner_personal": "Uang masuk ke rekening pribadi pemilik (prive)",
+};

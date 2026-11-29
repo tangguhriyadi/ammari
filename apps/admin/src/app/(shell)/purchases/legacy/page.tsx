@@ -23,6 +23,7 @@ export default async function LegacyPurchasesPage({
   const typeFilter: PurchaseTypeFilter = rawType === "fabric" || rawType === "accessory" ? rawType : undefined;
   const canViewProfit = session.permissionKeys.includes("finance.view_profit");
 
+  const showPaidFrom = canViewProfit || session.permissionKeys.includes("supplier_payments.manage");
   const { rows, pagination } = await listPurchases({ type: typeFilter, q }, page, perPage);
 
   return (
@@ -41,7 +42,10 @@ export default async function LegacyPurchasesPage({
           {rawType && <input type="hidden" name="type" value={rawType} />}
           <Input name="q" defaultValue={q ?? ""} placeholder="Cari nama bahan atau aksesoris..." aria-label="Cari pembelian lama" />
         </form>
-        <LegacyPurchaseList rows={stripPurchaseAmounts(rows, canViewProfit)} />
+        <LegacyPurchaseList
+          rows={stripPurchaseAmounts(rows, canViewProfit).map((row) => (showPaidFrom ? row : { ...row, paidFrom: null, paidFromSetByStaff: false }))}
+          showPaidFrom={showPaidFrom}
+        />
       </div>
       <Pagination
         pagination={pagination}

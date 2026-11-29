@@ -22,6 +22,7 @@ export function PurchasePaymentSection({
   summary,
   payments,
   canRecord,
+  closedMonths,
 }: {
   purchaseId: string;
   purchaseNo: string;
@@ -31,6 +32,7 @@ export function PurchasePaymentSection({
   /** supplier_payments.manage (+ finance.view_profit, implied by this section rendering at all):
    * record, void, open proofs. */
   canRecord: boolean;
+  closedMonths: ReadonlySet<string>;
 }) {
   const canPay = canRecord && !isCancelled && summary.remaining > 0;
   return (
@@ -72,7 +74,7 @@ export function PurchasePaymentSection({
       </Card>
 
       <h3 className="mt-4 mb-2 text-base font-semibold text-neutral-900">Riwayat pembayaran</h3>
-      <PaymentHistory payments={payments} canRecord={canRecord} />
+      <PaymentHistory payments={payments} canRecord={canRecord} closedMonths={closedMonths} />
     </section>
   );
 }

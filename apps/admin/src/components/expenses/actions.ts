@@ -1,7 +1,7 @@
 "use server";
 
 import { z } from "zod";
-import { BUSINESS_EXPENSE_METHODS, CHANNEL_IDS } from "@ammari/db/schema";
+import { BUSINESS_EXPENSE_METHODS, CHANNEL_IDS, PAID_FROM_SOURCES } from "@ammari/db/schema";
 import { requireAllPermissions } from "@/lib/auth/require-all-permissions";
 import { runAction, type ActionResult } from "@/lib/action-result";
 import { revalidateAdmin } from "@/lib/admin-revalidate";
@@ -10,6 +10,7 @@ import { expenseGroupOfKind } from "@/lib/expense-categories/catalog";
 import { getSelectableExpenseCategoryAndItem } from "@/lib/expense-categories/queries";
 import { EXPENSE_CATEGORY_GROUP_KEYS, EXPENSE_SCOPE_MESSAGES } from "@/lib/expenses/labels";
 import { EXPENSE_MESSAGES, MAX_VOID_REASON_LENGTH, findProofHashUses, normalizeExpenseInput, recordBusinessExpense, voidBusinessExpense } from "@/lib/expenses/records";
+import { PAID_FROM_MESSAGES } from "@/lib/paid-from/rules";
 import { parseRupiah } from "@/lib/products/money";
 import { fieldErrorsOf, firstIssue, text, uploadedFile } from "@/lib/supplier-payments/form-input";
 import { PROOF_MESSAGES, processPrivateUpload } from "@/lib/supplier-payments/proof-processing";
@@ -47,6 +48,8 @@ const recordSchema = z.object({
     return parsed;
   }),
   method: z.enum(BUSINESS_EXPENSE_METHODS, { message: "Pilih metode pembayaran." }),
+  // Empty = nothing chosen: refused by normalizeExpenseInput unless the method is platform_balance.
+  paidFrom: z.union([z.literal(""), z.enum(PAID_FROM_SOURCES)], { message: PAID_FROM_MESSAGES.required }).transform((value) => (value === "" ? null : value)),
   // An empty select means "no channel".
   channelId: z.union([z.literal(""), z.enum(CHANNEL_IDS)], { message: "Pilih kanal." }).transform((value) => (value === "" ? null : value)),
   campaign: z.string().optional(),
@@ -64,6 +67,7 @@ export async function recordBusinessExpenseAction(formData: FormData): Promise<A
     itemId: text(formData, "itemId") ?? "",
     amount: text(formData, "amount") ?? "",
     method: text(formData, "method"),
+    paidFrom: text(formData, "paidFrom") ?? "",
     channelId: text(formData, "channelId") ?? "",
     campaign: text(formData, "campaign"),
     note: text(formData, "note"),

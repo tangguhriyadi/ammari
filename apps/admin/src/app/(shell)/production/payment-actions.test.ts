@@ -27,6 +27,7 @@ function recordForm(overrides: Record<string, string | File | null> = {}): FormD
     paidAt: "2026-10-02",
     amount: "100.000",
     method: "cash",
+    paidFrom: "owner_personal",
     note: "",
     proof: new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], "bukti.jpg", { type: "image/jpeg" }),
     ...overrides,

@@ -1,12 +1,14 @@
 import "server-only";
 import { eq } from "drizzle-orm";
-import { productionBatchCosts, productionBatches, supplierPayments, type ProductionBatchStatus, type SupplierPaymentMethod } from "@ammari/db/schema";
+import { productionBatchCosts, productionBatches, supplierPayments, type ProductionBatchStatus, type PaidFromSource, type SupplierPaymentMethod } from "@ammari/db/schema";
+import { mapPaidFromWriteError } from "@/lib/paid-from/db-errors";
 import { ActionError, FieldError } from "@/lib/errors";
 import { defaultDb, type Database } from "@/lib/db";
 import { lockProductionBatchForUpdate } from "@/lib/production/db";
 import {
   assertAmountAllowed,
   assertPaidAt,
+  assertPaidFrom,
   insertSupplierPayment,
   listSupplierPayments,
   normalizeNote,
@@ -86,6 +88,8 @@ export interface RecordBatchPaymentInput {
   paidAt: string;
   amount: number;
   method: SupplierPaymentMethod;
+  /** "Dibayar dari" (books-from-october.md §7.1): required, never defaulted. */
+  paidFrom: PaidFromSource;
   note?: string | null;
 }
 
@@ -102,6 +106,7 @@ function payeeOf(summary: BatchPaymentSummary, supplierId: string | null): Batch
  * guard: recordBatchPayment re-checks everything under the lock. */
 export async function precheckBatchPayment(input: RecordBatchPaymentInput, db: Database = defaultDb): Promise<void> {
   assertPaidAt(input.paidAt);
+  assertPaidFrom(input.paidFrom, input.paidAt, input.method);
   normalizeNote(input.note);
   const [batch] = await db
     .select({ id: productionBatches.id, status: productionBatches.status })
@@ -119,9 +124,10 @@ export async function precheckBatchPayment(input: RecordBatchPaymentInput, db: D
  * line's own snapshot, so the payment says what the batch says. */
 export async function recordBatchPayment(input: RecordBatchPaymentInput, file: StoredPrivateFile, actorStaffUserId: string, db: Database = defaultDb) {
   assertPaidAt(input.paidAt);
+  assertPaidFrom(input.paidFrom, input.paidAt, input.method);
   const note = normalizeNote(input.note);
 
-  return db.transaction(async (tx) => {
+  const write = db.transaction(async (tx) => {
     const batch = await lockProductionBatchForUpdate(tx, input.productionBatchId);
     if (!batch) throw new ActionError(PAYMENT_MESSAGES.batchNotFound);
     const before = await computeBatchPaymentSummary(batch, tx);
@@ -138,6 +144,7 @@ export async function recordBatchPayment(input: RecordBatchPaymentInput, file: S
         paidAt: input.paidAt,
         amount: input.amount,
         method: input.method,
+        paidFrom: input.paidFrom,
         note,
       },
       file,
@@ -149,6 +156,7 @@ export async function recordBatchPayment(input: RecordBatchPaymentInput, file: S
       overall: summarizePayment(before.overall.tagihan, before.overall.paid + input.amount),
     };
   });
+  return write.catch((error: unknown) => mapPaidFromWriteError(error));
 }
 
 /** The batch's payment history (listSupplierPayments: paid date order, voided rows kept). */

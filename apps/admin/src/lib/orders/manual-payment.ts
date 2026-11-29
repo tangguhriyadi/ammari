@@ -15,11 +15,12 @@ import {
   stockMovements,
   type ManualOrderPaymentMethod,
   type OrderStatus,
+  type ReceivedIntoDestination,
 } from "@ammari/db/schema";
 import { ActionError, FieldError } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database, type Tx } from "@/lib/db";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
-import { MANUAL_PAYMENT_MESSAGES, manualPaymentDateProblem, type ManualPaymentInput, type ManualPaymentOptions } from "./manual-payment-input";
+import { MANUAL_PAYMENT_MESSAGES, manualPaymentBankProblem, manualPaymentDateProblem, type ManualPaymentInput, type ManualPaymentOptions } from "./manual-payment-input";
 
 // Cara bayar pesanan manual (docs/plans/accounting.md §4.1 S6, §8 Session 6, D-3). A manual order
 // (WhatsApp, Instagram, offline, manual web) is always paid before it ships, so staff record how
@@ -50,9 +51,12 @@ export async function loadManualPaymentOptions(db: Database = defaultDb): Promis
   return { accounts: accountRows, suggestedAccount };
 }
 
-/** The 0053 guard's refusals, as messages (the checks below normally catch them first). `status`
+/** The 0053 guard's refusals (and 0067's Bank Ammari floor), as messages (the checks below normally catch them first). `status`
  * tells an order still waiting for payment from one cancelled before it was ever paid. */
 function mapManualPaymentWriteError(error: unknown, status: OrderStatus): never {
+  if (isPostgresConstraintViolation(error, "23514", ["money_out_bank_opened"])) {
+    throw new FieldError("cashAccountCode", MANUAL_PAYMENT_MESSAGES.bankNotOpened);
+  }
   if (isPostgresConstraintViolation(error, "23514", ["order_manual_payments_account", "order_manual_payments_cash_account_check"])) {
     throw new FieldError("cashAccountCode", MANUAL_PAYMENT_MESSAGES.accountNotAllowed);
   }
@@ -65,16 +69,34 @@ function mapManualPaymentWriteError(error: unknown, status: OrderStatus): never 
   throw error;
 }
 
-function sameRecord(a: { method: string; cashAccountCode: string; paidOn: string }, b: ManualPaymentInput): boolean {
-  return a.method === b.method && a.cashAccountCode === b.cashAccountCode && a.paidOn === b.paidOn;
+interface PaymentRecordValues {
+  method: ManualOrderPaymentMethod;
+  cashAccountCode: string;
+  receivedInto: ReceivedIntoDestination | null;
+  paidOn: string;
+}
+
+function sameRecord(a: PaymentRecordValues, b: PaymentRecordValues): boolean {
+  return a.method === b.method && a.cashAccountCode === b.cashAccountCode && a.receivedInto === b.receivedInto && a.paidOn === b.paidOn;
+}
+
+/** `cash_account_code` stays NOT NULL on a "prive" row, where it is ignored (migration 0067): the
+ * saved account is kept (the 0053 guard re-checks only a changed one), else the method's mapped
+ * account, else the first active Kas & Bank account. */
+async function ignoredAccountCode(tx: Tx, method: ManualOrderPaymentMethod, savedCode: string | undefined): Promise<string> {
+  if (savedCode) return savedCode;
+  const options = await loadManualPaymentOptions(tx);
+  const suggested = options.suggestedAccount[method];
+  const code = options.accounts.find((account) => account.code === suggested)?.code ?? options.accounts[0]?.code;
+  if (!code) throw new FieldError("cashAccountCode", MANUAL_PAYMENT_MESSAGES.accountNotAllowed);
+  return code;
 }
 
 /** Records (or corrects) one order's payment inside `tx`. Locks the order row first, so two staff
  * saving at once run one after the other and each audit row's `before` is what was really there.
  * Returns whether anything changed (saving the same values again writes nothing). */
 async function writeManualPayment(tx: Tx, orderId: string, input: ManualPaymentInput, actorStaffUserId: string, now: Date): Promise<boolean> {
-  const dateProblem = manualPaymentDateProblem(input.paidOn, todayInJakarta(now));
-  if (dateProblem) throw new FieldError("paidOn", dateProblem);
+  assertPaymentInput(input, now);
 
   const [order] = await tx
     .select({ channelId: orders.channelId, paymentStatus: orders.paymentStatus, status: orders.status })
@@ -86,12 +108,23 @@ async function writeManualPayment(tx: Tx, orderId: string, input: ManualPaymentI
   if (order.status === "awaiting_payment") throw new ActionError(MANUAL_PAYMENT_MESSAGES.notPaidYet);
 
   const [before] = await tx
-    .select({ method: orderManualPayments.method, cashAccountCode: orderManualPayments.cashAccountCode, paidOn: orderManualPayments.paidOn })
+    .select({
+      method: orderManualPayments.method,
+      cashAccountCode: orderManualPayments.cashAccountCode,
+      receivedInto: orderManualPayments.receivedInto,
+      paidOn: orderManualPayments.paidOn,
+    })
     .from(orderManualPayments)
     .where(eq(orderManualPayments.orderId, orderId));
-  if (before && sameRecord(before, input)) return false;
+  const record: PaymentRecordValues = {
+    method: input.method,
+    cashAccountCode: input.cashAccountCode ?? (await ignoredAccountCode(tx, input.method, before?.cashAccountCode)),
+    receivedInto: input.receivedInto ?? null,
+    paidOn: input.paidOn,
+  };
+  if (before && sameRecord(before, record)) return false;
 
-  const values = { method: input.method, cashAccountCode: input.cashAccountCode, paidOn: input.paidOn, recordedByStaffUserId: actorStaffUserId };
+  const values = { ...record, recordedByStaffUserId: actorStaffUserId };
   try {
     // A savepoint, so a refused write leaves the caller's transaction usable for the mapped error.
     // Update or insert, never an upsert: an INSERT ... ON CONFLICT fires the insert trigger first,
@@ -110,9 +143,17 @@ async function writeManualPayment(tx: Tx, orderId: string, input: ManualPaymentI
     entityType: "order",
     entityId: orderId,
     before: before ?? null,
-    after: { method: input.method, cashAccountCode: input.cashAccountCode, paidOn: input.paidOn },
+    after: record,
   });
   return true;
+}
+
+/** The rules checked before any read or stock work (the database checks again). */
+function assertPaymentInput(input: ManualPaymentInput, now: Date): void {
+  const dateProblem = manualPaymentDateProblem(input.paidOn, todayInJakarta(now));
+  if (dateProblem) throw new FieldError("paidOn", dateProblem);
+  const bankProblem = manualPaymentBankProblem(input);
+  if (bankProblem) throw new FieldError("cashAccountCode", bankProblem);
 }
 
 /** True when an order created with this channel and status must carry a payment record (D-3):
@@ -137,8 +178,7 @@ export async function createOrderWithManualPayment(
     throw new ActionError(input.status === "to_ship" ? MANUAL_PAYMENT_MESSAGES.notManualOrder : MANUAL_PAYMENT_MESSAGES.notPaidYet);
   }
   // Checked again inside, but before any stock work here.
-  const dateProblem = payment ? manualPaymentDateProblem(payment.paidOn, todayInJakarta(now)) : null;
-  if (dateProblem) throw new FieldError("paidOn", dateProblem);
+  if (payment) assertPaymentInput(payment, now);
   return db.transaction(async (tx) => {
     const order = await createOrder(input, actorStaffUserId, tx, now);
     if (payment) await writeManualPayment(tx, order.id, payment, actorStaffUserId, now);
@@ -169,8 +209,7 @@ export async function confirmManualOrderPayment(
   db: Database = defaultDb,
   now: Date = new Date(),
 ): Promise<void> {
-  const dateProblem = manualPaymentDateProblem(payment.paidOn, todayInJakarta(now));
-  if (dateProblem) throw new FieldError("paidOn", dateProblem);
+  assertPaymentInput(payment, now);
   await db.transaction(async (tx) => {
     if (!isManualPaymentOrder(await loadOrderKind(tx, orderId))) throw new ActionError(MANUAL_PAYMENT_MESSAGES.notManualOrder);
     await transitionOrderStatus(orderId, "to_ship", actorStaffUserId, tx);
@@ -195,6 +234,8 @@ export interface ManualPaymentView {
   method: ManualOrderPaymentMethod;
   cashAccountCode: string;
   cashAccountName: string;
+  /** Set: the money went to the owner's personal account and the account above is ignored. */
+  receivedInto: ReceivedIntoDestination | null;
   paidOn: string;
   recordedByName: string | null;
   updatedAt: Date;
@@ -220,6 +261,7 @@ export async function getManualPaymentState(
         method: orderManualPayments.method,
         cashAccountCode: orderManualPayments.cashAccountCode,
         cashAccountName: sql<string>`${accounts.name}::text`,
+        receivedInto: orderManualPayments.receivedInto,
         paidOn: orderManualPayments.paidOn,
         recordedByName: staffUsers.name,
         updatedAt: orderManualPayments.updatedAt,

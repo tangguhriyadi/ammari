@@ -482,6 +482,19 @@ function assertSafeTarget(): void {
   }
 }
 
+// paid-from.spec.ts (docs/plans/books-from-october.md S3, "Dibayar dari"): one owner per viewport
+// (each its own OTP throttle) and, per viewport, records only this spec changes: a legacy purchase
+// dated 8 Oct 2026 (before Bank Ammari opened) with 0067's backfill default, a paid manual order
+// with no payment record, and a TikTok payout in an open month. Plus, shared and read only, an
+// expense and a payout in a CLOSED month (March 2025: no other spec uses it, nothing posts there).
+export const E2E_PAID_FROM_EMAILS = { "390": "paid-from-390@e2e.ammari.test", "1280": "paid-from-1280@e2e.ammari.test" } as const;
+export const E2E_PAID_FROM_CLOSED_EXPENSE_NO = "BYA-202503-901";
+export const E2E_PAID_FROM_CLOSED_PAYOUT_LAST4 = "7000";
+export const E2E_PAID_FROM = {
+  "390": { legacyFabric: "E2E Katun Lama Dibayar 390", orderNo: "ORD-E2E-PRIVE-390", payoutLast4: "7390" },
+  "1280": { legacyFabric: "E2E Katun Lama Dibayar 1280", orderNo: "ORD-E2E-PRIVE-1280", payoutLast4: "7128" },
+} as const;
+
 export default async function globalSetup(): Promise<() => Promise<void>> {
   // Loaded here, and @ammari/db imported dynamically below (not statically at module top) —
   // @ammari/db/client.ts reads DATABASE_URL at import time, so a static import would evaluate
@@ -571,6 +584,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     tiktokShopConnections,
     tiktokListingSkus,
     TIKTOK_BACKFILL_FLOOR,
+    legacyPurchaseFunding,
+    fiscalPeriods,
   } = await import("@ammari/db/schema");
   const { OWNER_ROLE_KEY, SUPER_ADMIN_ROLE_KEY } = await import("@ammari/db/rbac");
 
@@ -1899,6 +1914,54 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     }
   });
 
+  // "Dibayar dari" (see E2E_PAID_FROM above).
+  await ensureStaffFixture(E2E_PAID_FROM_EMAILS["390"], "E2E Dibayar Dari 390", OWNER_ROLE_KEY);
+  await ensureStaffFixture(E2E_PAID_FROM_EMAILS["1280"], "E2E Dibayar Dari 1280", OWNER_ROLE_KEY);
+  await db.transaction(async (tx) => {
+    const [owner] = await tx.select({ id: staffUsers.id }).from(staffUsers).where(eq(staffUsers.email, E2E_PAID_FROM_EMAILS["390"]));
+    if (!owner) throw new Error("failed to find the e2e paid-from owner");
+    const [fabric] = await tx.insert(fabrics).values({ name: "E2E Katun Prive" }).returning({ id: fabrics.id });
+    const [color] = await tx.insert(fabricColors).values({ fabricId: fabric!.id, name: "Hitam" }).returning({ id: fabricColors.id });
+    const [product] = await tx
+      .insert(products)
+      .values({ name: "E2E Gamis Prive", code: "E2EPRIVE", slug: "e2e-gamis-prive", fabricId: fabric!.id, closure: "front_zip", sizeMode: "sized", basePrice: 259_000 })
+      .returning({ id: products.id });
+    await tx.insert(productVariants).values({ productId: product!.id, fabricId: fabric!.id, fabricColorId: color!.id, closure: "front_zip", sku: "E2E-PRIVE-M", size: "M" });
+    await tx.insert(stockMovements).values({ sku: "E2E-PRIVE-M", qty: 10, valueAmount: 1_000_000, type: "production", refType: "manual" });
+
+    const snapshotId = async (externalId: string) =>
+      (await tx.insert(tiktokFinanceSnapshots).values({ kind: "payment", externalId, contentSha256: "7".repeat(64), payload: { id: externalId } }).returning({ id: tiktokFinanceSnapshots.id }))[0]!.id;
+    const payoutFixture = async (paymentId: string, last4: string, paidTime: Date) => {
+      await tx.insert(tiktokPayouts).values({ paymentId, amount: 150_000, currency: "IDR", status: "PAID", paidTime, bankAccountLast4: last4, contentSha256: "7".repeat(64), latestSnapshotId: await snapshotId(paymentId), fetchedAt: new Date() });
+    };
+
+    for (const layout of ["390", "1280"] as const) {
+      const seed = E2E_PAID_FROM[layout];
+      const [legacyFabricRow] = await tx.insert(fabrics).values({ name: seed.legacyFabric }).returning({ id: fabrics.id });
+      const [movement] = await tx
+        .insert(fabricStockMovements)
+        .values({ fabricId: legacyFabricRow!.id, qty: 10, valueAmount: 500_000, type: "purchase", refType: "manual", purchasedAt: "2026-10-08", supplier: "Toko Lama" })
+        .returning({ id: fabricStockMovements.id });
+      await tx.insert(legacyPurchaseFunding).values({ fabricStockMovementId: movement!.id, paidFrom: "owner_personal" });
+
+      const [order] = await tx
+        .insert(orders)
+        .values({ channelId: "whatsapp", orderNo: seed.orderNo, status: "completed", orderDate: new Date("2025-04-10T03:00:00Z"), subtotalAmount: 259_000, shippingAmount: 0, discountAmount: 0, totalAmount: 259_000 })
+        .returning({ id: orders.id });
+      const [item] = await tx.insert(orderItems).values({ orderId: order!.id, sku: "E2E-PRIVE-M", qty: 1, unitPrice: 259_000, unitCost: 100_000 }).returning({ id: orderItems.id });
+      await tx.insert(stockMovements).values({ sku: "E2E-PRIVE-M", qty: -1, valueAmount: -100_000, type: "sale", refType: "order_item", refId: item!.id });
+
+      await payoutFixture(`74000000000000${seed.payoutLast4}`, seed.payoutLast4, new Date("2025-05-12T03:00:00Z"));
+    }
+
+    await payoutFixture(`74000000000000${E2E_PAID_FROM_CLOSED_PAYOUT_LAST4}`, E2E_PAID_FROM_CLOSED_PAYOUT_LAST4, new Date("2025-03-12T03:00:00Z"));
+    const fileId = randomUUID();
+    const sha = fileId.replaceAll("-", "").padEnd(64, "0");
+    await tx.insert(privateFiles).values({ id: fileId, purpose: "expense_proof", storageKey: `e2e/expense_proof/2025/03/${fileId}.jpg`, contentType: "image/jpeg", byteSize: 1, sha256: sha, originalFilename: "bukti.jpg", originalContentType: "image/jpeg", originalByteSize: 1, originalSha256: sha, uploadedByStaffUserId: owner.id });
+    await tx.insert(businessExpenses).values({ expenseNo: E2E_PAID_FROM_CLOSED_EXPENSE_NO, expenseDate: "2025-03-15", category: "salary", amount: 111_000, method: "transfer", paidFrom: "owner_personal", paidFromSetAt: new Date(), proofFileId: fileId, recordedByStaffUserId: owner.id });
+    await tx.insert(fiscalPeriods).values({ month: "2025-03-01", status: "closed", closedAt: new Date(), closedByStaffUserId: owner.id });
+  });
+
   // Clears rate-limit state left over from a previous run (repeated runs within the same
   // 5-minute window would otherwise throttle out the fixture logins below). Test-only infra
   // against a local DB — never touches anything in a real environment.
@@ -1940,6 +2003,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
         E2E_CUSTOMERS_OWNER_EMAIL,
         E2E_CUSTOMERS_CS_EMAIL,
         E2E_CUSTOMERS_NO_ACCESS_EMAIL,
+        E2E_PAID_FROM_EMAILS["390"],
+        E2E_PAID_FROM_EMAILS["1280"],
       ]),
     );
   await db.delete(staffAuthRateLimits);

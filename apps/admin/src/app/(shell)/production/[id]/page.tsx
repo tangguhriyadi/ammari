@@ -20,6 +20,7 @@ import { AccessoryNeedsSection } from "../_components/accessory-needs-section";
 import { DraftControls } from "../_components/draft-controls";
 import { BatchPaymentSection, DraftPaymentNotice } from "../_components/batch-payment-section";
 import { PaymentStatusBadge } from "@/components/supplier-payments/payment-status-badge";
+import { listClosedMonths } from "@/lib/paid-from/closed-months";
 import { getBatchPaymentSummary, listBatchPayments } from "@/lib/supplier-payments/batch-payments";
 
 export default async function ProductionBatchDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -61,12 +62,13 @@ async function PostedView({
   // Supplier payments (docs/plans/purchase-payments.md §7, S4): the status badge for every viewer
   // (A8); amounts and history only for finance.view_profit, queried only then.
   const canRecordPayments = canViewProfit && permissionKeys.includes("supplier_payments.manage");
-  const [summary, receipts, defectRowsRaw, paymentSummary, payments] = await Promise.all([
+  const [summary, receipts, defectRowsRaw, paymentSummary, payments, closedMonths] = await Promise.all([
     getBatchReceiptSummary(batch.id),
     listReceiptsForBatch(batch.id),
     listDefectMovementsForBatch(batch.id),
     getBatchPaymentSummary(batch.id),
     canViewProfit ? listBatchPayments(batch.id) : Promise.resolve([]),
+    listClosedMonths(),
   ]);
   if (!summary || !paymentSummary) notFound();
   const defectRows = stripDefectMovementAmounts(defectRowsRaw, canViewProfit);
@@ -103,7 +105,7 @@ async function PostedView({
         </div>
       )}
       {canViewProfit && (
-        <BatchPaymentSection batchId={batch.id} batchNo={batch.batchNo} summary={paymentSummary} payments={payments} canRecord={canRecordPayments} />
+        <BatchPaymentSection batchId={batch.id} batchNo={batch.batchNo} summary={paymentSummary} payments={payments} canRecord={canRecordPayments} closedMonths={closedMonths} />
       )}
     </>
   );

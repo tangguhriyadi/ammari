@@ -1,13 +1,15 @@
 import "server-only";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { privateFiles, purchaseAttachments, purchaseItems, purchases, staffUsers, supplierPayments, suppliers, type PurchaseStatus, type SupplierPaymentMethod } from "@ammari/db/schema";
+import { privateFiles, purchaseAttachments, purchaseItems, purchases, staffUsers, supplierPayments, suppliers, type PurchaseStatus, type PaidFromSource, type SupplierPaymentMethod } from "@ammari/db/schema";
+import { mapPaidFromWriteError } from "@/lib/paid-from/db-errors";
 import { ActionError } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { getLineQuantities, lockPurchaseForUpdate } from "@/lib/purchases/queries";
 import {
   assertAmountAllowed,
   assertPaidAt,
+  assertPaidFrom,
   insertSupplierPayment,
   listSupplierPayments,
   normalizeNote,
@@ -83,6 +85,8 @@ export interface RecordPurchasePaymentInput {
   paidAt: string;
   amount: number;
   method: SupplierPaymentMethod;
+  /** "Dibayar dari" (books-from-october.md §7.1): required, never defaulted. */
+  paidFrom: PaidFromSource;
   note?: string | null;
 }
 
@@ -91,6 +95,7 @@ export interface RecordPurchasePaymentInput {
  * recordPurchasePayment re-checks everything under the lock. */
 export async function precheckPurchasePayment(input: RecordPurchasePaymentInput, db: Database = defaultDb): Promise<void> {
   assertPaidAt(input.paidAt);
+  assertPaidFrom(input.paidFrom, input.paidAt, input.method);
   normalizeNote(input.note);
   const [purchase] = await db.select({ id: purchases.id, status: purchases.status }).from(purchases).where(eq(purchases.id, input.purchaseId)).limit(1);
   if (!purchase) throw new ActionError(PAYMENT_MESSAGES.purchaseNotFound);
@@ -109,9 +114,10 @@ export async function recordPurchasePayment(
   db: Database = defaultDb,
 ) {
   assertPaidAt(input.paidAt);
+  assertPaidFrom(input.paidFrom, input.paidAt, input.method);
   const note = normalizeNote(input.note);
 
-  return db.transaction(async (tx) => {
+  const write = db.transaction(async (tx) => {
     const purchase = await lockPurchaseForUpdate(tx, input.purchaseId);
     if (!purchase) throw new ActionError(PAYMENT_MESSAGES.purchaseNotFound);
     if (purchase.status === "cancelled") throw new ActionError(PAYMENT_MESSAGES.cancelled);
@@ -129,6 +135,7 @@ export async function recordPurchasePayment(
         paidAt: input.paidAt,
         amount: input.amount,
         method: input.method,
+        paidFrom: input.paidFrom,
         note,
       },
       file,
@@ -136,6 +143,7 @@ export async function recordPurchasePayment(
     );
     return { payment, summary: summarizePayment(before.tagihan, before.paid + input.amount) };
   });
+  return write.catch((error: unknown) => mapPaidFromWriteError(error));
 }
 
 export interface AttachPurchaseInvoiceInput {

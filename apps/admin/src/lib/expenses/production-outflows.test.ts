@@ -104,9 +104,9 @@ async function fixture(tx: TestDatabase) {
   await postBatch(batch.id, staff.id, tx);
 
   const payPurchase = (purchaseId: string, paidAt: string, amount: number) =>
-    recordPurchasePayment({ purchaseId, paidAt, amount, method: "transfer" }, storedFile(), staff.id, tx).then((result) => result.payment);
+    recordPurchasePayment({ purchaseId, paidAt, amount, method: "transfer", paidFrom: "owner_personal" }, storedFile(), staff.id, tx).then((result) => result.payment);
   const payBatch = (supplierId: string | null, paidAt: string, amount: number) =>
-    recordBatchPayment({ productionBatchId: batch.id, supplierId, paidAt, amount, method: "cash" }, storedFile(), staff.id, tx).then((result) => result.payment);
+    recordBatchPayment({ productionBatchId: batch.id, supplierId, paidAt, amount, method: "cash", paidFrom: "owner_personal" }, storedFile(), staff.id, tx).then((result) => result.payment);
 
   return { tag, staff, vendor, tailor, finisher, poBoth, poFabric, poAccessory, batch, names: { sewing: sewing.name, obras: obras.name, finishing: finishing.name, other: other.name }, payPurchase, payBatch };
 }

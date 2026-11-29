@@ -142,7 +142,7 @@ describe("Session 8 through the real production write paths", () => {
     await withRollback(async (tx) => {
       const { staff, tailor, batch, lineM, lineL } = await hauraBatch(tx);
       setToday("2026-12-05");
-      await recordBatchPayment({ productionBatchId: batch.id, supplierId: tailor.id, paidAt: "2026-12-05", amount: 500_000, method: "transfer" }, storedFile(), staff.id, tx);
+      await recordBatchPayment({ productionBatchId: batch.id, supplierId: tailor.id, paidAt: "2026-12-05", amount: 500_000, method: "transfer", paidFrom: "owner_personal" }, storedFile(), staff.id, tx);
       setToday("2026-12-10");
       await postGoodsReceiptForBatch(
         { batchId: batch.id, receivedAt: "2026-12-10", lines: [{ productionBatchItemId: lineM.id, qtyAccepted: 12 }, { productionBatchItemId: lineL.id, qtyAccepted: 6 }] },
@@ -274,7 +274,7 @@ describe("Session 8 through the real production write paths", () => {
     await withRollback(async (tx) => {
       const { staff, tailor, batch } = await hauraBatch(tx);
       setToday("2026-12-05");
-      const payment = await recordBatchPayment({ productionBatchId: batch.id, supplierId: tailor.id, paidAt: "2026-12-05", amount: 300_000, method: "cash" }, storedFile(), staff.id, tx);
+      const payment = await recordBatchPayment({ productionBatchId: batch.id, supplierId: tailor.id, paidAt: "2026-12-05", amount: 300_000, method: "cash", paidFrom: "owner_personal" }, storedFile(), staff.id, tx);
       const paymentId = payment.payment.id;
       // What Sessions 2-7 posted for a batch payment: rule supplier_payment v1, "without chain".
       const legacy: PostingSource = {

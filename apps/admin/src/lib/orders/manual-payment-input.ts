@@ -1,5 +1,13 @@
 import { z } from "zod";
-import { CASH_BANK_ACCOUNT_CODE_PATTERN, MANUAL_ORDER_PAYMENT_METHODS, type ManualOrderPaymentMethod } from "@ammari/db/schema";
+import {
+  BANK_AMMARI_ACCOUNT_CODE,
+  CASH_BANK_ACCOUNT_CODE_PATTERN,
+  MANUAL_ORDER_PAYMENT_METHODS,
+  RECEIVED_INTO_DESTINATIONS,
+  type ManualOrderPaymentMethod,
+  type ReceivedIntoDestination,
+} from "@ammari/db/schema";
+import { bankAmmariAllowedOn } from "@/lib/paid-from/rules";
 
 // Cara bayar pesanan manual (docs/plans/accounting.md Session 6, D-3): the shared input rules for
 // the order form, "Siap Kirim" on an order waiting for payment, and "Isi cara bayar" on the order
@@ -18,6 +26,7 @@ export const MANUAL_PAYMENT_MESSAGES = {
   accountNotAllowed: "Rekening tujuan harus akun Kas atau Bank yang aktif.",
   paidOn: "Isi tanggal bayar.",
   paidOnFuture: "Tanggal bayar tidak boleh setelah hari ini.",
+  bankNotOpened: "Rekening Bank Ammari baru dibuka 9 Oktober 2026. Pilih Kas tunai atau Rekening pribadi pemilik (prive).",
   notManualOrder: "Cara bayar hanya dicatat untuk pesanan manual, bukan pesanan checkout website atau marketplace.",
   notPaidYet: "Pesanan ini masih menunggu bayar. Catat cara bayar lewat tombol Siap Kirim.",
   cancelledBeforePayment: "Pesanan ini dibatalkan sebelum dibayar, jadi tidak ada pembayaran untuk dicatat.",
@@ -28,11 +37,26 @@ export const MANUAL_PAYMENT_MESSAGES = {
 
 const CASH_BANK_CODE = new RegExp(CASH_BANK_ACCOUNT_CODE_PATTERN);
 
-export const manualPaymentSchema = z.object({
-  method: z.enum(MANUAL_ORDER_PAYMENT_METHODS, { error: MANUAL_PAYMENT_MESSAGES.method }),
-  cashAccountCode: z.string({ error: MANUAL_PAYMENT_MESSAGES.account }).regex(CASH_BANK_CODE, MANUAL_PAYMENT_MESSAGES.account),
-  paidOn: z.string({ error: MANUAL_PAYMENT_MESSAGES.paidOn }).date(MANUAL_PAYMENT_MESSAGES.paidOn),
-});
+/** The fourth "Uang masuk ke" choice (books-from-october.md §4.5, Q-2): the money went to the
+ * owner's personal account, posted as Prive (rule change: session S4). */
+export const OWNER_PERSONAL_DESTINATION_LABEL = "Rekening pribadi pemilik (prive)";
+
+/** The "Uang masuk ke" select's value for money that went to the owner's own account. */
+export const OWNER_PERSONAL_OPTION = "owner_personal";
+
+/** Where the money went: a Kas & Bank account, or `receivedInto` (then no account is sent; the
+ * server fills the NOT NULL column, which is ignored for that row). */
+export const manualPaymentSchema = z
+  .object({
+    method: z.enum(MANUAL_ORDER_PAYMENT_METHODS, { error: MANUAL_PAYMENT_MESSAGES.method }),
+    cashAccountCode: z.string({ error: MANUAL_PAYMENT_MESSAGES.account }).regex(CASH_BANK_CODE, MANUAL_PAYMENT_MESSAGES.account).optional(),
+    receivedInto: z.enum(RECEIVED_INTO_DESTINATIONS, { error: MANUAL_PAYMENT_MESSAGES.account }).optional(),
+    paidOn: z.string({ error: MANUAL_PAYMENT_MESSAGES.paidOn }).date(MANUAL_PAYMENT_MESSAGES.paidOn),
+  })
+  .refine((value) => (value.cashAccountCode === undefined) !== (value.receivedInto === undefined), {
+    path: ["cashAccountCode"],
+    message: MANUAL_PAYMENT_MESSAGES.account,
+  });
 
 export type ManualPaymentInput = z.infer<typeof manualPaymentSchema>;
 
@@ -41,7 +65,14 @@ export function manualPaymentDateProblem(paidOn: string, todayJakarta: string): 
   return paidOn > todayJakarta ? MANUAL_PAYMENT_MESSAGES.paidOnFuture : null;
 }
 
-/** A Kas & Bank account staff may pick (D-17): today Kas tunai and Bank utama. */
+/** Bank Ammari cannot have received money before it was opened (Q-12). */
+export function manualPaymentBankProblem(input: { cashAccountCode?: string; receivedInto?: ReceivedIntoDestination; paidOn: string }): string | null {
+  return input.receivedInto === undefined && input.cashAccountCode === BANK_AMMARI_ACCOUNT_CODE && !bankAmmariAllowedOn(input.paidOn)
+    ? MANUAL_PAYMENT_MESSAGES.bankNotOpened
+    : null;
+}
+
+/** A Kas & Bank account staff may pick (D-17): today Kas tunai and Bank Ammari. */
 export interface CashAccountOption {
   code: string;
   name: string;

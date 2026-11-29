@@ -4,7 +4,10 @@ import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button, Dialog, Input, Label, Select, Textarea, useToast } from "@ammari/ui";
 import { formatNumber, formatRupiah } from "@ammari/ui/lib";
+import type { PaidFromSource } from "@ammari/db/schema";
 import type { ActionResult } from "@/lib/action-result";
+import { paidFromProblem } from "@/lib/paid-from/rules";
+import { PaidFromField, selectablePaidFrom } from "@/components/paid-from/paid-from-field";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { PROOF_MESSAGES } from "@/lib/supplier-payments/messages";
 import type { PaymentStatus } from "@/lib/supplier-payments/status";
@@ -12,14 +15,15 @@ import { findDuplicateProofAction } from "./actions";
 import { PrivateFileField, type PreparedUpload } from "./private-file-field";
 
 // "Catat pembayaran" (docs/plans/purchase-payments.md §9): date (default today), amount
-// (prefilled with the remaining balance), Tunai/Transfer, a REQUIRED proof, optional note, and on
+// (prefilled with the remaining balance), Tunai/Transfer, "Dibayar dari" (required, no
+// preselection, books-from-october.md §7.1), a REQUIRED proof, optional note, and on
 // a production batch "Dibayar kepada" (P12: the cap is per payee). The server re-checks every rule
 // under the document's row lock; this form only gives early feedback.
 
 const NOTE_MAX = 500;
 // Mirrors batch-payments.ts NO_SUPPLIER_PAYEE_KEY (a server-only module, so not imported here).
 const NO_SUPPLIER_PAYEE_KEY = "none";
-const FIELDS = ["payee", "paidAt", "amount", "method", "proof", "note"] as const;
+const FIELDS = ["payee", "paidAt", "amount", "method", "paidFrom", "proof", "note"] as const;
 
 type FieldErrors = Partial<Record<(typeof FIELDS)[number], string>>;
 
@@ -57,6 +61,8 @@ export function RecordPaymentButton({
   const [paidAt, setPaidAt] = useState("");
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<"transfer" | "cash">("transfer");
+  // No preselection: staff always choose (books-from-october.md §0 A6).
+  const [paidFrom, setPaidFrom] = useState<PaidFromSource | null>(null);
   const [note, setNote] = useState("");
   const [upload, setUpload] = useState<PreparedUpload | null>(null);
   const [processing, setProcessing] = useState(false);
@@ -76,6 +82,7 @@ export function RecordPaymentButton({
     setPaidAt(todayInJakarta());
     setAmount(formatNumber(payees ? (first?.remaining ?? 0) : (remaining ?? 0)));
     setMethod("transfer");
+    setPaidFrom(null);
     setNote("");
     setUpload(null);
     setDuplicateOf([]);
@@ -102,12 +109,14 @@ export function RecordPaymentButton({
   function handleConfirm() {
     if (processing) return;
     setError(null);
-    if (!upload) {
-      setFieldErrors({ proof: PROOF_MESSAGES.missing });
-      return;
-    }
-    if (paidAt > todayInJakarta()) {
-      setFieldErrors({ paidAt: "Tanggal bayar tidak boleh di masa depan." });
+    const chosenPaidFrom = selectablePaidFrom(paidFrom, paidAt);
+    const early: FieldErrors = {};
+    if (paidAt > todayInJakarta()) early.paidAt = "Tanggal bayar tidak boleh di masa depan.";
+    const paidFromError = paidFromProblem(chosenPaidFrom, paidAt, method);
+    if (paidFromError) early.paidFrom = paidFromError;
+    if (!upload) early.proof = PROOF_MESSAGES.missing;
+    if (Object.keys(early).length > 0 || !upload || !chosenPaidFrom) {
+      setFieldErrors(early);
       return;
     }
     setFieldErrors({});
@@ -117,6 +126,7 @@ export function RecordPaymentButton({
     formData.set("paidAt", paidAt);
     formData.set("amount", amount);
     formData.set("method", method);
+    formData.set("paidFrom", chosenPaidFrom);
     formData.set("note", note);
     formData.set("proof", upload.file, upload.file.name);
     startTransition(async () => {
@@ -204,7 +214,10 @@ export function RecordPaymentButton({
               type="date"
               value={paidAt}
               max={todayInJakarta()}
-              onChange={(event) => setPaidAt(event.target.value)}
+              onChange={(event) => {
+                setPaidAt(event.target.value);
+                setFieldErrors((current) => ({ ...current, paidFrom: undefined }));
+              }}
               error={fieldErrors.paidAt}
               disabled={pending}
             />
@@ -238,6 +251,17 @@ export function RecordPaymentButton({
               <option value="cash">Tunai</option>
             </Select>
           </div>
+          <PaidFromField
+            value={paidFrom}
+            onChange={(next) => {
+              setPaidFrom(next);
+              setFieldErrors((current) => ({ ...current, paidFrom: undefined }));
+            }}
+            date={paidAt}
+            method={method}
+            error={fieldErrors.paidFrom}
+            disabled={pending}
+          />
           <PrivateFileField
             id="payment-proof"
             label="Bukti bayar"

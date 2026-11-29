@@ -53,7 +53,7 @@ export default async function MappingsPage() {
       <Breadcrumb items={rootCrumbs("/accounting/mappings")} />
       <PageHeader
         title="Pemetaan Akun"
-        description="Akun yang dipakai jurnal otomatis untuk setiap kategori biaya, cara bayar, pencairan, penyesuaian TikTok dan kanal penjualan. Perubahan berlaku pada posting berikutnya: jurnal yang terkena dibalik lalu dibukukan ulang."
+        description="Akun yang dipakai jurnal otomatis untuk setiap kategori biaya, cara bayar, sumber dana, pencairan, penyesuaian TikTok dan kanal penjualan. Perubahan berlaku pada posting berikutnya: jurnal yang terkena dibalik lalu dibukukan ulang."
       />
       {unmappedCount > 0 && (
         <p role="status" className="mb-6 rounded-lg border border-warning-700/30 bg-warning-50 p-4 text-base text-warning-700">
@@ -102,8 +102,18 @@ export default async function MappingsPage() {
         ))}
       </Section>
 
-      <Section id="mapping-methods" title="Cara bayar dan pencairan" description="Tunai ke Kas tunai, transfer, kartu debit dan pencairan Midtrans atau TikTok ke Bank utama. Hanya akun Kas & Bank yang bisa dipilih.">
+      <Section id="mapping-methods" title="Cara bayar dan pencairan" description="Tunai ke Kas tunai, transfer, kartu debit dan pencairan Midtrans atau TikTok ke Bank Ammari. Hanya akun Kas & Bank yang bisa dipilih.">
         {page.paymentMethods.map((row) => (
+          <MappingRow key={row.mappingKey} mappingKey={row.mappingKey} label={row.label} accountCode={row.accountCode} options={optionsFor(row.mappingKey, row.accountCode, page)} canManage={canManage} />
+        ))}
+      </Section>
+
+      <Section
+        id="mapping-funding"
+        title="Dibayar dari dan prive"
+        description="Akun lawan setiap sumber dana biaya, iklan, dan pembayaran. Bank Ammari dan Kas hanya akun Kas & Bank. Dana pribadi pemilik dan uang yang masuk ke rekening pribadi (prive) hanya akun ekuitas."
+      >
+        {page.funding.map((row) => (
           <MappingRow key={row.mappingKey} mappingKey={row.mappingKey} label={row.label} accountCode={row.accountCode} options={optionsFor(row.mappingKey, row.accountCode, page)} canManage={canManage} />
         ))}
       </Section>

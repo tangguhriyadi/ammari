@@ -200,6 +200,7 @@ export const AUDIT_CATALOG: Record<string, EntityTypeEntry> = {
       purchase: { label: "Pembelian kain dicatat" },
       adjust: { label: "Stok kain disesuaikan" },
       void: { label: "Catatan stok kain dibatalkan" },
+      update_paid_from: { label: "Dibayar dari pembelian lama (kain) diubah", area: "payments" },
     },
   },
   accessory: {
@@ -219,6 +220,7 @@ export const AUDIT_CATALOG: Record<string, EntityTypeEntry> = {
       purchase: { label: "Pembelian aksesoris dicatat" },
       adjust: { label: "Stok aksesoris disesuaikan" },
       void: { label: "Catatan stok aksesoris dibatalkan" },
+      update_paid_from: { label: "Dibayar dari pembelian lama (aksesoris) diubah", area: "payments" },
     },
   },
   defect_movement: {
@@ -300,6 +302,7 @@ export const AUDIT_CATALOG: Record<string, EntityTypeEntry> = {
     area: "payments",
     actions: {
       record: { label: "Pembayaran supplier dicatat" },
+      update_paid_from: { label: "Dibayar dari pembayaran supplier diubah" },
       void: { label: "Pembayaran supplier dibatalkan" },
     },
   },
@@ -308,6 +311,7 @@ export const AUDIT_CATALOG: Record<string, EntityTypeEntry> = {
     area: "expenses",
     actions: {
       record: { label: "Biaya dicatat" },
+      update_paid_from: { label: "Dibayar dari biaya diubah" },
       void: { label: "Biaya dibatalkan" },
     },
   },
@@ -500,6 +504,15 @@ export const AUDIT_CATALOG: Record<string, EntityTypeEntry> = {
     area: "settings",
     actions: {
       update: { label: "Pengingat biaya bulanan diubah" },
+    },
+  },
+  // docs/plans/books-from-october.md §7.1: a TikTok payout that went to the owner's own account.
+  tiktok_payout: {
+    label: "Pencairan TikTok",
+    area: "accounting",
+    actions: {
+      set_owner_destination: { label: "Pencairan TikTok ditandai ke rekening pribadi pemilik" },
+      remove_owner_destination: { label: "Tanda rekening pribadi pada pencairan TikTok dibatalkan" },
     },
   },
   // docs/plans/tiktok-shop-integration.md T2: every change to the TikTok Shop connection. Tokens,

@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { PDFDocument } from "pdf-lib";
 import sharp from "sharp";
 import { loginAs } from "./helpers/login";
+import { choosePaidFrom } from "./helpers/paid-from";
 import { createPurchase, createSupplier } from "./helpers/purchase";
 import { E2E_PAYMENTS_NO_FINANCE_EMAIL, E2E_SUPPLIER_PAYMENTS_EMAIL } from "./global-setup";
 
@@ -119,6 +120,7 @@ async function runPaymentFlow(page: Page, layout: Layout): Promise<void> {
   let dialog = await openRecordDialog(page);
   await expect(dialog.getByLabel("Jumlah")).toHaveValue("1.000.000");
   await expect(dialog.getByLabel("Tanggal bayar")).toHaveValue(jakartaDate(0));
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
   await expect(dialog.getByText("Bukti bayar wajib diunggah.")).toBeVisible();
 
@@ -130,12 +132,14 @@ async function runPaymentFlow(page: Page, layout: Layout): Promise<void> {
   await pickFile(dialog, { name: `struk-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(1) });
   await expect(dialog.getByTestId("private-file-selected")).toContainText(`struk-${marker}.jpg`);
   await dialog.getByLabel("Tanggal bayar").fill(jakartaDate(1));
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
   await expect(dialog.getByText("Tanggal bayar tidak boleh di masa depan.")).toBeVisible();
 
   // 5. An amount above the remaining balance is refused by the server with the exact message.
   await dialog.getByLabel("Tanggal bayar").fill(jakartaDate(0));
   await dialog.getByLabel("Jumlah").fill("1.000.001");
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
   await expect(dialog.getByText("Jumlah melebihi sisa tagihan (Rp 1.000.000).")).toBeVisible({ timeout: 15_000 });
 
@@ -143,6 +147,7 @@ async function runPaymentFlow(page: Page, layout: Layout): Promise<void> {
   await dialog.getByLabel("Jumlah").fill("300.000");
   await dialog.getByLabel("Metode").selectOption({ label: "Tunai" });
   await dialog.getByLabel("Catatan").fill("DP 30%");
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
   await expect(page.getByRole("status")).toContainText("dicatat", { timeout: 15_000 });
   await expect(dialog).toBeHidden();
@@ -179,6 +184,7 @@ async function runPaymentFlow(page: Page, layout: Layout): Promise<void> {
   dialog = await openRecordDialog(page);
   await expect(dialog.getByLabel("Jumlah")).toHaveValue("700.000");
   await pickFile(dialog, { name: "transfer.pdf", mimeType: "application/pdf", buffer: await receiptPdf() });
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
   await expect(page.getByRole("status")).toContainText("Pesanan lunas", { timeout: 15_000 });
   await expectSummary(page, "Lunas", "Rp 1.000.000", "Rp 0");

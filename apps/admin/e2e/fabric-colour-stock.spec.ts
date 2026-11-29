@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 import { loginAs } from "./helpers/login";
+import { choosePaidFrom } from "./helpers/paid-from";
 import { openCreated } from "./helpers/open-created";
 import { createPurchase, createSupplier } from "./helpers/purchase";
 import { addVariants, createProductDraft } from "./helpers/product";
@@ -159,6 +160,7 @@ async function runLegacyLineEdit(page: Page, layout: Layout): Promise<void> {
   const dialog = page.getByRole("dialog", { name: "Catat pembayaran" });
   await dialog.getByLabel("Jumlah").fill("300.000");
   await dialog.locator('input[type="file"]').setInputFiles({ name: `dp-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto() });
+  await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
   await expect(page.getByRole("status")).toContainText("dicatat", { timeout: 15_000 });
 

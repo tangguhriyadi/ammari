@@ -192,8 +192,8 @@ export const MANUAL_JOURNAL_TEMPLATES: readonly ManualJournalTemplate[] = [
   {
     key: "refund_via_midtrans",
     label: "Koreksi refund lewat Midtrans",
-    description: "Koreksi: refund dikembalikan lewat dashboard Midtrans, bukan dari Bank utama",
-    hint: "Refund yang dicatat staf dianggap dari Bank utama (Keputusan 9). Pakai ini bila ternyata lewat Midtrans.",
+    description: "Koreksi: refund dikembalikan lewat dashboard Midtrans, bukan dari Bank Ammari",
+    hint: "Refund yang dicatat staf dianggap dari Bank Ammari (Keputusan 9). Pakai ini bila ternyata lewat Midtrans.",
     lines: [
       { systemKey: "bank.main", side: "debit" },
       { systemKey: "receivable.midtrans", side: "credit" },

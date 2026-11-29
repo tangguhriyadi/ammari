@@ -22,6 +22,8 @@ import {
   type RecordPurchasePaymentInput,
 } from "./purchase-payments";
 import { findPaymentsWithProofHash, voidSupplierPayment } from "./payment-records";
+import { changeSupplierPaymentPaidFrom } from "@/lib/paid-from/change";
+import { PAID_FROM_MESSAGES } from "@/lib/paid-from/rules";
 import { purchaseTagihan } from "./status";
 
 // docs/plans/purchase-payments.md §10, session S3: purchase payment write paths, the
@@ -76,7 +78,7 @@ async function purchaseFixture(tx: TestDatabase) {
 }
 
 function pay(purchaseId: string, amount: number, overrides: Partial<RecordPurchasePaymentInput> = {}): RecordPurchasePaymentInput {
-  return { purchaseId, paidAt: "2026-10-02", amount, method: "transfer", ...overrides };
+  return { purchaseId, paidAt: "2026-10-02", amount, method: "transfer", paidFrom: "owner_personal", ...overrides };
 }
 
 async function rejection(promise: Promise<unknown>): Promise<Error> {
@@ -463,5 +465,36 @@ describe("concurrency (real commits)", () => {
     } finally {
       await cleanup(purchase.id, { supplierId: supplier.id, fabricId: fabric.id, staffId: staff.id });
     }
+  });
+});
+
+// books-from-october.md §7.1, session S3: "Dibayar dari" on a purchase payment.
+describe("Dibayar dari on a payment", () => {
+  test("required when recording; Bank Ammari refused on 8 Oct, before anything is stored", async () => {
+    await withRollback(async (tx) => {
+      const { purchase, staff } = await purchaseFixture(tx);
+      const missing = pay(purchase.id, 100_000, { paidFrom: null as never });
+      await expect(precheckPurchasePayment(missing, tx)).rejects.toThrow(PAID_FROM_MESSAGES.required);
+      await expect(recordPurchasePayment(missing, storedFile(), staff.id, tx)).rejects.toThrow(PAID_FROM_MESSAGES.required);
+      const early = pay(purchase.id, 100_000, { paidAt: "2026-10-08", paidFrom: "bank" });
+      await expect(precheckPurchasePayment(early, tx)).rejects.toThrow(PAID_FROM_MESSAGES.bankNotOpened);
+      expect(await listPurchasePayments(purchase.id, tx)).toHaveLength(0);
+      await recordPurchasePayment(pay(purchase.id, 100_000, { paidAt: "2026-10-09", paidFrom: "bank" }), storedFile(), staff.id, tx);
+      expect((await listPurchasePayments(purchase.id, tx))[0]).toMatchObject({ paidFrom: "bank", paidFromSetByStaff: true });
+    });
+  });
+
+  test("changed while open and audited; a voided payment refuses", async () => {
+    await withRollback(async (tx) => {
+      const { purchase, staff } = await purchaseFixture(tx);
+      const { payment } = await recordPurchasePayment(pay(purchase.id, 100_000), storedFile(), staff.id, tx);
+      expect(await changeSupplierPaymentPaidFrom(payment.id, "cash", staff.id, tx)).toEqual({ changed: true });
+      expect(await changeSupplierPaymentPaidFrom(payment.id, "cash", staff.id, tx)).toEqual({ changed: false });
+      const entries = await tx.select().from(auditLog).where(and(eq(auditLog.entityId, payment.id), eq(auditLog.action, "update_paid_from")));
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({ before: { paidFrom: "owner_personal" }, after: { paymentNo: payment.paymentNo, paidFrom: "cash" } });
+      await voidSupplierPayment(payment.id, "Salah input", staff.id, tx);
+      await expect(changeSupplierPaymentPaidFrom(payment.id, "owner_personal", staff.id, tx)).rejects.toThrow(PAID_FROM_MESSAGES.voided);
+    });
   });
 });

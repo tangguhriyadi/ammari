@@ -162,7 +162,7 @@ describe("updatePurchase: fabric colours", () => {
       const base = { supplierId: supplier.id, orderedAt: "2026-11-01" };
       // Ordered while the fabric had no colours: 838 yard × Rp 19.500 = Rp 16.341.000, half paid.
       const purchase = await createPurchase({ ...base, lines: [fabricLine(fabric.id, null, 838, 16_341_000)] }, staff.id, tx);
-      await recordPurchasePayment({ purchaseId: purchase.id, paidAt: "2026-11-02", amount: 8_000_000, method: "transfer" }, storedFile(), staff.id, tx);
+      await recordPurchasePayment({ purchaseId: purchase.id, paidAt: "2026-11-02", amount: 8_000_000, method: "transfer", paidFrom: "owner_personal" }, storedFile(), staff.id, tx);
       const sage = await insertFabricColor(tx, fabric.id, { name: "Sage" });
       const mocca = await insertFabricColor(tx, fabric.id, { name: "Mocca" });
 

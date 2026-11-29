@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
+import { monthStartOf } from "@ammari/accounting";
 import { Badge, Breadcrumb, Card, CardList, EmptyState, PageHeader, TableContainer, TableHead, Td, Th, Tr, type BadgeVariant } from "@ammari/ui";
 import { formatDateTime, formatNumber, formatRupiah } from "@ammari/ui/lib";
 import type { TikTokFinanceHeldReason, TikTokOrderFeeHeldReason } from "@ammari/db/schema";
@@ -10,11 +11,16 @@ import { TIKTOK_PERMISSION } from "@/lib/integrations/tiktok";
 import { getTikTokFinancePageData, type TikTokFinancePageData } from "@/lib/integrations/tiktok-finance-queries";
 import { integrationCrumbs } from "@/lib/integrations/breadcrumb";
 import { TIKTOK_TAB } from "@/lib/integrations/tabs";
+import { listClosedMonths } from "@/lib/paid-from/closed-months";
+import { todayInJakarta } from "@/lib/products/jakarta-date";
+import { PayoutDestination } from "./_components/payout-destination";
 
 // Keuangan TikTok (docs/plans/tiktok-shop-integration.md §3.5, §5.3, T7): what the finance sync read
-// from TikTok (statements, payouts, estimated and actual fees) and what it held for a person. Read
-// only: nothing here changes data, so nothing here is audited; the sync's own writes to an order's
-// fees are in Log Aktivitas (tiktok_fees_update / tiktok_fees_hold). integrations.manage on the server.
+// from TikTok (statements, payouts, estimated and actual fees) and what it held for a person.
+// integrations.manage on the server. TikTok's data is read only here (the sync's own writes to an
+// order's fees are in Log Aktivitas, tiktok_fees_update / tiktok_fees_hold). The one thing staff
+// change is where a payout went: "Dicairkan ke rekening pribadi pemilik" (accounting.manage,
+// audited; books-from-october.md §7.1).
 
 const FEE_HELD_LABELS: Record<TikTokOrderFeeHeldReason, string> = {
   fee_type_unmapped: "Jenis biaya TikTok belum ada di tabel biaya",
@@ -93,8 +99,22 @@ function heldDetail(row: TikTokFinancePageData["heldOrders"][number]): string {
 }
 
 export default async function TikTokFinancePage() {
-  await requirePermission(TIKTOK_PERMISSION);
-  const [data, connection] = await Promise.all([getTikTokFinancePageData(), getTikTokConnectionView(defaultDb)]);
+  const session = await requirePermission(TIKTOK_PERMISSION);
+  const canMarkPayouts = session.permissionKeys.includes("accounting.manage");
+  const [data, connection, closedMonths] = await Promise.all([getTikTokFinancePageData(), getTikTokConnectionView(defaultDb), listClosedMonths()]);
+  const destination = (row: TikTokFinancePageData["payouts"][number]) => {
+    const date = row.paidTime ?? row.createTime;
+    return (
+      <PayoutDestination
+        paymentId={row.paymentId}
+        payoutLabel={`${money(row.amount)}, ${when(date)}`}
+        toOwner={row.toOwner}
+        // The month the payout posts in: the Jakarta day it was paid (else created), as the database checks.
+        monthClosed={date !== null && closedMonths.has(monthStartOf(todayInJakarta(date)))}
+        canManage={canMarkPayouts}
+      />
+    );
+  };
   const missingScope = connection !== null && !connection.grantedScopes.includes(TIKTOK_FINANCE_SCOPE);
 
   return (
@@ -240,7 +260,7 @@ export default async function TikTokFinancePage() {
           )}
         </Section>
 
-        <Section id="tiktok-payouts-heading" title="Pencairan dana" description="Uang yang ditransfer TikTok ke rekening bank. Jumlahnya harus sama dengan total laporan yang dibayarnya." testId="tiktok-payouts">
+        <Section id="tiktok-payouts-heading" title="Pencairan dana" description="Uang yang ditransfer TikTok ke rekening bank. Jumlahnya harus sama dengan total laporan yang dibayarnya. Bila uangnya masuk ke rekening pribadi pemilik, tandai di sini selama bulannya belum ditutup." testId="tiktok-payouts">
           {data.payouts.length === 0 ? (
             <EmptyState title="Belum ada pencairan dana" description="Pencairan muncul setelah TikTok mentransfer saldo ke rekening." />
           ) : (
@@ -262,6 +282,7 @@ export default async function TikTokFinancePage() {
                           {formatNumber(row.statementCount)} laporan, total {money(row.statementsTotal)}
                         </span>
                         {row.bankAccountLast4 && <span className="text-sm text-neutral-600">Rekening berakhiran {row.bankAccountLast4}</span>}
+                        {destination(row)}
                       </Card>
                     </li>
                   );
@@ -275,6 +296,7 @@ export default async function TikTokFinancePage() {
                   <Th>Rekening</Th>
                   <Th>Laporan terkait</Th>
                   <Th>Pemeriksaan</Th>
+                  <Th>Tujuan</Th>
                 </TableHead>
                 <tbody>
                   {data.payouts.map((row) => {
@@ -291,6 +313,7 @@ export default async function TikTokFinancePage() {
                         <Td>
                           <Badge variant={state.variant}>{state.label}</Badge>
                         </Td>
+                        <Td>{destination(row)}</Td>
                       </Tr>
                     );
                   })}

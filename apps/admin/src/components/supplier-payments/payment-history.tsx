@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { Badge, Card, CardList, TableContainer, TableHead, Td, Th, Tr } from "@ammari/ui";
 import { formatDate, formatDateTime, formatRupiah } from "@ammari/ui/lib";
+import { monthStartOf } from "@ammari/accounting";
+import { PaidFromValue } from "@/components/paid-from/paid-from-value";
 import { PAYMENT_METHOD_LABELS } from "@/lib/supplier-payments/messages";
 import type { SupplierPaymentRow } from "@/lib/supplier-payments/payment-records";
 import { voidSupplierPaymentAction } from "./actions";
@@ -33,7 +35,16 @@ export function SummaryItem({ label, value, testId }: { label: string; value: st
   );
 }
 
-export function PaymentHistory({ payments, canRecord }: { payments: SupplierPaymentRow[]; canRecord: boolean }) {
+export function PaymentHistory({
+  payments,
+  canRecord,
+  closedMonths,
+}: {
+  payments: SupplierPaymentRow[];
+  canRecord: boolean;
+  /** First days of the closed months: "Dibayar dari" cannot change in them. */
+  closedMonths: ReadonlySet<string>;
+}) {
   if (payments.length === 0) return <p className="text-base text-neutral-600">Belum ada pembayaran.</p>;
 
   const proofCell = (payment: SupplierPaymentRow) =>
@@ -42,6 +53,23 @@ export function PaymentHistory({ payments, canRecord }: { payments: SupplierPaym
     canRecord && payment.voidedAt === null ? (
       <VoidRecordButton kind="payment" id={payment.id} label={payment.paymentNo} voidAction={voidSupplierPaymentAction} />
     ) : null;
+  // Changing it needs the same key as recording the payment (books-from-october.md §8).
+  const paidFromCell = (payment: SupplierPaymentRow, showLabel: boolean) => (
+    <PaidFromValue
+      record={{
+        paidFrom: payment.paidFrom,
+        setByStaff: payment.paidFromSetByStaff,
+        date: payment.paidAt,
+        method: payment.method,
+        voided: payment.voidedAt !== null,
+        monthClosed: closedMonths.has(monthStartOf(payment.paidAt)),
+      }}
+      target={{ kind: "payment", id: payment.id }}
+      documentLabel={payment.paymentNo}
+      canChange={canRecord}
+      showLabel={showLabel}
+    />
+  );
   const payeeName = (payment: SupplierPaymentRow) => payment.supplierName ?? "Tanpa pemasok";
 
   return (
@@ -72,6 +100,7 @@ export function PaymentHistory({ payments, canRecord }: { payments: SupplierPaym
                   Kepada {payeeName(payment)} · dicatat {formatDateTime(payment.createdAt)}
                   {payment.recordedByName ? ` oleh ${payment.recordedByName}` : ""}
                 </p>
+                {paidFromCell(payment, true)}
                 {payment.note && <p className="text-sm text-neutral-800">{payment.note}</p>}
                 {voided && <p className="text-sm text-neutral-700">{voidedLine(payment)}</p>}
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -88,6 +117,7 @@ export function PaymentHistory({ payments, canRecord }: { payments: SupplierPaym
           <Th>No. bayar</Th>
           <Th>Tanggal</Th>
           <Th>Metode</Th>
+          <Th>Dibayar dari</Th>
           <Th>Jumlah</Th>
           <Th>Dibayar kepada</Th>
           <Th>Dicatat oleh</Th>
@@ -108,6 +138,7 @@ export function PaymentHistory({ payments, canRecord }: { payments: SupplierPaym
                 </Td>
                 <Td className="text-neutral-700">{formatDate(new Date(payment.paidAt))}</Td>
                 <Td className="text-neutral-700">{PAYMENT_METHOD_LABELS[payment.method]}</Td>
+                <Td>{paidFromCell(payment, false)}</Td>
                 <Td className="tabular-nums text-neutral-900">
                   <Struck voided={voided}>{formatRupiah(payment.amount)}</Struck>
                 </Td>

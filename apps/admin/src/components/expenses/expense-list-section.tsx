@@ -7,6 +7,8 @@ import { MARKETING_CHANNEL_LABELS, MARKETING_CHANNEL_OPTIONS } from "@/lib/expen
 import { listBusinessExpenses } from "@/lib/expenses/records";
 import { expenseListHref, expenseMenuPath, type ExpenseListParams } from "@/lib/expenses/search-params";
 import { formatDateRange } from "@/lib/overview/format";
+import { PAID_FROM_FILTERS, PAID_FROM_FILTER_LABELS } from "@/lib/paid-from/rules";
+import { listClosedMonths } from "@/lib/paid-from/closed-months";
 import { ExpenseList } from "./expense-list";
 
 // The list tab of "Iklan" ("Catatan iklan") and of "Biaya" ("Biaya operasional")
@@ -32,7 +34,7 @@ export async function ExpenseListSection({
   page: string | undefined;
   perPage: string | undefined;
 }) {
-  const { rows, pagination, total } = await listBusinessExpenses(params, page, perPage);
+  const [{ rows, pagination, total }, closedMonths] = await Promise.all([listBusinessExpenses(params, page, perPage), listClosedMonths()]);
   const categoryOptions = expenseCategoriesInGroup(categories, params.group);
   const marketing = params.group === "marketing";
   const basePath = expenseMenuPath(params.group);
@@ -40,7 +42,7 @@ export async function ExpenseListSection({
   return (
     <>
       <div className="flex flex-col gap-3">
-        <form method="GET" action={basePath} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6 lg:items-end" aria-label={marketing ? "Filter iklan" : "Filter biaya"}>
+        <form method="GET" action={basePath} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 lg:items-end" aria-label={marketing ? "Filter iklan" : "Filter biaya"}>
           {params.range ? (
             <div className="flex flex-col gap-1.5" data-testid="expense-range">
               <input type="hidden" name="from" value={params.range.from} />
@@ -82,6 +84,17 @@ export async function ExpenseListSection({
             </div>
           )}
           <div className="flex flex-col gap-1.5">
+            <Label htmlFor="expense-filter-paid-from">Dibayar dari</Label>
+            <Select id="expense-filter-paid-from" name="paidFrom" defaultValue={params.paidFrom ?? ""}>
+              <option value="">Semua sumber dana</option>
+              {PAID_FROM_FILTERS.map((key) => (
+                <option key={key} value={key}>
+                  {PAID_FROM_FILTER_LABELS[key]}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div className="flex flex-col gap-1.5">
             <Label htmlFor="expense-q">Cari</Label>
             <Input id="expense-q" name="q" defaultValue={params.q ?? ""} placeholder={marketing ? "No. biaya, item, kampanye, catatan" : "No. biaya, item, catatan"} />
           </div>
@@ -97,7 +110,7 @@ export async function ExpenseListSection({
           Total {params.range ? formatDateRange(params.range.from, params.range.to) : monthLabel(params.month)}: <span className="font-semibold tabular-nums">{formatRupiah(total)}</span>
           {params.showVoided && <span className="text-sm text-neutral-600"> (tanpa yang dibatalkan)</span>}
         </p>
-        <ExpenseList rows={rows} categories={categories} scope={params.group} />
+        <ExpenseList rows={rows} categories={categories} scope={params.group} closedMonths={closedMonths} />
       </div>
       <Pagination
         pagination={pagination}
@@ -110,6 +123,7 @@ export async function ExpenseListSection({
           category: params.category,
           channel: marketing ? params.channelId : undefined,
           voided: params.showVoided ? "1" : undefined,
+          paidFrom: params.paidFrom,
           q: params.q,
           perPage,
         }}

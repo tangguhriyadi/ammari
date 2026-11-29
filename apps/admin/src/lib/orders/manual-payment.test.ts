@@ -240,9 +240,11 @@ describe("Isi cara bayar (older orders)", () => {
         .from(auditLog)
         .where(and(eq(auditLog.entityId, order.id), sql`${auditLog.action} like '%manual_payment'`))
         .orderBy(auditLog.createdAt);
+      const recorded = { ...CASH, receivedInto: null };
+      const updated = { ...TRANSFER, receivedInto: null };
       expect(audits).toEqual([
-        { action: "record_manual_payment", before: null, after: CASH },
-        { action: "update_manual_payment", before: CASH, after: TRANSFER },
+        { action: "record_manual_payment", before: null, after: recorded },
+        { action: "update_manual_payment", before: recorded, after: updated },
       ]);
 
       const state = await getManualPaymentState({ id: order.id, channelId: "whatsapp", status: "to_ship", isCheckout: false }, tx);
@@ -377,6 +379,45 @@ describe("loadManualPaymentOptions", () => {
       await tx.insert(accounts).values({ code: "1-1199", name: "Kas lama uji", type: "asset", normalBalance: "debit", parentCode: "1-1100", isActive: false, cashFlowGroup: "cash" });
       const options = await loadManualPaymentOptions(tx);
       expect(options.accounts.map((account) => account.code)).not.toContain("1-1199");
+    });
+  });
+});
+
+// books-from-october.md §4.5, §7.1 (session S3): the "Rekening pribadi pemilik (prive)" choice and
+// the Bank Ammari floor.
+describe("money received into the owner's personal account (prive)", () => {
+  const PRIVE = { method: "transfer" as const, receivedInto: "owner_personal" as const, paidOn: "2026-10-05" };
+  const LATER = new Date("2026-12-10T05:00:00Z");
+
+  test("saved with received_into; the ignored account is the method's mapped one; audited", async () => {
+    await withRollback(async (tx) => {
+      const { staff, orderInput } = await setup(tx);
+      const order = await createOrderWithManualPayment(orderInput({ orderDate: "2026-10-05" }), PRIVE, staff.id, tx, LATER);
+      expect(await paymentRow(tx, order.id)).toMatchObject({ receivedInto: "owner_personal", cashAccountCode: "1-1201", paidOn: "2026-10-05" });
+      const state = await getManualPaymentState({ id: order.id, channelId: "whatsapp", status: "to_ship", isCheckout: false }, tx);
+      expect(state?.payment?.receivedInto).toBe("owner_personal");
+      expect(await auditActions(tx, order.id)).toContain("record_manual_payment");
+    });
+  });
+
+  test("changed back to a business account clears received_into; the same prive again writes nothing", async () => {
+    await withRollback(async (tx) => {
+      const { staff, orderInput } = await setup(tx);
+      const order = await createOrderWithManualPayment(orderInput({ orderDate: "2026-10-05" }), PRIVE, staff.id, tx, LATER);
+      expect(await recordManualOrderPayment(order.id, PRIVE, staff.id, tx, LATER)).toEqual({ changed: false });
+      expect(await recordManualOrderPayment(order.id, { method: "cash", cashAccountCode: "1-1101", paidOn: "2026-10-05" }, staff.id, tx, LATER)).toEqual({ changed: true });
+      expect(await paymentRow(tx, order.id)).toMatchObject({ receivedInto: null, cashAccountCode: "1-1101" });
+    });
+  });
+
+  test("Bank Ammari is refused for a payment on 8 Oct and accepted on 9 Oct", async () => {
+    await withRollback(async (tx) => {
+      const { staff, orderInput } = await setup(tx);
+      const order = await createOrderWithManualPayment(orderInput({ orderDate: "2026-10-08" }), PRIVE, staff.id, tx, LATER);
+      const error = await rejection(recordManualOrderPayment(order.id, { method: "transfer", cashAccountCode: "1-1201", paidOn: "2026-10-08" }, staff.id, tx, LATER));
+      expect(error).toBeInstanceOf(FieldError);
+      expect(error.message).toBe(MANUAL_PAYMENT_MESSAGES.bankNotOpened);
+      expect(await recordManualOrderPayment(order.id, { method: "transfer", cashAccountCode: "1-1201", paidOn: "2026-10-09" }, staff.id, tx, LATER)).toEqual({ changed: true });
     });
   });
 });

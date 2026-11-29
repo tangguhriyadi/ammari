@@ -543,6 +543,7 @@ const LOOKUPS: Record<string, Lookup> = {
     const rows = await db.select({ id: roles.id, name: roles.name }).from(roles).where(inArray(roles.id, uuids(ids)));
     return byId(rows, (row) => ({ label: row.name, href: `/roles-staff/roles/${row.id}` }));
   },
+  tiktok_payout: async (_db, ids) => new Map(ids.map((id) => [id, { label: id, href: "/settings/integrations/tiktok/finance" }])),
   audit_log: async (_db, ids) => new Map(ids.map((id) => [id, { label: id.replace("..", " s.d. "), href: null }])),
 };
 
