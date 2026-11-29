@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { monthEndOf, nextMonthStart, postingDateFor, jakartaDateOf } from "../src/dates";
-import { decideAction, journalContentHash, planEvent } from "../src/plan";
+import { decideAction, guardHold, journalContentHash, planEvent } from "../src/plan";
 import type { PostingEvent } from "../src/rules/types";
 import { defaultContext } from "./context";
 
@@ -115,5 +115,35 @@ describe("period dates", () => {
     expect(postingDateFor("2027-01-17", new Set(["2027-01-01"]))).toBe("2027-02-01");
     expect(postingDateFor("2027-01-17", new Set(["2027-01-01", "2027-02-01"]))).toBe("2027-03-01");
     expect(postingDateFor("2027-01-17", new Set(["2027-02-01"]))).toBe("2027-01-17");
+  });
+});
+
+describe("guardHold (books-from-october.md §4.1, release A)", () => {
+  const none = { kind: "none", key, sourceDate: "2026-12-05" } as const;
+  const issue = { kind: "issue", key, sourceDate: "2026-12-05", issueCode: "x", details: {} } as const;
+  const journal = planEvent(journalEvent(balanced), 1, defaultContext());
+  const activeOf = (ruleVersion: number | null, sourceDate: string | null, entryDate = "2026-12-05") => ({ ruleVersion, sourceDate, entryDate });
+
+  test("no active journal: nothing to guard", () => {
+    expect(guardHold(none, undefined, 1, "2026-12-01")).toBeNull();
+    expect(guardHold(journal, undefined, 1, "2026-12-01")).toBeNull();
+  });
+
+  test("newer_rule: an active journal of a higher rule version, whatever the outcome", () => {
+    for (const planned of [journal, none, issue]) expect(guardHold(planned, activeOf(2, "2026-12-05"), 1, "2026-12-01")).toBe("newer_rule");
+    expect(guardHold(journal, activeOf(1, "2026-12-05"), 1, "2026-12-01")).toBeNull();
+    expect(guardHold(journal, activeOf(1, "2026-12-05"), 2, "2026-12-01")).toBeNull();
+    expect(guardHold(journal, activeOf(null, "2026-12-05"), 1, "2026-12-01")).toBeNull();
+  });
+
+  test("before_books: only a `none` over a journal dated before the start", () => {
+    expect(guardHold(none, activeOf(1, "2026-12-05"), 1, "2027-01-01")).toBe("before_books");
+    expect(guardHold(none, activeOf(1, "2026-12-05"), 1, "2026-12-05")).toBeNull();
+    expect(guardHold(none, activeOf(1, "2026-12-05"), 1, "2026-12-01")).toBeNull();
+    // The event's own date, not the entry date moved into a later open month.
+    expect(guardHold(none, activeOf(1, "2026-12-05", "2027-01-01"), 1, "2027-01-01")).toBe("before_books");
+    expect(guardHold(none, activeOf(1, null, "2026-12-20"), 1, "2027-01-01")).toBe("before_books");
+    expect(guardHold(journal, activeOf(1, "2026-12-05"), 1, "2027-01-01")).toBeNull();
+    expect(guardHold(issue, activeOf(1, "2026-12-05"), 1, "2027-01-01")).toBeNull();
   });
 });

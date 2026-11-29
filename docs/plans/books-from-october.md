@@ -1,12 +1,11 @@
 # Books from 1 October 2026, "Dibayar dari", and multi-attachments
 
-Status: **plan, 29 Nov 2026.** Owner decisions A1-A6 and B7-B11 were given on 29 Nov 2026. All
-questions in §14 were answered by the owner on 29 Nov 2026. Q-1 to Q-9 are **decided by owner,
-accountant to confirm**: the accountant has not signed off yet, and §14 also lists one extra item
-for the accountant (the business bank account held in the husband's name). Nothing here is built.
-Sessions start after the launch (from 8 Dec 2026, Q-14). A **[Q-n]** marker below now points to the
-answer in §14; where it still says "accountant to confirm", a different answer from the accountant
-changes that part before the session that builds it.
+Status: **plan, 29 Nov 2026; S1 (release A) built 29 Nov 2026, not yet deployed.** Owner decisions
+A1-A6 and B7-B11 were given on 29 Nov 2026. All questions in §14 were answered by the owner on 29 Nov
+2026, and **all are final**: on 29 Nov 2026 the owner decided Q-1 to Q-9 (and the husband's-name bank
+account note) as final; the accountant will not sign off separately, so nothing in this plan waits on
+the accountant. Sessions start after the launch (from 8 Dec 2026, Q-14). A **[Q-n]** marker below
+points to the answer in §14.
 
 Read with: [accounting.md](accounting.md) (§2 engine, §4 rules, §5.4 opening/trial, §7 close,
 §8 sessions, §12 runbook, §13 go-live), [accounting-decisions.md](accounting-decisions.md) (D-1 to
@@ -162,8 +161,11 @@ DML grants through R1's default privileges; add them to `PROTECTED_TABLES`
   NOTHING`), so an accountant's edit of that row is carried over. Values: individual, NPWP 2020,
   50 bps, Rp500.000.000, ends 2026-12-31. The exemption counts per tax year from 1 Jan 2026; Jan-Sep
   2026 had no turnover, so the row's values need no change **[Q-4]**.
+- `posting_runs.newer_rule_count`, `.before_books_count` (integer NOT NULL DEFAULT 0, CHECK ≥ 0):
+  the two runner guards' counters (§4.1). `accounting_books` joins `PROTECTED_TABLES`.
 - Backward compatible: the previous release ignores the table, never writes a journal before
-  1 Dec, never reads a 2026-10-01 tax row (no journal before 1 Dec exists).
+  1 Dec, never reads a 2026-10-01 tax row (no journal before 1 Dec exists), and its `posting_runs`
+  writes leave the two counters at 0.
 
 ### 3.2 0067 `money_out_paid_from` (S2)
 
@@ -580,7 +582,7 @@ month if October is closed. Likewise an older rule version would re-derive a new
 
 ---
 
-## 10. accounting-decisions.md updates (S10, docs only, after the accountant signs off)
+## 10. accounting-decisions.md updates (S10, docs only)
 
 - **D-22, rewritten:** "Pembukuan resmi mulai **1 Oktober 2026**, saldo awal per 30 September 2026
   **nol** (NIB terbit 2 Oktober 2026). Tidak ada bulan uji coba. Semua transaksi Oktober dan November
@@ -596,7 +598,7 @@ month if October is closed. Likewise an older rule version would re-derive a new
 - **D-17, note:** "Sebagian diganti Keputusan 26: staf memilih sumber dana (tiga pilihan tetap), bukan
   rekening bebas." Plus the policy note [Q-12]: "Rekening Bank Ammari (akun 1-1201, dibuka 9 Oktober
   2026) atas nama Muhammad Tangguh Riyadi, suami pemilik; wajib pajaknya Ajeng. Rekening ini dipakai
-  khusus untuk usaha." (Accountant to confirm that this is acceptable.)
+  khusus untuk usaha." (Decided final by the owner, 29 Nov 2026.)
 - **D-20, note** [Q-4]: "Batas omzet Rp500 juta dihitung per tahun pajak mulai 1 Januari 2026. Januari
   sampai September 2026 tidak ada omzet."
 - **New D-26 "Sumber dana pembayaran (Dibayar dari)":** every expense, ad, PO payment, production
@@ -611,7 +613,7 @@ month if October is closed. Likewise an older rule version would re-derive a new
   one default for all records; a clearing account the accountant moves; Pinjaman dari pemilik.
 - **New D-27 (proposed) "Bukti transaksi":** 1-10 attachments with a description per money-out record
   (0-10 per PO nota section); never deleted, voided with a reason; legacy purchases without one warn
-  at close, never block [Q-11]. (A documentation rule; included so the accountant sees it.)
+  at close, never block [Q-11]. (A documentation rule.)
 - D-22 or D-26 also records [Q-5] (zero-net cancelled test orders accepted, no flag), [Q-6] (legacy
   batches received on their posting date) and [Q-9] (legacy purchases dated by purchase date).
 - accounting.md: §5.4 and §13 point here; §11 index rows D-22, D-23, D-26, D-27.
@@ -688,22 +690,18 @@ written reason), the change, a re-close; reopen newest month first (as today).
 - **Money in to a personal account** is Prive ([Q-2]), but only if the owner marks each such
   payment and payout. One missed stays on Bank/Saldo Penjual and Rekonsiliasi will not tie to the
   bank statement; the §15 checklist and the review's TikTok payout list are the mitigation.
-- **Business account in the husband's name** (1-1201, opened 9 Oct): accepted by the owner,
-  accountant to confirm (D-17 note). If the accountant objects, only the policy note changes; the
-  postings do not.
+- **Business account in the husband's name** (1-1201, opened 9 Oct): decided final by the owner
+  (D-17 note). Should it ever change, only the policy note changes; the postings do not.
 - **Launch freeze:** sessions start after the launch, from 8 Dec 2026 [Q-14], so no write path changes
   before it. December records entered before S3 ships stay `paid_from` NULL (issue, filled later);
   that is the intended "never default", and the §15 checklist includes filling them.
-- **Accountant sign-off pending** on Q-1 to Q-9 and the D-17 note: a different answer changes S2
-  (mapping targets), S4/S5 (rules) or S6 (contribution) before they are built; S1 and S7-S9 do not
-  depend on it.
 - **Uploads:** 10 files × 10 MB cannot go in one request; sequential uploads can leave a record with
   fewer files than chosen. The UI keeps the failed ones for retry; min 1 is guaranteed by the first
   transaction.
 - **Trigger changes on append-only tables** (0067): the new function must allow exactly the paid_from
   triple and nothing else; the migration test tries every other column.
-- **PPh 2026 exemption:** counted per tax year from 1 Jan 2026; Jan-Sep had no turnover ([Q-4]), so no
-  risk left beyond the accountant's confirmation.
+- **PPh 2026 exemption:** counted per tax year from 1 Jan 2026; Jan-Sep had no turnover ([Q-4],
+  final), so no risk left.
 
 ---
 
@@ -725,22 +723,22 @@ Models: **Opus** for DB, migrations, engine and money; **Sonnet** for pure UI. R
 | S7 | Opus | 0069 `record_attachments` + purpose widen + triggers + backfill (proofs and `purchase_attachments`) + mirror trigger from `purchase_attachments`; `lib/attachments` (add, describe, void, audit); create-with-first-file in the expense and payment write paths; `findServablePrivateFile` join. | migration-0069: backfill one row per proof, "Bukti bayar"; one row per PO nota (note or "Nota pembelian", voided copied); old-release nota insert and void mirrored; PO may void its last nota; 11th refused; last void refused on a money-out record; concurrent adds serialise; old-release insert gets its row at commit; description 2/201 chars refused; route serves an attachment, 403 per purpose, orphan 404. | database, typescript, security |
 | S8 | Sonnet | Uploader component + expense/ad forms and detail (add, describe, void with reason sheet, voided collapsed), paperclip counts in lists. | unit: client validation; e2e: create with 3 files, add a 4th, void one with reason, last cannot be voided; lists at 390/1280. | react, typescript, security |
 | S9 | Sonnet | Same UI on PO payments, batch payments, legacy purchases, manual journals (new journals need ≥ 1), and the PO nota section on `/purchases/[id]` (0-10, descriptions). | e2e per surface at 390/1280; manual journal without a file refused; PO nota added with a description, last one voidable. | react, typescript, security |
-| S10 | Sonnet | Docs: accounting-decisions.md (D-22, D-23, D-17 note incl. the husband's-name account, D-20 note, D-26, D-27, Q-5/6/9 records), accounting.md §5.4/§11/§13 pointers, SPEC §5.4, runbook queries. Only after the accountant's sign-off. | none (docs) | typescript (links) |
+| S10 | Sonnet | Docs: accounting-decisions.md (D-22, D-23, D-17 note incl. the husband's-name account, D-20 note, D-26, D-27, Q-5/6/9 records), accounting.md §5.4/§11/§13 pointers, SPEC §5.4, runbook queries. | none (docs) | typescript (links) |
 
 Order (sessions start after the launch, from 8 Dec 2026 [Q-14]): S1 (deploy A to prod) → S2 → S3 + S4
 (deploy together) → S5 + S6 (deploy B) → runbook P4-P8. S7-S9 can run any time after S1, in parallel
-with the accounting work. S2, S4, S5 and S6 wait for nothing but the accountant's confirmation of
-Q-1 to Q-9; nothing waits on Shopee. Every session reads its migration file before committing; the
-human commits and pushes.
+with the accounting work. Nothing waits on the accountant (Q-1 to Q-9 are final) or on Shopee.
+Every session reads its migration file before committing; the human commits and pushes.
 
 ---
 
 ## 14. Questions (all answered by the owner, 29 Nov 2026)
 
-Q-1 to Q-9 are **decided by owner, accountant to confirm**. Q-10 to Q-15 are final (owner
-decisions). Each question is kept as asked, with its answer below it.
+All are final: Q-10 to Q-15 are owner decisions, and on 29 Nov 2026 the owner also decided Q-1 to
+Q-9 and the bank account note as final (the accountant will not sign off separately). Each question
+is kept as asked, with its answer below it.
 
-**For the accountant** (decided by owner, accountant to confirm)
+**Accounting treatment** (first asked of the accountant; decided final by the owner, 29 Nov 2026)
 
 - **Q-1** "Dana pribadi pemilik": credit 3-1001 Modal pemilik directly, a separate equity
   sub-account, or 2-2201 Pinjaman dari pemilik? Which person is "pemilik" in the books?
@@ -766,10 +764,10 @@ decisions). Each question is kept as asked, with its answer below it.
   **non-cash note**, not cash in and out (Prive receipts the same). (§4.2)
 - **Q-9** Legacy purchases: date on the purchase date or the day the stock was entered?
   **Answered:** the **purchase date** (`purchased_at`). (§4.3)
-- **Added for the accountant (from Q-12):** the business bank account (1-1201 "Bank Ammari",
-  opened 9 Oct 2026) is held in the name of **Muhammad Tangguh Riyadi**, the owner's husband, while the
-  taxpayer is Ajeng; it is used exclusively for the business. Please confirm this is acceptable
-  (policy note for D-17, §10).
+- **Added from Q-12:** the business bank account (1-1201 "Bank Ammari", opened 9 Oct 2026) is held in
+  the name of **Muhammad Tangguh Riyadi**, the owner's husband, while the taxpayer is Ajeng; it is used
+  exclusively for the business. **Decided final by the owner:** acceptable (policy note for D-17,
+  §10).
 
 **For the owner** (final)
 

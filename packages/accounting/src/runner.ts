@@ -18,10 +18,11 @@ import {
 } from "@ammari/db/schema";
 import { crossesCutover } from "./books";
 import { inReadCommitted, insertLines, insertReversal, loadClosedMonths, nextEntryNo, truncateDescription, type Database, type Tx } from "./ledger-write";
-import { POSTING_START_DATE, jakartaDateOf, monthStartOf, postingDateFor } from "./dates";
+import { getBooksStart } from "./books-start";
+import { isCalendarDate, jakartaDateOf, monthStartOf, postingDateFor } from "./dates";
 import { fixedAssetRule, type FixedAssetSnapshot } from "./rules/fixed-assets";
 import { PERIOD_CLOSE_SOURCE_TYPES } from "./period-close";
-import { comparableActiveHash, decideAction, planEvent, type PlannedOutcome } from "./plan";
+import { comparableActiveHash, decideAction, guardHold, planEvent, type GuardHold, type PlannedOutcome } from "./plan";
 import { expenseRule, type ExpenseSnapshot } from "./rules/expenses";
 import { supplierPaymentRule, type SupplierPaymentSnapshot } from "./rules/supplier-payments";
 import { purchaseChainRule, type PurchaseDocumentSnapshot } from "./rules/purchases";
@@ -52,6 +53,7 @@ import { ENGINE_ENTRY_KINDS, type AccountInfo, type PostingContext, type Posting
 // sekarang" button and the cron route (apps/web /api/internal/accounting/posting).
 
 export type { Database } from "./ledger-write";
+export { getBooksStart } from "./books-start";
 export { loadProductionBatchSnapshots } from "./production-loaders";
 export { loadOrderSnapshots } from "./sales-loaders";
 export { loadMarketplaceRefundSnapshots, loadTikTokAdjustmentSnapshots, loadTikTokPayoutSnapshots } from "./tiktok-loaders";
@@ -231,12 +233,16 @@ export function defaultPostingSources(now?: Date): PostingSource[] {
   ];
 }
 
-export async function loadPostingContext(db: Database, postingStartDate: string = POSTING_START_DATE): Promise<PostingContext> {
-  const [mappingRows, accountRows] = await Promise.all([
+/** Everything a rule may read besides its snapshot. The posting start is the books start from the
+ * database (getBooksStart, migration 0066) unless the caller passes one (tests, scripts). */
+export async function loadPostingContext(db: Database, postingStartDate?: string): Promise<PostingContext> {
+  if (postingStartDate !== undefined && !isCalendarDate(postingStartDate)) throw new Error(`postingStartDate is not a calendar date: ${JSON.stringify(postingStartDate)}`);
+  const [mappingRows, accountRows, booksStart] = await Promise.all([
     db.select({ key: accountMappings.mappingKey, code: accountMappings.accountCode }).from(accountMappings),
     db
       .select({ code: accounts.code, type: accounts.type, isActive: accounts.isActive, isHeader: accounts.isHeader, systemKey: accounts.systemKey })
       .from(accounts),
+    postingStartDate === undefined ? getBooksStart(db) : Promise.resolve(postingStartDate),
   ]);
   const accountMap = new Map<string, AccountInfo>();
   const systemAccounts = new Map<string, string>();
@@ -248,7 +254,7 @@ export async function loadPostingContext(db: Database, postingStartDate: string 
     mappings: new Map(mappingRows.map((row) => [row.key, row.code])),
     systemAccounts,
     accounts: accountMap,
-    postingStartDate,
+    postingStartDate: booksStart,
   };
 }
 
@@ -256,6 +262,7 @@ export interface PostingRunOptions {
   trigger: PostingRunTrigger;
   triggeredByStaffUserId?: string | null;
   sources?: PostingSource[];
+  /** Overrides the books start read from accounting_books (tests, scripts only). */
   postingStartDate?: string;
 }
 
@@ -267,6 +274,11 @@ export interface PostingRunResult {
   issueCount: number;
   /** Keys whose write failed (recorded as `posting_failed` issues, included in issueCount). */
   failedCount: number;
+  /** Keys left alone because their active journal has a higher rule_version (guardHold `newer_rule`). */
+  newerRuleCount: number;
+  /** Keys left alone because a `none` would have reversed a journal dated before the books start
+   * (guardHold `before_books`). */
+  beforeBooksCount: number;
 }
 
 /** Unambiguous even if a source id or event ever contains a separator character. */
@@ -374,19 +386,22 @@ async function insertEntry(tx: Tx, planned: Extract<PlannedOutcome, { kind: "jou
   await insertLines(tx, entry.id, planned.lines);
 }
 
-type WriteResult = { inserted: number; reversed: number; unchanged: number };
+type WriteResult = { inserted: number; reversed: number; unchanged: number; held: GuardHold | null };
 
 /** The write half for one key, under its advisory lock, re-deciding against the active journal as
  * it is now (another run may have posted it since the pre-read). */
-async function applyPlanned(db: Database, planned: PlannedOutcome, dependency: Dependency): Promise<WriteResult> {
+async function applyPlanned(db: Database, planned: PlannedOutcome, dependency: Dependency, guard: { ruleVersion: number; booksStart: string }): Promise<WriteResult> {
   return inReadCommitted(db, async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('ammari.posting'), hashtext(${keyString(planned.key)}))`);
     // Re-checked inside the transaction: the original's own reverse + repost is atomic, so a
     // committed original always has exactly one active journal.
-    if (!(await dependencyAllows(tx, dependency, planned.sourceDate))) return { inserted: 0, reversed: 0, unchanged: 0 };
+    if (!(await dependencyAllows(tx, dependency, planned.sourceDate))) return { inserted: 0, reversed: 0, unchanged: 0, held: null };
     const active = await loadActiveEntry(tx, planned.key);
+    // Re-checked against the journal as it is now (another run may have written it since the pre-read).
+    const held = guardHold(planned, active, guard.ruleVersion, guard.booksStart);
+    if (held) return { inserted: 0, reversed: 0, unchanged: 0, held };
     const action = decideAction(planned, comparableActiveHash(planned, active));
-    if (action === "unchanged" || action === "skip" || action === "issue") return { inserted: 0, reversed: 0, unchanged: action === "unchanged" ? 1 : 0 };
+    if (action === "unchanged" || action === "skip" || action === "issue") return { inserted: 0, reversed: 0, unchanged: action === "unchanged" ? 1 : 0, held: null };
     const closedMonths = await loadClosedMonths(tx);
     let reversed = 0;
     if ((action === "reverse" || action === "reverse_and_insert") && active) {
@@ -398,8 +413,13 @@ async function applyPlanned(db: Database, planned: PlannedOutcome, dependency: D
       await insertEntry(tx, planned, closedMonths);
       inserted = 1;
     }
-    return { inserted, reversed, unchanged: 0 };
+    return { inserted, reversed, unchanged: 0, held: null };
   });
+}
+
+function countHold(result: PostingRunResult, held: GuardHold): void {
+  if (held === "newer_rule") result.newerRuleCount += 1;
+  else result.beforeBooksCount += 1;
 }
 
 interface OpenIssue {
@@ -466,7 +486,16 @@ export async function runPosting(db: Database, options: PostingRunOptions): Prom
     .values({ trigger: options.trigger, triggeredByStaffUserId: options.triggeredByStaffUserId ?? null })
     .returning({ id: postingRuns.id });
   if (!run) throw new Error("failed to start a posting run");
-  const result: PostingRunResult = { runId: run.id, insertedCount: 0, reversedCount: 0, unchangedCount: 0, issueCount: 0, failedCount: 0 };
+  const result: PostingRunResult = {
+    runId: run.id,
+    insertedCount: 0,
+    reversedCount: 0,
+    unchangedCount: 0,
+    issueCount: 0,
+    failedCount: 0,
+    newerRuleCount: 0,
+    beforeBooksCount: 0,
+  };
 
   try {
     const context = await loadPostingContext(db, options.postingStartDate);
@@ -487,6 +516,16 @@ export async function runPosting(db: Database, options: PostingRunOptions): Prom
         }
 
         const planned = planEvent(event, source.ruleVersion, context);
+        // Pre-read: most keys are unchanged, and those need no transaction or lock at all.
+        const active = activeEntries.get(keyText);
+
+        // The release A guards (books-from-october.md §4.1): a key whose active journal this rule
+        // must not touch is left alone entirely: no write, no issue raised or resolved over it.
+        const held = guardHold(planned, active, source.ruleVersion, context.postingStartDate);
+        if (held) {
+          countHold(result, held);
+          continue;
+        }
 
         if (planned.kind === "issue") {
           result.issueCount += 1;
@@ -495,14 +534,16 @@ export async function runPosting(db: Database, options: PostingRunOptions): Prom
           continue;
         }
 
-        // Pre-read: most keys are unchanged, and those need no transaction or lock at all.
-        const active = activeEntries.get(keyText);
         const preAction = decideAction(planned, comparableActiveHash(planned, active));
         try {
           if (preAction === "unchanged") {
             result.unchangedCount += 1;
           } else if (preAction !== "skip") {
-            const written = await applyPlanned(db, planned, event);
+            const written = await applyPlanned(db, planned, event, { ruleVersion: source.ruleVersion, booksStart: context.postingStartDate });
+            if (written.held) {
+              countHold(result, written.held);
+              continue;
+            }
             result.insertedCount += written.inserted;
             result.reversedCount += written.reversed;
             result.unchangedCount += written.unchanged;
@@ -523,6 +564,16 @@ export async function runPosting(db: Database, options: PostingRunOptions): Prom
       .set({ status: "failed", finishedAt: sql`greatest(clock_timestamp(), ${postingRuns.startedAt})`, error: errorMessage(error) || "unknown error", ...counts(result) })
       .where(and(eq(postingRuns.id, run.id), runStillOurs()));
     throw error;
+  }
+
+  // Never expected outside a rollback (newer_rule) or a books start moved later (before_books): say so
+  // loudly, besides the posting_runs counters.
+  if (result.newerRuleCount > 0 || result.beforeBooksCount > 0) {
+    console.warn("[accounting] posting run left keys alone (books-from-october.md §4.1)", {
+      runId: run.id,
+      newerRule: result.newerRuleCount,
+      beforeBooks: result.beforeBooksCount,
+    });
   }
 
   await db
@@ -608,6 +659,8 @@ function counts(result: PostingRunResult) {
     reversedCount: result.reversedCount,
     unchangedCount: result.unchangedCount,
     issueCount: result.issueCount,
+    newerRuleCount: result.newerRuleCount,
+    beforeBooksCount: result.beforeBooksCount,
   };
 }
 
@@ -640,6 +693,11 @@ export interface PostingCompleteness {
   withOpenIssue: number;
   /** Events held behind their original (a void, a held return), which posts nothing yet. */
   held: number;
+  /** Events whose active journal the runner's guards leave alone (guardHold): written by a higher
+   * rule_version (`newer_rule`), or dated before the books start where the rule now says `none`
+   * (`before_books`). Never gaps: a posting run does not change them either. */
+  newerRule: number;
+  beforeBooks: number;
   gaps: PostingGap[];
   /** Active system journals in the window whose key no rule produces any more (e.g. a source
    * that vanished): the next run does not touch them, so they need a look. Only meaningful with the
@@ -662,7 +720,7 @@ export async function checkPostingCompleteness(
   const sources = options.sources ?? defaultPostingSources();
   const context = await loadPostingContext(db, options.postingStartDate);
   const [activeEntries, openIssues] = await Promise.all([loadActiveEntries(db), loadOpenIssues(db)]);
-  const result: PostingCompleteness = { checkedEvents: 0, posted: 0, withOpenIssue: 0, held: 0, gaps: [], orphans: [] };
+  const result: PostingCompleteness = { checkedEvents: 0, posted: 0, withOpenIssue: 0, held: 0, newerRule: 0, beforeBooks: 0, gaps: [], orphans: [] };
   const emitted = new Set<string>();
   const inWindow = (date: string) => date >= window.from && date <= window.to;
 
@@ -682,6 +740,16 @@ export async function checkPostingCompleteness(
       }
       const planned = planEvent(event, source.ruleVersion, context);
       const active = activeEntries.get(keyText);
+      // Same guards as runPosting: what the runner leaves alone is not a gap.
+      const guarded = guardHold(planned, active, source.ruleVersion, context.postingStartDate);
+      if (guarded === "newer_rule") {
+        result.newerRule += 1;
+        continue;
+      }
+      if (guarded === "before_books") {
+        result.beforeBooks += 1;
+        continue;
+      }
       const issues = openIssues.get(keyText) ?? [];
       if (planned.kind === "none") {
         if (active) result.gaps.push({ key: planned.key, sourceDate: planned.sourceDate, status: "stale" });

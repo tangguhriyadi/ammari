@@ -101,6 +101,29 @@ export function comparableActiveHash(planned: PlannedOutcome, active: { contentH
   return active.contentHash;
 }
 
+/** Why the runner leaves a key alone (books-from-october.md §4.1, release A), whatever the running
+ * rule says:
+ *   - `newer_rule`: the active journal was written by a HIGHER rule_version than the running rule's.
+ *     A rolled-back release can then never re-derive (or reverse, or raise an issue over) a newer
+ *     release's journals with its older rules;
+ *   - `before_books`: the rule says `none` and the active journal's own date (its source date, or
+ *     the entry date when it has none) is before the books start. Moving the start later by mistake
+ *     can then never unpost a month.
+ * null = no guard applies; the runner decides as before (decideAction). */
+export type GuardHold = "newer_rule" | "before_books";
+
+export function guardHold(
+  planned: PlannedOutcome,
+  active: { ruleVersion: number | null; sourceDate: string | null; entryDate: string } | undefined,
+  runningRuleVersion: number,
+  booksStart: string,
+): GuardHold | null {
+  if (!active) return null;
+  if (active.ruleVersion !== null && active.ruleVersion > runningRuleVersion) return "newer_rule";
+  if (planned.kind === "none" && (active.sourceDate ?? active.entryDate) < booksStart) return "before_books";
+  return null;
+}
+
 export type KeyAction = "unchanged" | "insert" | "reverse_and_insert" | "reverse" | "issue" | "skip";
 
 /** What the runner does for one key, given the active journal's content hash (null = none). */

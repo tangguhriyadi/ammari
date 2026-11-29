@@ -588,6 +588,11 @@ export const ACCOUNTING_TRIAL_MONTH = "2026-12-01";
  * active opening journal is dated exactly this day (journal_entries_opening_date_check, 0052). */
 export const ACCOUNTING_CUTOVER_DATE = "2027-01-01";
 
+/** The earliest day the books can ever start (docs/plans/books-from-october.md §3.1, migration 0066):
+ * 1 October 2026 (NIB issued 2 Oct 2026). The floor of `accounting_books.books_start` and of every
+ * journal's entry_date. The books start itself is data (`accounting_books`), not a constant. */
+export const ACCOUNTING_BOOKS_FLOOR = "2026-10-01";
+
 /** The last day of the trial month (D-22). */
 export const ACCOUNTING_TRIAL_MONTH_END = "2026-12-31";
 

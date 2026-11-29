@@ -18,7 +18,7 @@ export {
   type ReportRange,
 } from "./books";
 export { POSTING_START_DATE, isCalendarDate, jakartaDateOf, monthEndOf, monthStartOf, nextMonthStart, postingDateFor } from "./dates";
-export { comparableActiveHash, decideAction, journalContentHash, planEvent, type KeyAction, type PlannedOutcome } from "./plan";
+export { comparableActiveHash, decideAction, guardHold, journalContentHash, planEvent, type GuardHold, type KeyAction, type PlannedOutcome } from "./plan";
 export {
   PostingIssueError,
   negateOutcome,

@@ -32,9 +32,11 @@ function postgresClient(url: string): postgres.Sql {
 
 /** The ledger and append-only tables the plan names (§8.1 Session 12), re-checked against the
  * schema on 27 Nov 2026 (Session 11's fixed asset tables, Session 6's order_manual_payments and
- * the payment/settlement records added). The check covers EVERY table in `public`; this list must
- * additionally exist, so a rename shows up here instead of silently dropping out of the check. */
+ * the payment/settlement records added), plus accounting_books (0066, books-from-october.md §3.1).
+ * The check covers EVERY table in `public`; this list must additionally exist, so a rename shows up
+ * here instead of silently dropping out of the check. */
 export const PROTECTED_TABLES = [
+  "accounting_books",
   "accounts",
   "account_mappings",
   "fiscal_periods",

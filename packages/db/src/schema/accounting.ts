@@ -23,6 +23,7 @@ import {
   ACCOUNT_NORMAL_BALANCES,
   ACCOUNT_TYPES,
   CASH_BANK_ACCOUNT_CODE_PATTERN,
+  ACCOUNTING_BOOKS_FLOOR,
   ACCOUNTING_CUTOVER_DATE,
   ACCOUNTING_TRIAL_MONTH,
   CASH_FLOW_GROUPS,
@@ -244,13 +245,14 @@ export const journalEntries = pgTable(
     index("journal_entries_posted_by_staff_user_id_idx").on(table.postedByStaffUserId),
     check("journal_entries_entry_no_check", sql`${table.entryNo} ~ '^JU-[0-9]{6}-[0-9]{4,}$'`),
     // Session 12 (migration 0056): the number's YYYYMM is the entry's own month (nextEntryNo always
-    // numbers by entry_date), and nothing is dated before the books start (the December 2026 trial
-    // month, D-22; the app refuses earlier dates already). extract() on a date is immutable.
+    // numbers by entry_date). extract() on a date is immutable. The date floor was the December 2026
+    // trial month (0056); migration 0066 lowered it to the earliest possible books start, 1 Oct 2026
+    // (books-from-october.md §3.1). The engine still posts nothing before accounting_books.books_start.
     check(
       "journal_entries_entry_no_month_check",
       sql`substr(${table.entryNo}, 4, 6) = (extract(year from ${table.entryDate})::int * 100 + extract(month from ${table.entryDate})::int)::text`,
     ),
-    check("journal_entries_entry_date_floor_check", sql`${table.entryDate} >= ${sql.raw(`'${ACCOUNTING_TRIAL_MONTH}'`)}`),
+    check("journal_entries_entry_date_floor_check", sql`${table.entryDate} >= ${sql.raw(`'${ACCOUNTING_BOOKS_FLOOR}'`)}`),
     check("journal_entries_kind_check", checkIn(table.kind, JOURNAL_ENTRY_KINDS)),
     check(
       "journal_entries_source_key_check",
@@ -327,6 +329,12 @@ export const postingRuns = pgTable(
     reversedCount: integer("reversed_count").notNull().default(0),
     unchangedCount: integer("unchanged_count").notNull().default(0),
     issueCount: integer("issue_count").notNull().default(0),
+    // Migration 0066 (books-from-october.md §4.1): keys the runner's guards left alone. newer_rule = an
+    // active journal written by a higher rule_version than the running rule's (a rolled-back release
+    // never re-derives a newer one's journals); before_books = an active journal dated before the
+    // books start that a `none` outcome would otherwise have reversed.
+    newerRuleCount: integer("newer_rule_count").notNull().default(0),
+    beforeBooksCount: integer("before_books_count").notNull().default(0),
     error: text("error"),
   },
   (table) => [
@@ -341,6 +349,30 @@ export const postingRuns = pgTable(
       sql`${table.insertedCount} >= 0 and ${table.reversedCount} >= 0 and ${table.unchangedCount} >= 0 and ${table.issueCount} >= 0`,
     ),
     check("posting_runs_error_check", sql`(${table.status} = 'failed') = (${table.error} is not null)`),
+    check("posting_runs_guard_counts_check", sql`${table.newerRuleCount} >= 0 and ${table.beforeBooksCount} >= 0`),
+  ],
+);
+
+// ---------- Awal pembukuan, migration 0066 ----------
+// docs/plans/books-from-october.md §3.1, §4.1 (release A, S1): the first day the engine posts, as data
+// instead of a constant, so a later migration can move it (0068: 2026-10-01) and every release reads
+// the same value (getBooksStart in packages/accounting). Exactly one row (id = 1), inserted by 0066
+// with 2026-12-01 (the trial month, unchanged behaviour). Hand-authored trigger accounting_books_guard
+// (0066): DELETE is refused always; INSERT and UPDATE are refused unless current_user owns the table
+// (the migrator, never the app role `ammari_app`). The app never writes it: a change is a migration.
+export const accountingBooks = pgTable(
+  "accounting_books",
+  {
+    id: integer("id").primaryKey().default(1),
+    booksStart: date("books_start", { mode: "string" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (table) => [
+    check("accounting_books_single_row_check", sql`${table.id} = 1`),
+    check(
+      "accounting_books_books_start_check",
+      sql`${table.booksStart} >= ${sql.raw(`'${ACCOUNTING_BOOKS_FLOOR}'`)} and extract(day from ${table.booksStart}) = 1`,
+    ),
   ],
 );
 
