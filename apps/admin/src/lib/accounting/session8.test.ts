@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { supplierPaymentPaidOutcome } from "@ammari/accounting";
+import { PRODUCTION_CHAIN_RULE_VERSION, supplierPaymentPaidOutcome } from "@ammari/accounting";
 import { loadSupplierPaymentSnapshots, runPosting, type Database as LedgerDatabase, type PostingSource } from "@ammari/accounting/runner";
 import { costComponents, defectMovements, journalEntries, journalLines, postingIssues, productionBatchItems, stockMovements, suppliers } from "@ammari/db/schema";
 import { insertProductVariant, insertStaffUser, insertVariantForProduct } from "@ammari/db/test-fixtures";
@@ -153,7 +153,7 @@ describe("Session 8 through the real production write paths", () => {
       const first = await postAll(tx);
       expect(first.failedCount).toBe(0);
       const [r1] = await activeJournal(tx, "production_batch", batch.id, "posted");
-      expect(r1).toMatchObject({ entryDate: "2026-12-02", ruleVersion: 2 });
+      expect(r1).toMatchObject({ entryDate: "2026-12-02", ruleVersion: PRODUCTION_CHAIN_RULE_VERSION });
       expect(r1!.sides).toEqual([`Dr 1-1503 ${TOTAL}`, `Cr 1-1501 ${FABRIC}`, `Cr 2-1102 ${24 * JAHIT_PER_PCS}`, `Cr 2-1103 ${FINISHING}`]);
       expect(ROUNDING).toBe(13);
       // Still in production: no WIP close yet.
@@ -270,7 +270,7 @@ describe("Session 8 through the real production write paths", () => {
     });
   });
 
-  test("R4: a batch payment posted by the Session 2 rule (v1) is re-derived on the position rule (production_chain v2)", async () => {
+  test("R4: a batch payment posted by the Session 2 rule (v1) is re-derived on the position rule (production_chain v2 and later)", async () => {
     await withRollback(async (tx) => {
       const { staff, tailor, batch } = await hauraBatch(tx);
       setToday("2026-12-05");
@@ -296,9 +296,11 @@ describe("Session 8 through the real production write paths", () => {
       expect(history.map((entry) => [entry.kind, entry.ruleVersion])).toEqual([
         ["system", 1],
         ["reversal", 1],
-        ["system", 2],
+        ["system", PRODUCTION_CHAIN_RULE_VERSION],
       ]);
-      expect(history[2]!.sides).toEqual(["Dr 2-1102 300000", "Cr 1-1101 300000"]);
+      // v3 (books-from-october.md §4.2): the cash side follows "Dibayar dari" (Dana pribadi pemilik →
+      // 3-1001 Modal pemilik), not the method.
+      expect(history[2]!.sides).toEqual(["Dr 2-1102 300000", "Cr 3-1001 300000"]);
       expect(await postAll(tx)).toMatchObject({ insertedCount: 0, reversedCount: 0, failedCount: 0 });
     });
   });

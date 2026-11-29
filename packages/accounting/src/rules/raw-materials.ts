@@ -12,10 +12,9 @@ import { resolveOrIssue, systemAccount, type PostingContext, type PostingEvent, 
 //   adjustment rows written together that net to zero, lib/inventory/fabric-stock.ts
 //   reclassifyFabricStock) stays inside 1-1501: no journal.
 //
-//   Legacy single-row purchases (type 'purchase', ref_type 'manual') predate goods receipts and the
-//   cut-over; one dated on or after the posting start is never guessed into a journal: it is the
-//   posting issue `legacy_raw_purchase` (raw materials enter the books only through goods receipts,
-//   D-14). Their voids post nothing (the original never has a journal, plan §2).
+//   Legacy single-row purchases (type 'purchase' not written by a goods receipt) are no longer this
+//   rule's: since books-from-october.md S4 they post through rule legacy_raw_purchase
+//   (./legacy-purchases.ts), which owns their keys. This rule's output is unchanged, so it keeps v1.
 //   Consumption by production (type 'production') is R1, Session 8.
 
 export const FABRIC_MOVEMENT_SOURCE_TYPE = "fabric_stock_movement";
@@ -27,15 +26,13 @@ export interface RawMaterialMovementSnapshot {
   id: string;
   material: RawMaterialKind;
   itemName: string;
-  kind: "adjustment" | "legacy_purchase";
+  kind: "adjustment";
   reason: StockAdjustmentReason | null;
   qty: number;
   valueAmount: number;
   createdAt: Date;
   /** One leg of a colour reclassification pair (nets to zero inside the fabric account). */
   isReclassification: boolean;
-  /** A legacy purchase voided since (its void is the owner's fix: no issue any more). */
-  voided: boolean;
 }
 
 const INVENTORY_KEY: Record<RawMaterialKind, string> = { fabric: "inventory.fabric", accessory: "inventory.accessory" };
@@ -78,17 +75,7 @@ export const rawMaterialAdjustmentRule: PostingRule<RawMaterialMovementSnapshot>
     const sourceType = movement.material === "fabric" ? FABRIC_MOVEMENT_SOURCE_TYPE : ACCESSORY_MOVEMENT_SOURCE_TYPE;
     const sourceDate = jakartaDateOf(movement.createdAt);
     if (sourceDate < context.postingStartDate) {
-      return [{ key: { sourceType, sourceId: movement.id, sourceEvent: movement.kind === "adjustment" ? "adjustment" : "legacy_purchase" }, sourceDate, outcome: { kind: "none" } }];
-    }
-    if (movement.kind === "legacy_purchase") {
-      if (movement.voided) return [{ key: { sourceType, sourceId: movement.id, sourceEvent: "legacy_purchase" }, sourceDate, outcome: { kind: "none" } }];
-      return [
-        {
-          key: { sourceType, sourceId: movement.id, sourceEvent: "legacy_purchase" },
-          sourceDate,
-          outcome: { kind: "issue", issueCode: "legacy_raw_purchase", details: { material: movement.material, itemName: movement.itemName, valueAmount: movement.valueAmount } },
-        },
-      ];
+      return [{ key: { sourceType, sourceId: movement.id, sourceEvent: "adjustment" }, sourceDate, outcome: { kind: "none" } }];
     }
     const event: PostingEvent = { key: { sourceType, sourceId: movement.id, sourceEvent: "adjustment" }, sourceDate, outcome: rawMaterialAdjustmentOutcome(movement, context) };
     return [event];

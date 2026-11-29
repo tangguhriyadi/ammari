@@ -3,6 +3,7 @@ import { planEvent } from "../src/plan";
 import { purchaseGuardViolations } from "../src/purchase-guard";
 import {
   purchaseChainEvents,
+  purchaseChainRule,
   replayPurchaseChain,
   stepKey,
   type ChainResult,
@@ -71,7 +72,9 @@ function reversalOf(original: PurchaseReceiptItemSnapshot, id: string, receivedA
 }
 
 function payment(id: string, paidAt: string, amount: number, extra: Partial<PurchasePaymentSnapshot> = {}): PurchasePaymentSnapshot {
-  return { id, paymentNo: `BYR-${id}`, paidAt, createdAt: at(`${paidAt}T05:00:00Z`), amount, method: "transfer", voidedAt: null, ...extra };
+  // v3: the cash side follows "Dibayar dari"; the fixtures keep the account their method used to pick.
+  const paidFrom = extra.method === "cash" ? "cash" : "bank";
+  return { id, paymentNo: `BYR-${id}`, paidAt, createdAt: at(`${paidAt}T05:00:00Z`), amount, method: "transfer", paidFrom, voidedAt: null, ...extra };
 }
 
 function returnOut(id: string, occurredAt: string, value: number): PurchaseDefectReturnSnapshot {
@@ -460,6 +463,71 @@ describe("purchase chain (P1-P6)", () => {
         // Every journal is balanced and postable as planned.
         expect(planEvent(event, 2, context).kind).toBe("journal");
       }
+    });
+  });
+
+  describe("purchase_chain v3: \"Dibayar dari\" (books-from-october.md §4.2)", () => {
+    test("the rule version is 3", () => {
+      expect(purchaseChainRule.ruleVersion).toBe(3);
+    });
+
+    test.each([
+      ["bank", "1-1201"],
+      ["cash", "1-1101"],
+    ] as const)("%s: the payment's cash side is %s with that cash dimension, whatever the method", (paidFrom, account) => {
+      const list = events(documentOf({ receiptItems: [receipt("r1", "2026-12-03", 600_000)], payments: [payment("p1", "2026-12-04", 600_000, { method: "cash", paidFrom })] }));
+      const paid = find(list, "supplier_payment", "p1", "paid").outcome;
+      expect(net(paid)).toEqual({ "2-1101": 600_000, [account]: -600_000 });
+      if (paid.kind !== "journal") throw new Error();
+      expect(paid.lines.every((line) => line.cashAccountCode === account)).toBe(true);
+    });
+
+    test("owner_personal: Cr 3-1001 Modal pemilik, no cash dimension on any line; its void is the exact negation", () => {
+      const list = events(
+        documentOf({ receiptItems: [receipt("r1", "2026-12-03", 600_000)], payments: [payment("p1", "2026-12-04", 600_000, { paidFrom: "owner_personal", voidedAt: at("2026-12-09T03:00:00Z") })] }),
+      );
+      const paid = find(list, "supplier_payment", "p1", "paid").outcome;
+      const voided = find(list, "supplier_payment", "p1", "void").outcome;
+      expect(net(paid)).toEqual({ "2-1101": 600_000, "3-1001": -600_000 });
+      expect(net(voided)).toEqual({ "2-1101": -600_000, "3-1001": 600_000 });
+      for (const outcome of [paid, voided]) {
+        if (outcome.kind !== "journal") throw new Error();
+        expect(outcome.lines.every((line) => !line.cashAccountCode)).toBe(true);
+      }
+      const p1 = find(list, "supplier_payment", "p1", "paid");
+      expect(purchaseGuardViolations(p1.key, paid.kind === "journal" ? paid.lines : [], (code) => context.accounts.get(code)?.type, { ownerFundsAccount: "3-1001" })).toEqual([]);
+    });
+
+    test("no \"Dibayar dari\" on a payment: paid_from_missing, which holds the rest of the document's chain", () => {
+      const list = events(
+        documentOf({
+          payments: [payment("p1", "2026-12-02", 400_000, { paidFrom: null })],
+          receiptItems: [receipt("r0", "2026-12-01", 100_000), receipt("r1", "2026-12-05", 1_000_000)],
+        }),
+      );
+      expect(find(list, "goods_receipt_item", "r0", "received").outcome.kind).toBe("journal");
+      expect(find(list, "supplier_payment", "p1", "paid").outcome).toMatchObject({
+        kind: "issue",
+        issueCode: "paid_from_missing",
+        details: { recordType: "supplier_payment", paymentNo: "BYR-p1", paidAt: "2026-12-02", documentNo: "PO-202612-001" },
+      });
+      expect(find(list, "goods_receipt_item", "r1", "received").outcome).toMatchObject({ kind: "issue", issueCode: "paid_from_missing" });
+    });
+
+    test("a payment dated before the books start without a source holds nothing (it is not posted)", () => {
+      const list = events(documentOf({ payments: [payment("p1", "2026-11-20", 400_000, { paidFrom: null })], receiptItems: [receipt("r1", "2026-12-05", 1_000_000)] }));
+      expect(find(list, "supplier_payment", "p1", "paid").outcome.kind).toBe("none");
+      expect(net(find(list, "goods_receipt_item", "r1", "received").outcome)).toEqual({ "1-1501": 1_000_000, "1-1601": -400_000, "2-1101": -600_000 });
+    });
+
+    test("a change of \"Dibayar dari\" changes the payment's content hash only", () => {
+      const doc = (paidFrom: "bank" | "owner_personal") => documentOf({ receiptItems: [receipt("r1", "2026-12-03", 600_000)], payments: [payment("p1", "2026-12-04", 600_000, { paidFrom })] });
+      const hash = (paidFrom: "bank" | "owner_personal", sourceType: string, id: string, event: string) => {
+        const planned = planEvent(find(events(doc(paidFrom)), sourceType, id, event), 3, context);
+        return planned.kind === "journal" ? planned.contentHash : planned.kind;
+      };
+      expect(hash("bank", "supplier_payment", "p1", "paid")).not.toBe(hash("owner_personal", "supplier_payment", "p1", "paid"));
+      expect(hash("bank", "goods_receipt_item", "r1", "received")).toBe(hash("owner_personal", "goods_receipt_item", "r1", "received"));
     });
   });
 });

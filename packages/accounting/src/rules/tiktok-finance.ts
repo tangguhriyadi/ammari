@@ -1,4 +1,6 @@
+import type { ReceivedIntoDestination } from "@ammari/db/schema";
 import { jakartaDateOf } from "../dates";
+import { receivedIntoAccount } from "./funding";
 import { mappedAccount, resolveOrIssue, systemAccount, type PostingContext, type PostingEvent, type PostingOutcome, type PostingRule } from "./types";
 
 // TikTok Shop money that is not an order (docs/plans/tiktok-shop-integration.md §5.4, T8; D-11, Q8, Q17).
@@ -9,6 +11,9 @@ import { mappedAccount, resolveOrIssue, systemAccount, type PostingContext, type
 //      the payout PAID: Dr cash.tiktok_payout (default 1-1201 Bank utama, Q17) / Cr 1-1303 Saldo
 //      Penjual TikTok, the payout amount. Replaces the manual withdrawal journal for TikTok (the
 //      template stays for Shopee). A payout before the posting start is in the opening balance.
+//      v2 (books-from-october.md §4.2, Q-2): a payout with an active tiktok_payout_destinations row
+//      ("Dicairkan ke rekening pribadi pemilik") is Dr received_into.owner_personal (3-1002 Prive)
+//      instead, without a cash dimension (Q-8).
 //      PAID without a readable amount or time → `tiktok_payout_unreadable`; any other status
 //      (PROCESSING, FAILED, ...) → nothing yet.
 //   M5 (tiktok_statement_transaction, id, adjustment), the Jakarta date of the statement's
@@ -20,7 +25,7 @@ import { mappedAccount, resolveOrIssue, systemAccount, type PostingContext, type
 //      parse, or a statement held as not adding up → `tiktok_statement_held`.
 
 export const TIKTOK_PAYOUT_SOURCE_TYPE = "tiktok_payout";
-export const TIKTOK_PAYOUT_RULE_VERSION = 1;
+export const TIKTOK_PAYOUT_RULE_VERSION = 2;
 export const TIKTOK_STATEMENT_TRANSACTION_SOURCE_TYPE = "tiktok_statement_transaction";
 export const TIKTOK_ADJUSTMENT_RULE_VERSION = 1;
 
@@ -68,6 +73,8 @@ export interface TikTokPayoutSnapshot {
   createTime: Date | null;
   heldReason: string | null;
   bankAccountLast4: string | null;
+  /** The active tiktok_payout_destinations row's destination, or null (the business account). */
+  destination: ReceivedIntoDestination | null;
 }
 
 export function tiktokPayoutEvents(payout: TikTokPayoutSnapshot, context: PostingContext): PostingEvent[] {
@@ -85,8 +92,19 @@ export function tiktokPayoutEvents(payout: TikTokPayoutSnapshot, context: Postin
   const amount = payout.amount;
   return event(
     resolveOrIssue(() => {
-      const bank = mappedAccount(context, TIKTOK_PAYOUT_MAPPING_KEY, UNMAPPED_TIKTOK_PAYOUT_ISSUE);
       const memo = payout.bankAccountLast4 ? `${payout.paymentId} (rekening ...${payout.bankAccountLast4})` : payout.paymentId;
+      if (payout.destination !== null) {
+        const prive = receivedIntoAccount(payout.destination, context);
+        return {
+          kind: "journal",
+          description: `Pencairan Saldo Penjual TikTok ${payout.paymentId} ke rekening pribadi pemilik (prive)`,
+          lines: [
+            { accountCode: prive, debit: amount, credit: 0, channelId: "tiktok", memo },
+            { accountCode: systemAccount(context, TIKTOK_SELLER_BALANCE), debit: 0, credit: amount, channelId: "tiktok", memo },
+          ],
+        };
+      }
+      const bank = mappedAccount(context, TIKTOK_PAYOUT_MAPPING_KEY, UNMAPPED_TIKTOK_PAYOUT_ISSUE);
       return {
         kind: "journal",
         description: `Pencairan Saldo Penjual TikTok ${payout.paymentId}`,

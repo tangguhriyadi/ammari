@@ -4,7 +4,9 @@ import { planEvent } from "../src/plan";
 import { marketplaceRefundEvents, type MarketplaceRefundSnapshot } from "../src/rules/marketplace-refunds";
 import { salesEvents, type OrderSnapshot } from "../src/rules/sales";
 import {
+  TIKTOK_ADJUSTMENT_RULE_VERSION,
   TIKTOK_ADJUSTMENT_UNMAPPED_ISSUE,
+  TIKTOK_PAYOUT_RULE_VERSION,
   isTikTokAdsAdjustmentType,
   tiktokAdjustmentEvents,
   tiktokAdjustmentMappingKey,
@@ -180,7 +182,7 @@ describe("S7 marketplace_refund (refund-only, Q10)", () => {
 });
 
 function payout(overrides: Partial<TikTokPayoutSnapshot> = {}): TikTokPayoutSnapshot {
-  return { paymentId: "pay-tt-1", amount: 1_250_000, status: "PAID", paidTime: at("2026-12-14T17:10:00Z"), createTime: at("2026-12-13T02:00:00Z"), heldReason: null, bankAccountLast4: "9876", ...overrides };
+  return { paymentId: "pay-tt-1", amount: 1_250_000, status: "PAID", paidTime: at("2026-12-14T17:10:00Z"), createTime: at("2026-12-13T02:00:00Z"), heldReason: null, bankAccountLast4: "9876", destination: null, ...overrides };
 }
 
 describe("M3 tiktok_payout (Q17)", () => {
@@ -205,6 +207,29 @@ describe("M3 tiktok_payout (Q17)", () => {
     expect(tiktokPayoutEvents(payout({ status: "FAILED" }), context)[0]?.outcome).toEqual({ kind: "none" });
     expect(tiktokPayoutEvents(payout({ paidTime: null }), context)[0]?.outcome).toMatchObject({ kind: "issue", issueCode: "tiktok_payout_unreadable" });
     expect(tiktokPayoutEvents(payout({ amount: null, heldReason: "money_format" }), context)[0]?.outcome).toMatchObject({ kind: "issue", issueCode: "tiktok_payout_unreadable" });
+  });
+
+  test("v2: a payout marked \"Dicairkan ke rekening pribadi pemilik\" is Dr 3-1002 Prive / Cr 1-1303, no cash dimension (Q-2, Q-8)", () => {
+    const context = defaultContext({ mappings: { "cash.tiktok_payout": "1-1201" } });
+    const [event] = tiktokPayoutEvents(payout({ destination: "owner_personal" }), context);
+    expect(sides(event?.outcome)).toEqual(["Dr 3-1002 1250000", "Cr 1-1303 1250000"]);
+    if (event?.outcome.kind !== "journal") throw new Error();
+    expect(event.outcome.lines.every((line) => !line.cashAccountCode && line.channelId === "tiktok")).toBe(true);
+    expect(planEvent(event, 2, context).kind).toBe("journal");
+    // Removing the mark changes the content, so the engine reverses and re-posts on the bank.
+    const bank = planEvent(tiktokPayoutEvents(payout(), context)[0]!, 2, context);
+    const prive = planEvent(event, 2, context);
+    expect(bank.kind === "journal" && prive.kind === "journal" && bank.contentHash !== prive.contentHash).toBe(true);
+  });
+
+  test("v2: Prive unmapped is an issue, never the bank", () => {
+    const [event] = tiktokPayoutEvents(payout({ destination: "owner_personal" }), defaultContext({ mappings: { "received_into.owner_personal": null } }));
+    expect(event?.outcome).toMatchObject({ kind: "issue", issueCode: "unmapped_received_into" });
+  });
+
+  test("the payout rule is version 2; the adjustment rule keeps version 1", () => {
+    expect(TIKTOK_PAYOUT_RULE_VERSION).toBe(2);
+    expect(TIKTOK_ADJUSTMENT_RULE_VERSION).toBe(1);
   });
 
   test("a payout before the posting start is in the opening balance (cut-over filter)", () => {

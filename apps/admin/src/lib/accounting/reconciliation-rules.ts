@@ -17,7 +17,11 @@ export interface MaterialFigures {
   adjustments: number;
   /** Consumption by production, dated by its batch's posting: journaled by R1 (Session 8). */
   production: number;
-  /** Legacy single-row purchases and their voids: never journaled (posting issue / void rule). */
+  /** Legacy single-row purchases and the voids of journaled ones, on their purchase date / the void's
+   * date: journaled by rule legacy_raw_purchase (books-from-october.md §4.3, S4). */
+  legacyPurchases: number;
+  /** Voids of legacy purchases dated before the books start: their originals were never journaled,
+   * so neither are they (void rule). */
   legacy: number;
   /** Reversals of receipts dated before the books start: their originals were never journaled,
    * so neither are they (plan §2, void rule). */
@@ -39,7 +43,7 @@ export interface MaterialReconciliation extends MaterialFigures {
 
 export function reconcileMaterial(figures: MaterialFigures): MaterialReconciliation {
   const notJournaled = figures.legacy + figures.voidsBeforeBooks;
-  const stockValue = figures.beforeBooks + figures.receipts + figures.receiptReversals + figures.adjustments + figures.production + notJournaled;
+  const stockValue = figures.beforeBooks + figures.receipts + figures.receiptReversals + figures.adjustments + figures.production + figures.legacyPurchases + notJournaled;
   const difference = figures.ledger - (stockValue - notJournaled);
   const status: ReconciliationStatus = difference !== 0 ? "mismatch" : notJournaled !== 0 ? "explained" : "ok";
   return { ...figures, stockValue, notJournaled, difference, status };

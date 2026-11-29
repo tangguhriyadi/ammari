@@ -20,7 +20,6 @@ function movement(overrides: Partial<RawMaterialMovementSnapshot> = {}): RawMate
     valueAmount: -90_000,
     createdAt: new Date("2026-12-04T20:00:00Z"), // 5 Dec in Jakarta
     isReclassification: false,
-    voided: false,
     ...overrides,
   };
 }
@@ -76,13 +75,9 @@ describe("P7 raw-material adjustments", () => {
     expect(only(movement({ createdAt: new Date("2026-11-30T10:00:00Z") })).outcome).toEqual({ kind: "none" });
   });
 
-  test("a legacy manual purchase after the posting start is an issue, never a journal (D-14: only receipts)", () => {
-    const event = only(movement({ kind: "legacy_purchase", reason: null, qty: 5, valueAmount: 500_000 }));
-    expect(event.key.sourceEvent).toBe("legacy_purchase");
-    expect(event.outcome).toMatchObject({ kind: "issue", issueCode: "legacy_raw_purchase" });
-    expect(only(movement({ kind: "legacy_purchase", reason: null, createdAt: new Date("2026-10-01T00:00:00Z") })).outcome).toEqual({ kind: "none" });
-    // Voiding it is the fix: the issue goes away (the runner resolves it on "none").
-    expect(only(movement({ kind: "legacy_purchase", reason: null, qty: 5, valueAmount: 500_000, voided: true })).outcome).toEqual({ kind: "none" });
+  test("legacy purchases left this rule for legacy_raw_purchase (books-from-october.md §4.3); P7 itself is unchanged and keeps v1", () => {
+    expect(rawMaterialAdjustmentRule.ruleVersion).toBe(1);
+    expect(only(movement()).key.sourceEvent).toBe("adjustment");
   });
 
   test("markReclassifications: two legs of one fabric at the same instant netting to zero; nothing else", () => {

@@ -45,7 +45,7 @@ function batchOf(overrides: Partial<ProductionBatchSnapshot> = {}): ProductionBa
       { supplierId: TAILOR, supplierName: "Penjahit Bu Ani", total: JAHIT },
       { supplierId: null, supplierName: null, total: FINISHING },
     ],
-    hasLegacyStock: false,
+    legacyStock: [],
     receiptItems: [],
     payments: [],
     defectReturns: [],
@@ -96,6 +96,8 @@ function payment(id: string, paidAt: string, amount: number, extra: Partial<Prod
     createdAt: at(`${paidAt}T05:00:00Z`),
     amount,
     method: "transfer",
+    // v3: the cash side follows "Dibayar dari"; the fixtures keep the account their method used to pick.
+    paidFrom: extra.method === "cash" ? "cash" : "bank",
     voidedAt: null,
     ...extra,
   };
@@ -150,11 +152,6 @@ describe("R1 batch posted", () => {
     expect(sides(eventFor(all, "supplier_payment", "p1", "paid").outcome)).toEqual(["Dr 2-1102 400000", "Cr 1-1201 400000"]);
   });
 
-  test("a legacy batch (stock added at posting, before goods receipts) is never guessed", () => {
-    const all = events(batchOf({ hasLegacyStock: true, receiptStatus: "received" }));
-    expect(eventFor(all, "production_batch", "batch-1", "posted").outcome).toMatchObject({ kind: "issue", issueCode: "legacy_batch_stock" });
-    expect(all.some((event) => event.key.sourceEvent === "wip_close")).toBe(false);
-  });
 });
 
 describe("R2 output received", () => {
@@ -359,8 +356,126 @@ describe("D-14 guard and WIP as of a date", () => {
     expect(batchWipAsOf(batch, "2026-12-15")).toBe(0);
   });
 
-  test("the rule is version 2 (supersedes the Session 2 batch-payment journals)", () => {
-    expect(productionChainRule.ruleVersion).toBe(2);
+  test("the rule is version 3 (\"Dibayar dari\" and legacy batches, books-from-october.md §4.2, §4.4)", () => {
+    expect(productionChainRule.ruleVersion).toBe(3);
     expect(productionChainRule.name).toBe("production_chain");
+  });
+});
+
+describe("production_chain v3: \"Dibayar dari\" on batch payments (books-from-october.md §4.2)", () => {
+  test.each([
+    ["bank", "1-1201"],
+    ["cash", "1-1101"],
+  ] as const)("%s: the cash side is %s with that cash dimension, whatever the method", (paidFrom, account) => {
+    const all = events(batchOf({ payments: [payment("p1", "2026-12-05", 500_000, { method: "cash", paidFrom })] }));
+    const paid = eventFor(all, "supplier_payment", "p1", "paid").outcome;
+    expect(sides(paid)).toEqual(["Dr 2-1102 500000", `Cr ${account} 500000`]);
+    if (paid.kind !== "journal") throw new Error();
+    expect(paid.lines.every((line) => line.cashAccountCode === account)).toBe(true);
+  });
+
+  test("owner_personal: Cr 3-1001 without a cash dimension; the void negates it exactly", () => {
+    const all = events(batchOf({ payments: [payment("p1", "2026-12-05", 500_000, { paidFrom: "owner_personal", voidedAt: at("2026-12-07T03:00:00Z") })] }));
+    const paid = eventFor(all, "supplier_payment", "p1", "paid").outcome;
+    const voided = eventFor(all, "supplier_payment", "p1", "void").outcome;
+    expect(sides(paid)).toEqual(["Dr 2-1102 500000", "Cr 3-1001 500000"]);
+    expect(sides(voided)).toEqual(["Dr 3-1001 500000", "Cr 2-1102 500000"]);
+    for (const outcome of [paid, voided]) {
+      if (outcome.kind !== "journal") throw new Error();
+      expect(outcome.lines.every((line) => !line.cashAccountCode)).toBe(true);
+    }
+  });
+
+  test("no source: paid_from_missing, which holds that payee's later steps and R3, but not another payee's payment", () => {
+    const all = events(
+      batchOf({
+        receiptItems: fullReceipts(),
+        receiptStatus: "received",
+        payments: [payment("p1", "2026-12-05", 500_000, { paidFrom: null }), payment("p2", "2026-12-06", 100_000), payment("p3", "2026-12-07", 50_000, { supplierId: null, supplierName: null })],
+      }),
+    );
+    expect(eventFor(all, "production_batch", "batch-1", "posted").outcome.kind).toBe("journal");
+    expect(eventFor(all, "supplier_payment", "p1", "paid").outcome).toMatchObject({
+      kind: "issue",
+      issueCode: "paid_from_missing",
+      details: { recordType: "supplier_payment", paymentNo: "BYR-p1", paidAt: "2026-12-05", documentNo: "BTC-202612-001" },
+    });
+    expect(eventFor(all, "supplier_payment", "p2", "paid").outcome).toMatchObject({ kind: "issue", issueCode: "paid_from_missing" });
+    expect(sides(eventFor(all, "supplier_payment", "p3", "paid").outcome)).toEqual(["Dr 2-1103 50000", "Cr 1-1201 50000"]);
+    expect(eventFor(all, "production_batch", "batch-1", "wip_close").outcome).toMatchObject({ kind: "issue", issueCode: "paid_from_missing" });
+  });
+
+  test("a payment before the books start without a source holds nothing", () => {
+    const all = events(batchOf({ postedAt: at("2026-11-20T03:00:00Z"), payments: [payment("p0", "2026-11-25", 100_000, { paidFrom: null }), payment("p1", "2026-12-05", 400_000)] }));
+    expect(eventFor(all, "supplier_payment", "p0", "paid").outcome.kind).toBe("none");
+    expect(sides(eventFor(all, "supplier_payment", "p1", "paid").outcome)).toEqual(["Dr 2-1102 400000", "Cr 1-1201 400000"]);
+  });
+});
+
+describe("production_chain v3: legacy batches (stock added at posting, before goods receipts) [Q-6]", () => {
+  // Posted 15 Oct 2026, before 0025 (19 Oct): its output went into stock at posting.
+  const legacyStock = [
+    { movementId: "sm-m", sku: "HAURA-BEIGE-M", value: 12 * UNIT },
+    { movementId: "sm-l", sku: "HAURA-BEIGE-L", value: 12 * UNIT },
+  ];
+  const legacy = (overrides: Partial<ProductionBatchSnapshot> = {}) => batchOf({ postedAt: at("2026-10-15T03:00:00Z"), receiptStatus: "received", legacyStock, ...overrides });
+  const october = (batch: ProductionBatchSnapshot) => events(batch, "2026-10-01");
+
+  test("R1 as usual at posted_at, the at-posting stock as its R2 (Dr 1-1504 / Cr 1-1503, exact values) the same day, R3 settles the rounding rest", () => {
+    const all = october(legacy());
+    const r1 = eventFor(all, "production_batch", "batch-1", "posted");
+    expect(r1.sourceDate).toBe("2026-10-15");
+    expect(sides(r1.outcome)).toEqual([`Dr 1-1503 ${TOTAL}`, `Cr 1-1501 ${FABRIC}`, `Cr 1-1502 ${ACCESSORY}`, `Cr 2-1102 ${JAHIT}`, `Cr 2-1103 ${FINISHING}`]);
+    const r2 = eventFor(all, "production_batch", "batch-1", "legacy_stock");
+    expect(r2.sourceDate).toBe("2026-10-15");
+    expect(sides(r2.outcome)).toEqual([`Dr 1-1504 ${12 * UNIT}`, `Dr 1-1504 ${12 * UNIT}`, `Cr 1-1503 ${24 * UNIT}`]);
+    if (r2.outcome.kind !== "journal") throw new Error();
+    expect(r2.outcome.lines.map((line) => line.memo)).toEqual(["BTC-202612-001 HAURA-BEIGE-M", "BTC-202612-001 HAURA-BEIGE-L", "BTC-202612-001"]);
+    const r3 = eventFor(all, "production_batch", "batch-1", "wip_close");
+    expect(r3.sourceDate).toBe("2026-10-15");
+    // 24 × 87.917 = 2.110.008: 5 more than the cost; R3 books the rest to 5-1201.
+    expect(sides(r3.outcome)).toEqual([`Dr 1-1503 ${24 * UNIT - TOTAL}`, `Cr 5-1201 ${24 * UNIT - TOTAL}`]);
+    const wip = [r1, r2, r3].reduce((sum, event) => {
+      if (event.outcome.kind !== "journal") throw new Error();
+      return sum + event.outcome.lines.filter((line) => line.accountCode === "1-1503").reduce((s, line) => s + line.debit - line.credit, 0);
+    }, 0);
+    expect(wip).toBe(0);
+    for (const event of [r1, r2, r3]) expect(planEvent(event, 3, defaultContext({ postingStartDate: "2026-10-01" })).kind).toBe("journal");
+  });
+
+  test("the service lines stay utang until the tailor payments are back-entered (Dana pribadi pemilik)", () => {
+    const all = october(legacy({ payments: [payment("p1", "2026-10-20", JAHIT, { paidFrom: "owner_personal" })] }));
+    expect(sides(eventFor(all, "supplier_payment", "p1", "paid").outcome)).toEqual([`Dr 2-1102 ${JAHIT}`, `Cr 3-1001 ${JAHIT}`]);
+  });
+
+  test("before the books start nothing of it posts", () => {
+    const all = events(legacy());
+    for (const event of ["posted", "legacy_stock", "wip_close"]) expect(eventFor(all, "production_batch", "batch-1", event).outcome.kind).toBe("none");
+  });
+
+  test("the at-posting stock waits on R1's active journal: an R1 issue (unmapped payable) never leaves 1-1503 credited alone", () => {
+    const all = events(legacy(), "2026-10-01");
+    const r2 = eventFor(all, "production_batch", "batch-1", "legacy_stock");
+    expect(r2.requiresActiveJournalFor).toEqual({ sourceType: "production_batch", sourceId: "batch-1", sourceEvent: "posted" });
+    expect(r2.requiresActiveJournalAcrossBooks).toBe(true);
+    const unmapped = productionChainEvents(legacy(), defaultContext({ postingStartDate: "2026-10-01", mappings: { "supplier_payable.kind.service": null } }));
+    expect(eventFor(unmapped, "production_batch", "batch-1", "posted").outcome).toMatchObject({ kind: "issue", issueCode: "unmapped_supplier_payable" });
+    // R1 emitted first, so the runner posts R2 only after R1 is active in the same run.
+    expect(unmapped.findIndex((event) => event.key.sourceEvent === "posted")).toBeLessThan(unmapped.findIndex((event) => event.key.sourceEvent === "legacy_stock"));
+  });
+
+  test("a pre-start payment without a source, voided inside the books: its void waits on a payment that never posts", () => {
+    const all = events(batchOf({ postedAt: at("2026-11-20T03:00:00Z"), payments: [payment("p0", "2026-11-25", 100_000, { paidFrom: null, voidedAt: at("2026-12-03T03:00:00Z") })] }));
+    expect(eventFor(all, "supplier_payment", "p0", "paid").outcome.kind).toBe("none");
+    expect(eventFor(all, "supplier_payment", "p0", "void").requiresActiveJournalFor).toEqual({ sourceType: "supplier_payment", sourceId: "p0", sourceEvent: "paid" });
+  });
+
+  test("a batch without legacy stock emits no legacy_stock event", () => {
+    expect(events(batchOf()).some((event) => event.key.sourceEvent === "legacy_stock")).toBe(false);
+  });
+
+  test("batchWipAsOf counts the at-posting stock as received", () => {
+    expect(batchWipAsOf(legacy({ receiptStatus: "partially_received" }), "2026-10-20")).toBe(TOTAL - 24 * UNIT);
+    expect(batchWipAsOf(legacy(), "2026-10-20")).toBe(0);
   });
 });

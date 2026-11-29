@@ -40,7 +40,6 @@ export async function loadProductionBatchSnapshots(db: Database): Promise<Produc
       // Value of a consumption row is <= 0; the cost it represents is its negation.
       fabricConsumed: sql<string | null>`(select -sum(m.value_amount) from fabric_stock_movements m where m.type = 'production' and m.ref_type = 'production_batch' and m.ref_id = ${batchId}::text)`,
       accessoryConsumed: sql<string>`(select coalesce(-sum(m.value_amount), 0) from accessory_movements m where m.type = 'production' and m.ref_type = 'production_batch' and m.ref_id = ${batchId}::text)`,
-      hasLegacyStock: sql<boolean>`exists (select 1 from production_batch_items pbi join stock_movements sm on sm.ref_type = 'production_batch_item' and sm.ref_id = pbi.id::text where pbi.production_batch_id = ${batchId})`,
     })
     .from(productionBatches)
     .where(or(eq(productionBatches.status, "posted"), sql`exists (select 1 from supplier_payments sp where sp.production_batch_id = ${batchId})`))
@@ -93,11 +92,20 @@ export async function loadProductionBatchSnapshots(db: Database): Promise<Produc
       createdAt: supplierPayments.createdAt,
       amount: supplierPayments.amount,
       method: supplierPayments.method,
+      paidFrom: supplierPayments.paidFrom,
       voidedAt: supplierPayments.voidedAt,
     })
     .from(supplierPayments)
     .where(and(eq(supplierPayments.targetType, "production_batch"), inArray(supplierPayments.productionBatchId, ids)))
     .orderBy(asc(supplierPayments.createdAt), asc(supplierPayments.id));
+
+  // Legacy batches (before 0025): the finished goods they stocked at posting, one row per line.
+  const legacyRows = await db
+    .select({ batchId: productionBatchItems.productionBatchId, movementId: stockMovements.id, sku: productionBatchItems.sku, value: stockMovements.valueAmount })
+    .from(stockMovements)
+    .innerJoin(productionBatchItems, sql`${stockMovements.refId} = ${productionBatchItems.id}::text`)
+    .where(and(eq(stockMovements.refType, "production_batch_item"), eq(stockMovements.type, "production"), inArray(productionBatchItems.productionBatchId, ids)))
+    .orderBy(asc(stockMovements.createdAt), asc(stockMovements.id));
 
   const reversed = alias(defectMovements, "reversed_movement");
   const returnRows = await db
@@ -120,10 +128,11 @@ export async function loadProductionBatchSnapshots(db: Database): Promise<Produc
   const byId = new Map<string, ProductionBatchSnapshot>(
     batches.map(({ fabricConsumed, accessoryConsumed, ...batch }) => [
       batch.id,
-      { ...batch, fabricConsumed: toNumber(fabricConsumed), accessoryConsumed: Number(accessoryConsumed), costLines: [], receiptItems: [], payments: [], defectReturns: [] },
+      { ...batch, fabricConsumed: toNumber(fabricConsumed), accessoryConsumed: Number(accessoryConsumed), costLines: [], legacyStock: [], receiptItems: [], payments: [], defectReturns: [] },
     ]),
   );
   for (const { batchId: id, ...line } of costRows) byId.get(id)?.costLines.push(line);
+  for (const { batchId: id, ...row } of legacyRows) byId.get(id)?.legacyStock.push(row);
   for (const { batchId: id, acceptedValue, rejectValue, ...row } of receiptRows) {
     if (!id) continue;
     byId.get(id)?.receiptItems.push({ ...row, acceptedValue: toNumber(acceptedValue), rejectValue: toNumber(rejectValue) });

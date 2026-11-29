@@ -2,6 +2,7 @@ import { MARKETPLACE_CHANNEL_IDS, type ChannelId, type OrderStatus, type Payment
 import { jakartaDateOf } from "../dates";
 import type { JournalLineDraft } from "../journal";
 import { STOCK_MOVEMENT_SOURCE_TYPE } from "./inventory";
+import { receivedIntoAccount } from "./funding";
 import { isManualPaymentOrder, manualOrderMoneyIn, MANUAL_PAYMENT_MISSING_ISSUE, type ManualPaymentRecord } from "./manual-orders";
 import { mappedAccount, negateOutcome, resolveOrIssue, systemAccount, type PostingContext, type PostingEvent, type PostingKey, type PostingOutcome, type PostingRule } from "./types";
 
@@ -67,7 +68,10 @@ import { mappedAccount, negateOutcome, resolveOrIssue, systemAccount, type Posti
 export const ORDER_SOURCE_TYPE = "order";
 export const PAYMENT_SOURCE_TYPE = "payment";
 export const SHIPMENT_SOURCE_TYPE = "shipment";
-export const SALES_RULE_VERSION = 1;
+// 2: S6 posts money received into the owner's personal account to Prive (books-from-october.md §4.2).
+// Every other event is unchanged, but the bump re-derives every sales journal (marketplace ones
+// included): on prod none exists yet; on dev it is reverse + repost inside open months.
+export const SALES_RULE_VERSION = 2;
 
 export const MARKETPLACE_SHIP_DATE_MISSING_ISSUE = "marketplace_ship_date_missing";
 export const PAYMENT_CHARGEBACK_ISSUE = "payment_chargeback";
@@ -317,6 +321,16 @@ function s4Outcome(order: OrderSnapshot, context: PostingContext): PostingOutcom
 function s6Outcome(order: OrderSnapshot, context: PostingContext): PostingOutcome {
   return resolveOrIssue(() => {
     const payment = manualOrderMoneyIn({ orderId: order.id, orderNo: order.orderNo, payment: order.manualPayment });
+    // v2 (books-from-october.md §4.2, Q-2): money received into the owner's personal account is
+    // Prive, not cash: Dr 3-1002 without a cash dimension (Q-8).
+    if (payment.receivedInto !== null) {
+      const prive = receivedIntoAccount(payment.receivedInto, context);
+      const d = dims(order);
+      return ordered(`Uang masuk pesanan ${order.orderNo} ke rekening pribadi pemilik (prive)`, [
+        signed(prive, order.totalAmount, d),
+        signed(systemAccount(context, "liability.customer_deposit"), -order.totalAmount, d),
+      ]);
+    }
     const d = dims(order, { cashAccountCode: payment.cashAccountCode });
     return ordered(`Uang masuk pesanan ${order.orderNo}`, [
       signed(payment.cashAccountCode, order.totalAmount, d),

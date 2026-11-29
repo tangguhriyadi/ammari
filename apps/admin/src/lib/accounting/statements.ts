@@ -1,7 +1,7 @@
 import "server-only";
 import { sql } from "drizzle-orm";
 import { bookSegmentOf, monthStartOf, nextMonthStart, OFFICIAL_BOOKS_START, resolveReportRange, segmentStartOf, type BookSegment, type ReportRange } from "@ammari/accounting";
-import type { AccountType, CashFlowGroup } from "@ammari/db/schema";
+import { PAID_FROM_MAPPING_KEYS, RECEIVED_INTO_OWNER_PERSONAL_MAPPING_KEY, type AccountType, type CashFlowGroup } from "@ammari/db/schema";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { CHANNEL_DISPLAY_NAMES } from "@/lib/orders/channel-label";
 import type { DateRange, IncomeStatementView } from "./filters";
@@ -199,16 +199,53 @@ export async function getIncomeStatement(requested: DateRange, view: IncomeState
 
 // ---------- Arus kas ----------
 
+/** Arus kas "Transaksi nonkas" (books-from-october.md §4.2, Q-8): money that moved outside the
+ * business's cash accounts, so it is in no cash flow above. Both are on their normal side. */
+export interface CashFlowNonCash {
+  /** Costs the owner paid from a personal account: credits to the paid_from.owner_personal target
+   * (3-1001 Modal pemilik) in journals without a cash line, less their reversals. */
+  ownerPaid: number;
+  /** Money received into the owner's personal account: debits to the received_into.owner_personal
+   * target (3-1002 Prive) in journals without a cash line, less their reversals. */
+  priveReceipts: number;
+}
+
 export interface CashFlowReport {
   kind: "cash_flow";
   range: ReportRange;
   statement: Statement & { figures: CashFlowFigures };
+  nonCash: CashFlowNonCash;
   generatedAt: Date;
+}
+
+/** The two non-cash totals of Arus kas within the range: every movement of owner equity that did not
+ * go through a cash account (owner-funded expenses, payments and legacy purchases, Prive receipts,
+ * and a manual journal of the same kind, on purpose: all are non-cash owner transactions). The
+ * accounts are the mapping targets plus the system Modal pemilik / Prive accounts, so a remap or a
+ * deleted mapping never hides journals already posted. The opening journal and the year-end closing
+ * (Prive → Modal pemilik) are not owner transactions of the period and are left out, as are their
+ * reversals. */
+async function cashFlowNonCash(db: Database, range: ReportRange): Promise<CashFlowNonCash> {
+  const [row] = (await db.execute(sql`
+    select
+      coalesce(sum(l.credit - l.debit) filter (where l.account_code in (
+        select account_code from account_mappings where mapping_key = ${PAID_FROM_MAPPING_KEYS.owner_personal}
+        union select code from accounts where system_key = 'equity.owner_capital')), 0)::bigint as owner_paid,
+      coalesce(sum(l.debit - l.credit) filter (where l.account_code in (
+        select account_code from account_mappings where mapping_key = ${RECEIVED_INTO_OWNER_PERSONAL_MAPPING_KEY}
+        union select code from accounts where system_key = 'equity.drawings')), 0)::bigint as prive_receipts
+    from journal_lines l
+    join journal_entries e on e.id = l.entry_id
+    left join journal_entries reversed on reversed.id = e.reverses_entry_id
+    where e.entry_date >= ${range.from} and e.entry_date <= ${range.to} and not ${IS_OPENING_SQL} and not ${IS_CLOSING_SQL}
+      and not exists (select 1 from journal_lines c join accounts ca on ca.code = c.account_code where c.entry_id = e.id and ca.cash_flow_group = 'cash')
+  `)) as unknown as { owner_paid: string; prive_receipts: string }[];
+  return { ownerPaid: num(row?.owner_paid), priveReceipts: num(row?.prive_receipts) };
 }
 
 export async function getCashFlow(requested: DateRange, db: Database = defaultDb, now: Date = new Date()): Promise<CashFlowReport> {
   const range = resolveReportRange(requested);
-  const [accounts, lines, opening, closing] = await Promise.all([
+  const [accounts, lines, opening, closing, nonCash] = await Promise.all([
     loadStatementAccounts(db),
     db.execute(sql`
       select l.entry_id::text as entry_id, l.account_code, (l.debit - l.credit)::bigint as net
@@ -229,6 +266,7 @@ export async function getCashFlow(requested: DateRange, db: Database = defaultDb
       group by l.account_code
     `) as unknown as Promise<{ account_code: string; net: string }[]>,
     balancesThrough(db, range.segmentStart, range.to),
+    cashFlowNonCash(db, range),
   ]);
   const accountInfo = new Map(accounts.map((account) => [account.code, account]));
   const allocation = allocateCashFlow(
@@ -242,7 +280,7 @@ export async function getCashFlow(requested: DateRange, db: Database = defaultDb
     cashBalances.set(account.code, [openingByCode.get(account.code) ?? 0, closing.get(account.code) ?? 0]);
   }
   const column = { key: "total", label: "Jumlah" };
-  return { kind: "cash_flow", range, statement: buildCashFlowStatement(accounts, allocation, cashBalances, column), generatedAt: now };
+  return { kind: "cash_flow", range, statement: buildCashFlowStatement(accounts, allocation, cashBalances, column), nonCash, generatedAt: now };
 }
 
 // ---------- Downloads (Log Aktivitas, like Neraca saldo) ----------

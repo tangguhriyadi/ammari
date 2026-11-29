@@ -38,7 +38,7 @@ export const MANUAL_PAYMENT_MESSAGES = {
 const CASH_BANK_CODE = new RegExp(CASH_BANK_ACCOUNT_CODE_PATTERN);
 
 /** The fourth "Uang masuk ke" choice (books-from-october.md §4.5, Q-2): the money went to the
- * owner's personal account, posted as Prive (rule change: session S4). */
+ * owner's personal account, posted as Prive: Dr 3-1002 (rule sales v2, packages/accounting). */
 export const OWNER_PERSONAL_DESTINATION_LABEL = "Rekening pribadi pemilik (prive)";
 
 /** The "Uang masuk ke" select's value for money that went to the owner's own account. */

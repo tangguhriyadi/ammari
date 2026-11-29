@@ -5,7 +5,7 @@
 // Never imported by @ammari/commerce (the ledger is derived; no existing write path calls it).
 
 export { isBalancedJournal, journalLinesProblems, MAX_JOURNAL_MEMO_LENGTH, type JournalLineDraft, type JournalLinesProblem } from "./journal";
-export { isExpenseLikeAccountType, isPurchaseSideSource, purchaseGuardViolations, type JournalSourceKey } from "./purchase-guard";
+export { isExpenseLikeAccountType, isPurchaseSideSource, purchaseGuardViolations, type JournalSourceKey, type PurchaseGuardOptions } from "./purchase-guard";
 export {
   OFFICIAL_BOOKS_START,
   TRIAL_BOOKS_END,
@@ -30,7 +30,27 @@ export {
   type PostingOutcome,
   type PostingRule,
 } from "./rules/types";
-export { EXPENSE_SOURCE_TYPE, expenseRule, expensePaidOutcome, type ExpenseSnapshot } from "./rules/expenses";
+export { EXPENSE_RULE_VERSION, EXPENSE_SOURCE_TYPE, expenseRule, expensePaidOutcome, type ExpenseSnapshot } from "./rules/expenses";
+export {
+  PAID_FROM_MISSING_ISSUE,
+  UNMAPPED_PAID_FROM_ISSUE,
+  UNMAPPED_RECEIVED_INTO_ISSUE,
+  ownerFundsAccount,
+  paidFromSide,
+  receivedIntoAccount,
+  type FundingSide,
+} from "./rules/funding";
+export {
+  LEGACY_PURCHASE_EVENT,
+  LEGACY_PURCHASE_RULE_VERSION,
+  LEGACY_PURCHASE_VALUE_INVALID_ISSUE,
+  LEGACY_PURCHASE_VOID_EVENT,
+  legacyPurchaseEvents,
+  legacyPurchaseOutcome,
+  legacyPurchaseRule,
+  legacySourceType,
+  type LegacyPurchaseSnapshot,
+} from "./rules/legacy-purchases";
 export {
   DEFECT_MOVEMENT_SOURCE_TYPE,
   GOODS_RECEIPT_ITEM_SOURCE_TYPE,
@@ -78,6 +98,7 @@ export {
   type ProductionChainResult,
   type ProductionCostLineSnapshot,
   type ProductionDefectReturnSnapshot,
+  type ProductionLegacyStockSnapshot,
   type ProductionPaymentSnapshot,
   type ProductionReceiptItemSnapshot,
 } from "./rules/production";

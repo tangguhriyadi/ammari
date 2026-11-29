@@ -7,7 +7,7 @@ import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { mapPaidFromWriteError } from "./db-errors";
 
 // "Dicairkan ke rekening pribadi pemilik" on a TikTok payout (docs/plans/books-from-october.md
-// §3.2, §7.1, Q-2): the payout posts to Prive instead of Bank Ammari (rule change: session S4).
+// §3.2, §7.1, Q-2): the payout posts to Prive instead of Bank Ammari (rule tiktok_payout v2, packages/accounting).
 // Callers check accounting.manage (§8). The database decides atomically: at most one active row per
 // payout (partial unique index), only the removal stamp may change, and adding or removing is
 // refused once the payout's month is closed (tiktok_payout_destinations_guard).

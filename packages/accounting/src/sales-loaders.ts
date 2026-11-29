@@ -134,7 +134,13 @@ export async function loadOrderSnapshots(db: Database): Promise<OrderSnapshot[]>
     for (const { orderId: id, ...fee } of feeRows) byId.get(id)?.fees.push(fee);
 
     const manualRows = await db
-      .select({ orderId: orderManualPayments.orderId, method: orderManualPayments.method, cashAccountCode: orderManualPayments.cashAccountCode, paidOn: orderManualPayments.paidOn })
+      .select({
+        orderId: orderManualPayments.orderId,
+        method: orderManualPayments.method,
+        cashAccountCode: orderManualPayments.cashAccountCode,
+        paidOn: orderManualPayments.paidOn,
+        receivedInto: orderManualPayments.receivedInto,
+      })
       .from(orderManualPayments)
       .where(inArray(orderManualPayments.orderId, ids));
     for (const { orderId: id, ...payment } of manualRows) {

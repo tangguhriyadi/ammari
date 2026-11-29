@@ -1,7 +1,8 @@
 import { OFFICIAL_BOOKS_START, TRIAL_BOOKS_START } from "@ammari/accounting";
+import { formatRupiah } from "@ammari/ui/lib";
 import { formatDay } from "./format";
 import type { Statement } from "./statement-layout";
-import type { IncomeStatementView, StatementFormat, StatementReport } from "./statements";
+import type { CashFlowNonCash, IncomeStatementView, StatementFormat, StatementReport } from "./statements";
 import { trialBalanceNotes, trialBalancePeriodLabel } from "./trial-balance-content";
 
 // Text shared by the Neraca, Laba rugi and Arus kas pages and their PDF/Excel exports
@@ -41,8 +42,19 @@ export function statementNotes(report: StatementReport): string[] {
   if (report.kind === "cash_flow") {
     notes.push("Metode langsung: setiap mutasi akun kas dan bank dikelompokkan menurut akun lawannya. Penjualan marketplace dan Midtrans baru menjadi kas saat dananya ditarik ke bank.");
     if (report.range.segment === "official") notes.push("Kas awal pembukuan resmi berasal dari jurnal saldo awal 1 Jan 2027.");
+    notes.push(...cashFlowNonCashNotes(report.nonCash));
   }
   return notes;
+}
+
+/** Arus kas "Transaksi nonkas" (books-from-october.md §4.2, Q-8): shown only when non-zero, never as
+ * cash in and out. */
+export function cashFlowNonCashNotes(nonCash: CashFlowNonCash): string[] {
+  const parts: string[] = [];
+  if (nonCash.ownerPaid !== 0) parts.push(`setoran modal dalam bentuk pembayaran langsung oleh pemilik ${formatRupiah(nonCash.ownerPaid)}`);
+  if (nonCash.priveReceipts !== 0) parts.push(`prive dalam bentuk penerimaan ke rekening pribadi pemilik ${formatRupiah(nonCash.priveReceipts)}`);
+  if (parts.length === 0) return [];
+  return [`Transaksi nonkas (tidak termasuk arus kas di atas): ${parts.join("; ")}.`];
 }
 
 /** "Seimbang" when every check of the statement holds. */

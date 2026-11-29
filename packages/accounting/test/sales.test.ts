@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { comparableActiveHash, planEvent } from "../src/plan";
 import { mdrRule, midtransSettlementRule, type MdrFeeSnapshot } from "../src/rules/midtrans";
-import { salesEvents, type OrderPaymentSnapshot, type OrderSnapshot } from "../src/rules/sales";
+import { SALES_RULE_VERSION, salesEvents, salesRule, type OrderPaymentSnapshot, type OrderSnapshot } from "../src/rules/sales";
 import { orderAccountMovements } from "../src/sales-balances";
 import type { PostingEvent, PostingOutcome } from "../src/rules/types";
 import { defaultContext } from "./context";
@@ -104,7 +104,7 @@ function manualOrder(overrides: Partial<OrderSnapshot> = {}): OrderSnapshot {
     shippingSubsidyAmount: null,
     payments: [],
     shipments: [],
-    manualPayment: { method: "transfer", cashAccountCode: "1-1201", paidOn: "2026-12-02" },
+    manualPayment: { method: "transfer", cashAccountCode: "1-1201", paidOn: "2026-12-02", receivedInto: null },
     ...overrides,
   };
 }
@@ -370,10 +370,65 @@ describe("manual order (S6) [D-3]", () => {
   });
 
   test("cash paid straight into the bank: the account choice is free; card (debit) recorded as Bank utama [D-18]", () => {
-    const cash = salesEvents(manualOrder({ manualPayment: { method: "cash", cashAccountCode: "1-1201", paidOn: "2026-12-02" } }), defaultContext());
+    const cash = salesEvents(manualOrder({ manualPayment: { method: "cash", cashAccountCode: "1-1201", paidOn: "2026-12-02", receivedInto: null } }), defaultContext());
     expect(sides(find(cash, "order", "collected").outcome)[0]).toBe("Dr 1-1201 285000");
-    const kas = salesEvents(manualOrder({ manualPayment: { method: "cash", cashAccountCode: "1-1101", paidOn: "2026-12-02" } }), defaultContext());
+    const kas = salesEvents(manualOrder({ manualPayment: { method: "cash", cashAccountCode: "1-1101", paidOn: "2026-12-02", receivedInto: null } }), defaultContext());
     expect(sides(find(kas, "order", "collected").outcome)[0]).toBe("Dr 1-1101 285000");
+  });
+
+  test("sales v2: money received into the owner's personal account is Dr 3-1002 Prive, no cash dimension (Q-2, Q-8)", () => {
+    const events = salesEvents(manualOrder({ manualPayment: { method: "transfer", cashAccountCode: "1-1201", paidOn: "2026-10-20", receivedInto: "owner_personal" } }), defaultContext({ postingStartDate: "2026-10-01" }));
+    const s6 = find(events, "order", "collected");
+    expect(s6.sourceDate).toBe("2026-10-20");
+    expect(sides(s6.outcome)).toEqual(["Dr 3-1002 285000", "Cr 2-1201 285000"]);
+    if (s6.outcome.kind !== "journal") throw new Error();
+    expect(s6.outcome.lines.every((line) => !line.cashAccountCode)).toBe(true);
+    expect(s6.outcome.lines.every((line) => line.orderId === "ord-wa")).toBe(true);
+  });
+
+  test("sales v2: Prive without its mapping is a posting issue, never the business account", () => {
+    const events = salesEvents(manualOrder({ manualPayment: { method: "cash", cashAccountCode: "1-1101", paidOn: "2026-12-02", receivedInto: "owner_personal" } }), defaultContext({ mappings: { "received_into.owner_personal": null } }));
+    expect(find(events, "order", "collected").outcome).toMatchObject({ kind: "issue", issueCode: "unmapped_received_into", details: { mappingKey: "received_into.owner_personal" } });
+  });
+
+  test("sales v2: a business-account record posts exactly as v1 did; marking it Prive changes only S6's content", () => {
+    const context = defaultContext();
+    const business = salesEvents(manualOrder(), context);
+    const prive = salesEvents(manualOrder({ manualPayment: { method: "transfer", cashAccountCode: "1-1201", paidOn: "2026-12-02", receivedInto: "owner_personal" } }), context);
+    expect(sides(find(business, "order", "collected").outcome)).toEqual(["Dr 1-1201 285000", "Cr 2-1201 285000"]);
+    for (const [index, event] of business.entries()) {
+      const other = prive[index]!;
+      expect(other.key).toEqual(event.key);
+      if (event.key.sourceEvent === "collected") expect(sides(other.outcome)).not.toEqual(sides(event.outcome));
+      else expect(other.outcome).toEqual(event.outcome);
+    }
+  });
+
+  test("Q-5: a test order cancelled after to_ship (stock out, then back; money to the owner's account) nets to zero on stock, with no test-order flag", () => {
+    const context = defaultContext({ postingStartDate: "2026-10-01" });
+    const order = manualOrder({
+      status: "cancelled",
+      shippedAt: null,
+      cancelledAt: at("2026-10-21T03:00:00Z"),
+      manualPayment: { method: "transfer", cashAccountCode: "1-1201", paidOn: "2026-10-20", receivedInto: "owner_personal" },
+      movements: [
+        { id: "sm-out", type: "sale", sku: "HAURA-M", valueAmount: -87_917, createdAt: at("2026-10-20T02:00:00Z") },
+        { id: "sm-back", type: "return", sku: "HAURA-M", valueAmount: 87_917, createdAt: at("2026-10-21T03:00:00Z") },
+      ],
+    });
+    const events = salesEvents(order, context);
+    const s1 = find(events, "stock_movement", "sale", "sm-out");
+    const s2 = find(events, "stock_movement", "return", "sm-back");
+    if (s1.outcome.kind !== "journal" || s2.outcome.kind !== "journal") throw new Error("expected the S1/S2 pair to post");
+    const pair = new Map<string, number>();
+    for (const line of [...s1.outcome.lines, ...s2.outcome.lines]) pair.set(line.accountCode, (pair.get(line.accountCode) ?? 0) + line.debit - line.credit);
+    expect([...pair.values()].every((value) => value === 0)).toBe(true);
+    expectAllPostable(events);
+  });
+
+  test("sales rule version is 2", () => {
+    expect(salesRule.ruleVersion).toBe(2);
+    expect(SALES_RULE_VERSION).toBe(2);
   });
 
   test("no payment record → manual_payment_missing, never a default account", () => {
@@ -389,8 +444,8 @@ describe("manual order (S6) [D-3]", () => {
   test("a corrected record (account or date) changes the journal's content, so the engine reverses and re-posts", () => {
     const context = defaultContext();
     const before = planEvent(find(salesEvents(manualOrder(), context), "order", "collected"), 1, context);
-    const account = planEvent(find(salesEvents(manualOrder({ manualPayment: { method: "cash", cashAccountCode: "1-1101", paidOn: "2026-12-02" } }), context), "order", "collected"), 1, context);
-    const date = planEvent(find(salesEvents(manualOrder({ manualPayment: { method: "transfer", cashAccountCode: "1-1201", paidOn: "2026-12-03" } }), context), "order", "collected"), 1, context);
+    const account = planEvent(find(salesEvents(manualOrder({ manualPayment: { method: "cash", cashAccountCode: "1-1101", paidOn: "2026-12-02", receivedInto: null } }), context), "order", "collected"), 1, context);
+    const date = planEvent(find(salesEvents(manualOrder({ manualPayment: { method: "transfer", cashAccountCode: "1-1201", paidOn: "2026-12-03", receivedInto: null } }), context), "order", "collected"), 1, context);
     expect(before.kind === "journal" && account.kind === "journal" && before.contentHash !== account.contentHash).toBe(true);
     expect(before.kind === "journal" && date.kind === "journal" && before.contentHash !== date.contentHash).toBe(true);
   });

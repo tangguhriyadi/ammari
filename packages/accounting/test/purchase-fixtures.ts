@@ -199,6 +199,14 @@ async function insertProof(tx: TestTx, staffId: string): Promise<string> {
   return fileId;
 }
 
+/** "Dibayar dari" (migration 0067) for a fixture row: the account its method used to pick before S4
+ * (cash → Kas, anything else → Bank Ammari; none for a marketplace balance), so the journals the tests
+ * expect stay as they were. */
+export function fixturePaidFrom(method: string): { paidFrom: "bank" | "cash" | null; paidFromSetAt: Date | null } {
+  if (method === "platform_balance") return { paidFrom: null, paidFromSetAt: null };
+  return { paidFrom: method === "cash" ? "cash" : "bank", paidFromSetAt: new Date() };
+}
+
 export async function insertPayment(
   tx: TestTx,
   fixture: PurchaseFixture,
@@ -215,6 +223,8 @@ export async function insertPayment(
       paidAt: input.paidAt,
       amount: input.amount,
       method: input.method ?? "transfer",
+
+      ...fixturePaidFrom(input.method ?? "transfer"),
       proofFileId: await insertProof(tx, fixture.staffId),
       recordedByStaffUserId: fixture.staffId,
       ...(input.voidedAt ? { voidedAt: input.voidedAt, voidedByStaffUserId: fixture.staffId, voidReason: "Salah nominal" } : {}),

@@ -1,4 +1,4 @@
-import type { ProductionBatchStatus, ProductionReceiptStatus, SupplierPaymentMethod } from "@ammari/db/schema";
+import type { PaidFromSource, ProductionBatchStatus, ProductionReceiptStatus, SupplierPaymentMethod } from "@ammari/db/schema";
 import { jakartaDateOf } from "../dates";
 import type { JournalLineDraft } from "../journal";
 import {
@@ -13,6 +13,7 @@ import {
 } from "./types";
 import { DEFECT_MOVEMENT_SOURCE_TYPE, GOODS_RECEIPT_ITEM_SOURCE_TYPE } from "./purchases";
 import { SUPPLIER_PAYMENT_SOURCE_TYPE } from "./supplier-payments";
+import { PAID_FROM_MISSING_ISSUE, paidFromSide } from "./funding";
 
 // Production (docs/plans/accounting.md §4.5, Session 8). One production batch is one document; its
 // events are posted from the records the app already writes (postBatch, production goods receipts,
@@ -34,8 +35,15 @@ import { SUPPLIER_PAYMENT_SOURCE_TYPE } from "./supplier-payments";
 //        e.g. Haura beige L, 12 planned, 6 made) → 6-4102 Kerusakan & kehilangan persediaan
 //        (operating expense, D-16), either sign. A reopen un-posts R3 (the runner reverses it); the
 //        next close posts it again.
-//   R4 (supplier_payment, id, paid), batch payment, dated paid_at: Cr Kas/Bank (cash.method.<method>)
-//        + the position change; its void (supplier_payment, id, void) Dr Kas/Bank + the change.
+//   R4 (supplier_payment, id, paid), batch payment, dated paid_at: Cr the "Dibayar dari" account (v3,
+//        books-from-october.md §4.2: 1-1201 / 1-1101 with that cash dimension, 3-1001 Modal pemilik
+//        without one) + the position change; its void (supplier_payment, id, void) Dr the same + the
+//        change. A payment without "Dibayar dari" dated on/after the posting start is
+//        `paid_from_missing`, which holds that payee's later payments and R3 (other payees go on).
+//   Legacy batches (v3, [Q-6]): a batch posted before 0025 (19 Oct 2026) put its output into stock
+//        at posting (stock_movements ref_type 'production_batch_item'). That stock is treated as its
+//        R2, (production_batch, id, legacy_stock) dated posted_at: Dr 1-1504 per movement, its exact
+//        value / Cr 1-1503; R3 then settles the rounding rest as for any received batch.
 //   R5 (defect_movement, id, return_out), defect returned to the tailor, dated occurred_at: Dr 1-1503
 //        / Cr 1-1506 (back into process; the replacement receipt, R2, takes it out again). Its
 //        reversal (defect_movement, <reversal row id>, return_out) mirrors it.
@@ -87,7 +95,17 @@ export interface ProductionPaymentSnapshot {
   createdAt: Date;
   amount: number;
   method: SupplierPaymentMethod;
+  /** "Dibayar dari" (migration 0067); NULL = nobody chose yet. */
+  paidFrom: PaidFromSource | null;
   voidedAt: Date | null;
+}
+
+/** One finished-goods row a legacy batch wrote at posting (stock_movements, type production,
+ * ref_type production_batch_item). */
+export interface ProductionLegacyStockSnapshot {
+  movementId: string;
+  sku: string;
+  value: number;
 }
 
 export interface ProductionDefectReturnSnapshot {
@@ -121,8 +139,9 @@ export interface ProductionBatchSnapshot {
   accessoryConsumed: number;
   costLines: ProductionCostLineSnapshot[];
   /** Stock added at posting by a release before goods receipts (migration 0025): such a batch's
-   * output never went through R2, so R3 cannot know its rest. */
-  hasLegacyStock: boolean;
+   * output never went through R2; v3 posts it as the batch's R2 on the posting date [Q-6]. Empty for
+   * every batch since 0025. */
+  legacyStock: ProductionLegacyStockSnapshot[];
   receiptItems: ProductionReceiptItemSnapshot[];
   payments: ProductionPaymentSnapshot[];
   defectReturns: ProductionDefectReturnSnapshot[];
@@ -171,6 +190,8 @@ export function batchWipBeforeClose(batch: ProductionBatchSnapshot, asOf: string
   const cost = batchCost(batch);
   if ("issueCode" in cost) return null;
   let wip = cost.total;
+  // A legacy batch's at-posting stock left WIP on the posting day, which is already <= asOf here.
+  for (const stock of batch.legacyStock) wip -= stock.value;
   for (const item of batch.receiptItems) {
     if (asOf !== null && item.receivedAt > asOf) continue;
     const values = receiptValues(item);
@@ -232,12 +253,18 @@ export interface ProductionChainResult {
   steps: Map<string, PositionChange[]>;
   /** The batch's position after the last step, per payee. */
   positions: PayeePosition[];
+  /** The first step the whole chain stopped at (every later step is blocked). */
   blocked: { stepKey: string; issueCode: string; details: Record<string, unknown> } | null;
   blockedStepKeys: Set<string>;
+  /** Steps held by one payee's issue (paid_from_missing): that payee's later payments and the end
+   * step, with the issue that holds each. Other payees' steps go on. */
+  heldSteps: Map<string, { issueCode: string; details: Record<string, unknown> }>;
 }
 
-/** The service bill's replay (exported for tests). The end step's own WIP rest is not part of it. */
-export function replayProductionChain(batch: ProductionBatchSnapshot): ProductionChainResult {
+/** The service bill's replay (exported for tests). The end step's own WIP rest is not part of it.
+ * `postingStartDate`: a payment dated on/after it without "Dibayar dari" holds its payee (see
+ * heldSteps); without it (the reconciliation's balance replay) no payment is held. */
+export function replayProductionChain(batch: ProductionBatchSnapshot, postingStartDate?: string): ProductionChainResult {
   const steps: Step[] = [];
   const posted = batch.status === "posted" && batch.postedAt !== null;
   if (posted && batch.postedAt) steps.push({ kind: "post", date: jakartaDateOf(batch.postedAt), ts: batch.postedAt.getTime(), id: batch.id });
@@ -253,7 +280,12 @@ export function replayProductionChain(batch: ProductionBatchSnapshot): Productio
   if (end !== null) steps.push({ kind: "end", date: end, ts: Number.MAX_SAFE_INTEGER, id: batch.id });
   steps.sort(compareSteps);
 
-  const result: ProductionChainResult = { steps: new Map(), positions: [], blocked: null, blockedStepKeys: new Set() };
+  const result: ProductionChainResult = { steps: new Map(), positions: [], blocked: null, blockedStepKeys: new Set(), heldSteps: new Map() };
+  const heldPayees = new Map<string, { issueCode: string; details: Record<string, unknown> }>();
+  const hold = (key: string, issue: { issueCode: string; details: Record<string, unknown> }) => {
+    result.heldSteps.set(key, issue);
+    result.blockedStepKeys.add(key);
+  };
   const net = new Map<string, number>();
   const balances = new Map<string, PayeePosition>();
   let ended = false;
@@ -310,16 +342,43 @@ export function replayProductionChain(batch: ProductionBatchSnapshot): Productio
         result.steps.set(key, settle(touched));
         break;
       }
-      case "payment":
+      case "payment": {
+        const held = heldPayees.get(payeeKey(step.payment.supplierId));
+        if (held) {
+          hold(key, held);
+          break;
+        }
+        if (step.payment.paidFrom === null && postingStartDate !== undefined && step.payment.paidAt >= postingStartDate) {
+          const issue = {
+            issueCode: PAID_FROM_MISSING_ISSUE,
+            details: { recordType: SUPPLIER_PAYMENT_SOURCE_TYPE, paymentNo: step.payment.paymentNo, paidAt: step.payment.paidAt, documentNo: batch.batchNo },
+          };
+          heldPayees.set(payeeKey(step.payment.supplierId), issue);
+          hold(key, issue);
+          break;
+        }
         result.steps.set(key, settle([add(step.payment.supplierId, -step.payment.amount)]));
         break;
-      case "payment_void":
+      }
+      case "payment_void": {
+        const held = heldPayees.get(payeeKey(step.payment.supplierId));
+        if (held) {
+          hold(key, held);
+          break;
+        }
         result.steps.set(key, settle([add(step.payment.supplierId, step.payment.amount)]));
         break;
-      case "end":
+      }
+      case "end": {
+        const [held] = heldPayees.values();
+        if (held) {
+          hold(key, held);
+          break;
+        }
         ended = true;
         result.steps.set(key, settle([...balances.keys()]));
         break;
+      }
     }
   }
   result.positions = [...balances.values()];
@@ -377,12 +436,12 @@ function journalOf(description: string, lines: JournalLineDraft[]): PostingOutco
   return ordered.length === 0 ? { kind: "none" } : { kind: "journal", description, lines: ordered };
 }
 
-export const PRODUCTION_CHAIN_RULE_VERSION = 2;
+export const PRODUCTION_CHAIN_RULE_VERSION = 3;
 
 /** Every posting event of one production batch: R1 and R4 in chain order, R2, R5, then the
  * negations (so an original posted in this run is active before its negation is checked), then R3. */
 export function productionChainEvents(batch: ProductionBatchSnapshot, context: PostingContext): PostingEvent[] {
-  const chain = replayProductionChain(batch);
+  const chain = replayProductionChain(batch, context.postingStartDate);
   const beforeStart = (date: string) => date < context.postingStartDate;
   const originals: PostingEvent[] = [];
   const negations: PostingEvent[] = [];
@@ -393,7 +452,9 @@ export function productionChainEvents(batch: ProductionBatchSnapshot, context: P
     payment: (id: string, event: "paid" | "void"): PostingKey => ({ sourceType: SUPPLIER_PAYMENT_SOURCE_TYPE, sourceId: id, sourceEvent: event }),
     returnOut: (id: string): PostingKey => ({ sourceType: DEFECT_MOVEMENT_SOURCE_TYPE, sourceId: id, sourceEvent: "return_out" }),
   };
-  const blockedIssue = (): PostingOutcome => {
+  const blockedIssue = (stepKey?: string): PostingOutcome => {
+    const held = stepKey ? chain.heldSteps.get(stepKey) : undefined;
+    if (held) return { kind: "issue", issueCode: held.issueCode, details: { ...held.details, blockedStep: stepKey } };
     const blocked = chain.blocked;
     if (!blocked) return { kind: "issue", issueCode: "production_chain_inconsistent", details: { batchNo: batch.batchNo } };
     return { kind: "issue", issueCode: blocked.issueCode, details: { ...blocked.details, blockedStep: blocked.stepKey } };
@@ -409,7 +470,6 @@ export function productionChainEvents(batch: ProductionBatchSnapshot, context: P
     const postDate = jakartaDateOf(batch.postedAt);
     let outcome: PostingOutcome;
     if (beforeStart(postDate)) outcome = { kind: "none" };
-    else if (batch.hasLegacyStock) outcome = { kind: "issue", issueCode: "legacy_batch_stock", details: { batchNo: batch.batchNo } };
     else {
       const changes = changesOf("post", batch.id);
       const cost = batchCost(batch);
@@ -427,6 +487,25 @@ export function productionChainEvents(batch: ProductionBatchSnapshot, context: P
             });
     }
     originals.push({ key: key.batch("posted"), sourceDate: postDate, outcome });
+
+    // A legacy batch's at-posting stock, as its R2 [Q-6]. Held while R1 has no active journal (an
+    // issue on R1, e.g. an unmapped account, must never leave 1-1503 credited without its debit);
+    // R1 is emitted first, so both post in the same run. Not a negation, hence across books.
+    if (batch.legacyStock.length > 0) {
+      const legacyOutcome: PostingOutcome = beforeStart(postDate)
+        ? { kind: "none" }
+        : changesOf("post", batch.id) === null
+          ? blockedIssue()
+          : resolveOrIssue(() => {
+            const accounts = productionAccounts(context);
+            const total = batch.legacyStock.reduce((sum, stock) => sum + stock.value, 0);
+            return journalOf(`Barang jadi batch ${batch.batchNo} (ditambah saat posting, cara lama)`, [
+              ...batch.legacyStock.flatMap((stock) => signedLine(accounts.finished, stock.value, { memo: `${batch.batchNo} ${stock.sku}` })),
+              ...signedLine(accounts.wip, -total, { memo }),
+            ]);
+          });
+      originals.push({ key: key.batch("legacy_stock"), sourceDate: postDate, outcome: legacyOutcome, requiresActiveJournalFor: key.batch("posted"), requiresActiveJournalAcrossBooks: true });
+    }
   }
 
   // R4 and its void.
@@ -434,12 +513,16 @@ export function productionChainEvents(batch: ProductionBatchSnapshot, context: P
     const payee = payment.supplierName ?? "tanpa pemasok";
     const paymentOutcome = (kind: "payment" | "payment_void", description: string): PostingOutcome => {
       const changes = changesOf(kind, payment.id);
-      if (changes === null) return blockedIssue();
+      if (changes === null) return blockedIssue(productionStepKey(kind, payment.id));
       return resolveOrIssue(() => {
         const accounts = productionAccounts(context);
-        const cash = mappedAccount(context, `cash.method.${payment.method}`, "unmapped_payment_method", { method: payment.method });
+        const funding = paidFromSide(payment.paidFrom, context, { recordType: SUPPLIER_PAYMENT_SOURCE_TYPE, paymentNo: payment.paymentNo, paidAt: payment.paidAt, documentNo: batch.batchNo });
         const cashSide = kind === "payment" ? -payment.amount : payment.amount;
-        return journalOf(description, [...signedLine(cash, cashSide, { supplierId: payment.supplierId, cashAccountCode: cash }), ...positionLines(context, accounts, changes, cash)]);
+        const cashDims = funding.cashAccountCode ? { cashAccountCode: funding.cashAccountCode } : {};
+        return journalOf(description, [
+          ...signedLine(funding.accountCode, cashSide, { supplierId: payment.supplierId, ...cashDims }),
+          ...positionLines(context, accounts, changes, funding.cashAccountCode),
+        ]);
       });
     };
     originals.push({
@@ -512,7 +595,7 @@ export function productionChainEvents(batch: ProductionBatchSnapshot, context: P
   const events = [...originals, ...negations];
 
   // R3, for a posted batch only. "none" while running (reverses an R3 a reopen left behind).
-  if (batch.status === "posted" && batch.postedAt && !batch.hasLegacyStock) {
+  if (batch.status === "posted" && batch.postedAt) {
     const end = batchEndDate(batch);
     let outcome: PostingOutcome = { kind: "none" };
     let sourceDate = jakartaDateOf(batch.postedAt);
@@ -521,7 +604,7 @@ export function productionChainEvents(batch: ProductionBatchSnapshot, context: P
       if (!beforeStart(end)) {
         const changes = changesOf("end", batch.id);
         const rest = batchWipBeforeClose(batch);
-        if (changes === null) outcome = blockedIssue();
+        if (changes === null) outcome = blockedIssue(productionStepKey("end", batch.id));
         else if (rest === null) outcome = { kind: "issue", issueCode: "receipt_value_missing", details: { batchNo: batch.batchNo, blockedStep: "wip_close" } };
         else {
           const closedEarly = batch.receiptStatus === "closed";
@@ -550,6 +633,8 @@ export const productionChainRule: PostingRule<ProductionBatchSnapshot> = {
   // 2: supersedes the Session 2 batch-payment journals (rule supplier_payment v1, "without chain"),
   // so every R4/void is re-derived on the position rule (reverse + repost; a closed month's
   // difference lands in the first open month, D-23).
+  // 3: "Dibayar dari" on R4 and legacy batches posted (books-from-october.md §4.2, §4.4). On prod
+  // no production-chain journal exists yet; on dev each is re-derived inside open months.
   ruleVersion: PRODUCTION_CHAIN_RULE_VERSION,
   events: productionChainEvents,
 };

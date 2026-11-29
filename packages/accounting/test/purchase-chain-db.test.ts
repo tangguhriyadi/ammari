@@ -82,7 +82,7 @@ describe("purchase chain (P1-P6) against the database", () => {
 
       expect((await journalsFor(tx, "supplier_payment", dp)).map((entry) => entry.sides)).toEqual([["Dr 1-1601 400000", "Cr 1-1201 400000"]]);
       const [p1] = await journalsFor(tx, "goods_receipt_item", received.itemId);
-      expect(p1).toMatchObject({ sourceEvent: "received", entryDate: "2026-12-05", ruleVersion: 2, kind: "system" });
+      expect(p1).toMatchObject({ sourceEvent: "received", entryDate: "2026-12-05", ruleVersion: 3, kind: "system" });
       expect(p1!.sides).toEqual(["Dr 1-1501 900000", "Dr 1-1506 100000", "Cr 2-1101 600000", "Cr 1-1601 400000"]);
       expect((await journalsFor(tx, "supplier_payment", lunas)).map((entry) => entry.sides)).toEqual([["Dr 2-1101 600000", "Cr 1-1101 600000"]]);
       // Nothing owed, no advance left: only the stock and the cash remain.
@@ -136,7 +136,7 @@ describe("purchase chain (P1-P6) against the database", () => {
       expect(journals.map((entry) => [entry.kind, entry.ruleVersion, entry.sides])).toEqual([
         ["system", 1, ["Dr 2-1101 700000", "Cr 1-1201 700000"]],
         ["reversal", 1, ["Cr 2-1101 700000", "Dr 1-1201 700000"]],
-        ["system", 2, ["Dr 1-1601 700000", "Cr 1-1201 700000"]],
+        ["system", 3, ["Dr 1-1601 700000", "Cr 1-1201 700000"]],
       ]);
       expect(result.reversedCount).toBeGreaterThanOrEqual(1);
     });

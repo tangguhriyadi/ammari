@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { journalLinesProblems, type JournalLineDraft } from "./journal";
 import { purchaseGuardViolations } from "./purchase-guard";
+import { ownerFundsAccount } from "./rules/funding";
 import type { EngineEntryKind, PostingContext, PostingEvent, PostingKey } from "./rules/types";
 
 // The pure half of the runner (docs/plans/accounting.md §2): turns a rule's event into what the
@@ -65,7 +66,7 @@ export function planEvent(event: PostingEvent, ruleVersion: number, context: Pos
   });
   if (notPostable.length > 0) return { kind: "issue", key, sourceDate, issueCode: "account_not_postable", details: { accountCodes: notPostable } };
 
-  const guardViolations = purchaseGuardViolations(key, outcome.lines, (code) => context.accounts.get(code)?.type);
+  const guardViolations = purchaseGuardViolations(key, outcome.lines, (code) => context.accounts.get(code)?.type, { ownerFundsAccount: ownerFundsAccount(context) });
   if (guardViolations.length > 0) {
     return {
       kind: "issue",

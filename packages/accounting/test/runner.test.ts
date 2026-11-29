@@ -24,7 +24,7 @@ import { insertStaffUser } from "@ammari/db/test-fixtures";
 import { withRollback, type TestTx } from "@ammari/db/test-utils";
 import { expenseRule } from "../src/rules/expenses";
 import { expenseSource, runPosting, supplierPaymentSource, type Database } from "../src/runner";
-import { insertPayment, insertPurchaseFixture, insertReceipt } from "./purchase-fixtures";
+import { fixturePaidFrom, insertPayment, insertPurchaseFixture, insertReceipt } from "./purchase-fixtures";
 
 // The posting runner against the real 0049 triggers (docs/plans/accounting.md §2, Session 2):
 // idempotent (run twice = no new rows), void → negation journal, changed mapping or rule bump →
@@ -85,6 +85,8 @@ async function insertExpense(tx: TestTx, staffId: string, input: ExpenseInput): 
       category: input.category ?? "salary",
       amount: input.amount ?? 2_500_000,
       method: input.method ?? "transfer",
+
+      ...fixturePaidFrom(input.method ?? "transfer"),
       channelId: input.channelId ?? null,
       proofFileId: await insertProof(tx, staffId, "expense_proof"),
       recordedByStaffUserId: staffId,
@@ -127,6 +129,8 @@ async function insertPurchasePayment(tx: TestTx, staffId: string, docs: Awaited<
       paidAt: input.paidAt,
       amount: input.amount ?? 1_000_000,
       method: input.method ?? "transfer",
+
+      ...fixturePaidFrom(input.method ?? "transfer"),
       proofFileId: await insertProof(tx, staffId, "payment_proof"),
       recordedByStaffUserId: staffId,
       ...(input.voidedAt ? { voidedAt: input.voidedAt, voidedByStaffUserId: staffId, voidReason: "Salah nominal" } : {}),
@@ -147,6 +151,8 @@ async function insertBatchPayment(tx: TestTx, staffId: string, docs: Awaited<Ret
       paidAt: input.paidAt,
       amount: input.amount ?? 300_000,
       method: input.method ?? "cash",
+
+      ...fixturePaidFrom(input.method ?? "cash"),
       proofFileId: await insertProof(tx, staffId, "payment_proof"),
       recordedByStaffUserId: staffId,
     })
@@ -200,7 +206,7 @@ describe("runPosting", () => {
       const result = await run(tx);
 
       const [expense] = await journalsFor(tx, "business_expense", expenseId);
-      expect(expense).toMatchObject({ kind: "system", sourceEvent: "paid", entryDate: "2026-12-05", sourceDate: "2026-12-05", ruleVersion: 1, reversedByEntryId: null });
+      expect(expense).toMatchObject({ kind: "system", sourceEvent: "paid", entryDate: "2026-12-05", sourceDate: "2026-12-05", ruleVersion: 2, reversedByEntryId: null });
       expect(expense!.entryNo).toMatch(/^JU-202612-\d{4}$/);
       expect(expense!.contentHash).toMatch(/^[0-9a-f]{64}$/);
       // D-18: the card is a debit card, paid from Bank utama.
@@ -348,13 +354,13 @@ describe("runPosting", () => {
       const expenseId = await insertExpense(tx, staff.id, { date: "2026-12-05" });
       await run(tx);
 
-      await run(tx, [expenseSource({ ...expenseRule, ruleVersion: 2 }), supplierPaymentSource()]);
+      await run(tx, [expenseSource({ ...expenseRule, ruleVersion: 3 }), supplierPaymentSource()]);
 
       const journals = await journalsFor(tx, "business_expense", expenseId);
       expect(journals.map((entry) => [entry.kind, entry.ruleVersion])).toEqual([
-        ["system", 1],
-        ["reversal", 1],
         ["system", 2],
+        ["reversal", 2],
+        ["system", 3],
       ]);
       expect(journals[2]!.sides).toEqual(journals[0]!.sides);
     });
@@ -483,13 +489,13 @@ describe("runPosting", () => {
       const staff = await insertStaffUser(tx);
       const expenseId = await insertExpense(tx, staff.id, { date: "2026-12-05", method: "cash" });
       await run(tx);
-      await tx.delete(accountMappings).where(eq(accountMappings.mappingKey, "cash.method.cash"));
+      await tx.delete(accountMappings).where(eq(accountMappings.mappingKey, "paid_from.cash"));
 
       await run(tx);
 
       const journals = await journalsFor(tx, "business_expense", expenseId);
       expect(journals.map((entry) => [entry.kind, entry.reversedByEntryId])).toEqual([["system", null]]);
-      expect((await openIssuesFor(tx, expenseId)).map((issue) => issue.issueCode)).toEqual(["unmapped_payment_method"]);
+      expect((await openIssuesFor(tx, expenseId)).map((issue) => issue.issueCode)).toEqual(["unmapped_paid_from"]);
     });
   });
 

@@ -3,7 +3,7 @@ import { biteshipDifference, parseTypedBalance, reconcileMaterial, reconcileOrde
 
 // Rekonsiliasi checks 1 and 2 (docs/plans/accounting.md §6.3, Session 7): what a difference means.
 
-const material = { ledger: 0, receipts: 0, receiptReversals: 0, adjustments: 0, production: 0, legacy: 0, voidsBeforeBooks: 0, beforeBooks: 0 };
+const material = { ledger: 0, receipts: 0, receiptReversals: 0, adjustments: 0, production: 0, legacyPurchases: 0, legacy: 0, voidsBeforeBooks: 0, beforeBooks: 0 };
 const payable = { tagihan: 0, paid: 0, ledgerPayable: 0, ledgerAdvance: 0, ledgerClaim: 0, netReceived: 0, startsBeforeBooks: false };
 
 describe("check 1: raw materials vs the stock ledger", () => {
@@ -15,9 +15,15 @@ describe("check 1: raw materials vs the stock ledger", () => {
     });
   });
 
-  test("legacy purchases and voids of pre-books receipts are explained, not a mismatch", () => {
-    const result = reconcileMaterial({ ...material, ledger: 1_000_000, receipts: 1_000_000, legacy: 30_000, voidsBeforeBooks: -20_000 });
-    expect(result).toMatchObject({ stockValue: 1_010_000, notJournaled: 10_000, difference: 0, status: "explained" });
+  test("voids of legacy purchases and of receipts from before the books are explained, not a mismatch", () => {
+    const result = reconcileMaterial({ ...material, ledger: 1_000_000, receipts: 1_000_000, legacy: -30_000, voidsBeforeBooks: -20_000 });
+    expect(result).toMatchObject({ stockValue: 950_000, notJournaled: -50_000, difference: 0, status: "explained" });
+  });
+
+  test("S4: legacy purchases are journaled (legacy_raw_purchase on purchased_at): the ledger must carry them", () => {
+    expect(reconcileMaterial({ ...material, ledger: 1_250_000, receipts: 1_000_000, legacyPurchases: 250_000 })).toMatchObject({ stockValue: 1_250_000, notJournaled: 0, difference: 0, status: "ok" });
+    // One held by paid_from_missing shows as a mismatch, never as "not journaled".
+    expect(reconcileMaterial({ ...material, ledger: 1_000_000, receipts: 1_000_000, legacyPurchases: 250_000 })).toMatchObject({ difference: -250_000, status: "mismatch" });
   });
 
   test("production consumption is journaled by R1 (Session 8): the ledger must carry it", () => {

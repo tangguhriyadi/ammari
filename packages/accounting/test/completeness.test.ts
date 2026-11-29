@@ -6,6 +6,7 @@ import { insertStaffUser } from "@ammari/db/test-fixtures";
 import { withRollback, type TestTx } from "@ammari/db/test-utils";
 import { expenseRule } from "../src/rules/expenses";
 import { checkPostingCompleteness, expenseSource, runPosting, type Database, type PostingCompleteness } from "../src/runner";
+import { fixturePaidFrom } from "./purchase-fixtures";
 
 // Rekonsiliasi check 5 (docs/plans/accounting.md §6.3, Session 10): a read-only dry run of the
 // runner. Every source event in the window has its active journal or an open issue; anything else is
@@ -38,6 +39,8 @@ async function insertExpense(tx: TestTx, staffId: string, input: { date: string;
       category: input.category ?? "salary",
       amount: input.amount ?? 2_500_000,
       method: "transfer",
+
+      ...fixturePaidFrom("transfer"),
       proofFileId: fileId,
       recordedByStaffUserId: staffId,
       ...(input.voidedAt ? { voidedAt: input.voidedAt, voidedByStaffUserId: staffId, voidReason: "Salah catat" } : {}),

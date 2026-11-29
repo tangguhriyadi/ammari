@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   accessories,
@@ -10,6 +10,7 @@ import {
   fabrics,
   goodsReceiptItems,
   goodsReceipts,
+  legacyPurchaseFunding,
   purchaseItems,
   purchases,
   supplierPayments,
@@ -18,6 +19,7 @@ import {
 import { qualifiedColumn } from "@ammari/db/sql-helpers";
 import type { Database } from "./ledger-write";
 import type { PurchaseDefectReturnSnapshot, PurchaseDocumentSnapshot, PurchasePaymentSnapshot, PurchaseReceiptItemSnapshot } from "./rules/purchases";
+import type { LegacyPurchaseSnapshot } from "./rules/legacy-purchases";
 import { markReclassifications, type RawMaterialMovementSnapshot } from "./rules/raw-materials";
 
 // Snapshot loaders for the Session 7 rules (purchase document chain, raw-material adjustments).
@@ -90,6 +92,7 @@ export async function loadPurchaseDocumentSnapshots(db: Database): Promise<Purch
       createdAt: supplierPayments.createdAt,
       amount: supplierPayments.amount,
       method: supplierPayments.method,
+      paidFrom: supplierPayments.paidFrom,
       voidedAt: supplierPayments.voidedAt,
     })
     .from(supplierPayments)
@@ -141,7 +144,7 @@ export async function loadPurchaseDocumentSnapshots(db: Database): Promise<Purch
   return [...byId.values()];
 }
 
-/** Raw-material adjustments (P7) and legacy manual purchases (to flag any dated after the start). */
+/** Raw-material adjustments (P7). Legacy purchases are loadLegacyPurchaseSnapshots' (rule legacy_raw_purchase). */
 export async function loadRawMaterialMovementSnapshots(db: Database): Promise<RawMaterialMovementSnapshot[]> {
   const fabricRows = await db
     .select({
@@ -153,12 +156,11 @@ export async function loadRawMaterialMovementSnapshots(db: Database): Promise<Ra
       qty: fabricStockMovements.qty,
       valueAmount: fabricStockMovements.valueAmount,
       createdAt: fabricStockMovements.createdAt,
-      voidedAt: fabricStockMovements.voidedAt,
     })
     .from(fabricStockMovements)
     .innerJoin(fabrics, eq(fabrics.id, fabricStockMovements.fabricId))
     .leftJoin(fabricColors, eq(fabricColors.id, fabricStockMovements.fabricColorId))
-    .where(or(eq(fabricStockMovements.type, "adjustment"), and(eq(fabricStockMovements.type, "purchase"), eq(fabricStockMovements.refType, "manual"))))
+    .where(eq(fabricStockMovements.type, "adjustment"))
     .orderBy(asc(fabricStockMovements.createdAt), asc(fabricStockMovements.id));
   const accessoryRows = await db
     .select({
@@ -170,30 +172,83 @@ export async function loadRawMaterialMovementSnapshots(db: Database): Promise<Ra
       qty: accessoryMovements.qty,
       valueAmount: accessoryMovements.valueAmount,
       createdAt: accessoryMovements.createdAt,
-      voidedAt: accessoryMovements.voidedAt,
     })
     .from(accessoryMovements)
     .innerJoin(accessories, eq(accessories.id, accessoryMovements.accessoryId))
-    .where(or(eq(accessoryMovements.type, "adjustment"), and(eq(accessoryMovements.type, "purchase"), eq(accessoryMovements.refType, "manual"))))
+    .where(eq(accessoryMovements.type, "adjustment"))
     .orderBy(asc(accessoryMovements.createdAt), asc(accessoryMovements.id));
 
   const rows = [
-    ...fabricRows.map(({ fabricId, type, voidedAt, ...row }) => ({
+    ...fabricRows.map(({ fabricId, type: _type, ...row }) => ({
       ...row,
-      voided: voidedAt !== null,
       material: "fabric" as const,
-      kind: type === "adjustment" ? ("adjustment" as const) : ("legacy_purchase" as const),
+      kind: "adjustment" as const,
       qty: Number(row.qty),
       groupKey: fabricId,
     })),
-    ...accessoryRows.map(({ accessoryId, type, voidedAt, ...row }) => ({
+    ...accessoryRows.map(({ accessoryId, type: _type, ...row }) => ({
       ...row,
-      voided: voidedAt !== null,
       itemName: String(row.itemName),
       material: "accessory" as const,
-      kind: type === "adjustment" ? ("adjustment" as const) : ("legacy_purchase" as const),
+      kind: "adjustment" as const,
       groupKey: accessoryId,
     })),
   ];
   return markReclassifications(rows).map(({ groupKey: _groupKey, ...row }) => row);
+}
+
+/** Legacy purchases (rule legacy_raw_purchase, books-from-october.md §4.3): every `type = 'purchase'`
+ * row not written by a goods receipt (the same test as 0067's legacy_purchase_funding_guard), with its
+ * funding row and its purchase_void row. */
+export async function loadLegacyPurchaseSnapshots(db: Database): Promise<LegacyPurchaseSnapshot[]> {
+  const fabricVoid = alias(fabricStockMovements, "fabric_void");
+  const fabricRows = await db
+    .select({
+      id: fabricStockMovements.id,
+      itemName: sql<string>`${fabrics.name} || coalesce(' ' || ${fabricColors.name}::text, '')`,
+      supplier: fabricStockMovements.supplier,
+      purchasedAt: fabricStockMovements.purchasedAt,
+      valueAmount: fabricStockMovements.valueAmount,
+      paidFrom: legacyPurchaseFunding.paidFrom,
+      voidId: fabricVoid.id,
+      voidCreatedAt: fabricVoid.createdAt,
+    })
+    .from(fabricStockMovements)
+    .innerJoin(fabrics, eq(fabrics.id, fabricStockMovements.fabricId))
+    .leftJoin(fabricColors, eq(fabricColors.id, fabricStockMovements.fabricColorId))
+    .leftJoin(legacyPurchaseFunding, eq(legacyPurchaseFunding.fabricStockMovementId, fabricStockMovements.id))
+    .leftJoin(fabricVoid, and(eq(fabricVoid.voidsMovementId, fabricStockMovements.id), eq(fabricVoid.type, "purchase_void")))
+    .where(and(eq(fabricStockMovements.type, "purchase"), ne(fabricStockMovements.refType, "goods_receipt")))
+    .orderBy(asc(fabricStockMovements.createdAt), asc(fabricStockMovements.id));
+  const accessoryVoid = alias(accessoryMovements, "accessory_void");
+  const accessoryRows = await db
+    .select({
+      id: accessoryMovements.id,
+      itemName: sql<string>`${accessories.name}::text`,
+      supplier: accessoryMovements.supplier,
+      purchasedAt: accessoryMovements.purchasedAt,
+      valueAmount: accessoryMovements.valueAmount,
+      paidFrom: legacyPurchaseFunding.paidFrom,
+      voidId: accessoryVoid.id,
+      voidCreatedAt: accessoryVoid.createdAt,
+    })
+    .from(accessoryMovements)
+    .innerJoin(accessories, eq(accessories.id, accessoryMovements.accessoryId))
+    .leftJoin(legacyPurchaseFunding, eq(legacyPurchaseFunding.accessoryMovementId, accessoryMovements.id))
+    .leftJoin(accessoryVoid, and(eq(accessoryVoid.voidsMovementId, accessoryMovements.id), eq(accessoryVoid.type, "purchase_void")))
+    .where(and(eq(accessoryMovements.type, "purchase"), ne(accessoryMovements.refType, "goods_receipt")))
+    .orderBy(asc(accessoryMovements.createdAt), asc(accessoryMovements.id));
+
+  const snapshots: LegacyPurchaseSnapshot[] = [];
+  for (const [material, rows] of [
+    ["fabric", fabricRows],
+    ["accessory", accessoryRows],
+  ] as const) {
+    for (const { voidId, voidCreatedAt, purchasedAt, ...row } of rows) {
+      // purchased_at is NOT NULL on every purchase row (the *_purchased_at_type_check CHECKs).
+      if (purchasedAt === null) throw new Error(`legacy purchase ${row.id} has no purchased_at`);
+      snapshots.push({ ...row, material, itemName: String(row.itemName), purchasedAt, voidMovement: voidId && voidCreatedAt ? { id: voidId, createdAt: voidCreatedAt } : null });
+    }
+  }
+  return snapshots;
 }

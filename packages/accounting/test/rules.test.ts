@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { isBalancedJournal } from "../src/journal";
+import { planEvent } from "../src/plan";
 import { expenseRule, type ExpenseSnapshot } from "../src/rules/expenses";
 import { supplierPaymentPaidOutcome, supplierPaymentRule, type SupplierPaymentSnapshot } from "../src/rules/supplier-payments";
 import type { PostingEvent, PostingOutcome } from "../src/rules/types";
@@ -19,6 +20,7 @@ function expense(overrides: Partial<ExpenseSnapshot> = {}): ExpenseSnapshot {
     itemName: null,
     amount: 2_500_000,
     method: "transfer",
+    paidFrom: "bank",
     channelId: null,
     voidedAt: null,
     ...overrides,
@@ -67,13 +69,49 @@ describe("E1 expense recorded", () => {
   });
 
   test.each([
+    ["bank", "1-1201"],
     ["cash", "1-1101"],
-    ["transfer", "1-1201"],
-    // D-18: "Kartu" is a debit card and reduces Bank utama.
-    ["card", "1-1201"],
-  ] as const)("method %s credits %s (D-17, D-18)", (method, account) => {
-    const journal = journalOf(expenseRule.events(expense({ method }), defaultContext())[0]);
-    expect(sides(journal)).toEqual(["Dr 6-2101 2500000", `Cr ${account} 2500000`]);
+  ] as const)("E1 v2: \"Dibayar dari\" %s credits %s whatever the method (books-from-october.md §4.2, Q-10)", (paidFrom, account) => {
+    for (const method of ["cash", "transfer", "card"] as const) {
+      const journal = journalOf(expenseRule.events(expense({ method, paidFrom }), defaultContext())[0]);
+      expect(sides(journal)).toEqual(["Dr 6-2101 2500000", `Cr ${account} 2500000`]);
+      expect(journal.lines.every((line) => line.cashAccountCode === account)).toBe(true);
+    }
+  });
+
+  test("E1 v2: \"Dana pribadi pemilik\" credits 3-1001 Modal pemilik with no cash dimension (Q-1, Q-8)", () => {
+    const journal = journalOf(expenseRule.events(expense({ method: "cash", paidFrom: "owner_personal" }), defaultContext())[0]);
+    expect(sides(journal)).toEqual(["Dr 6-2101 2500000", "Cr 3-1001 2500000"]);
+    expect(journal.lines.every((line) => !line.cashAccountCode)).toBe(true);
+    expect(isBalancedJournal(journal.lines)).toBe(true);
+  });
+
+  test("E1 v2: no \"Dibayar dari\" is the issue paid_from_missing with the expense no. and date, never a default (A6)", () => {
+    const [paid] = expenseRule.events(expense({ paidFrom: null }), defaultContext());
+    expect(paid?.outcome).toEqual({ kind: "issue", issueCode: "paid_from_missing", details: { recordType: "business_expense", expenseNo: "BYA-202612-001", expenseDate: "2026-12-05" } });
+  });
+
+  test("E1 v2: a funding source whose mapping is gone is a posting issue", () => {
+    const [paid] = expenseRule.events(expense({ paidFrom: "owner_personal" }), defaultContext({ mappings: { "paid_from.owner_personal": null } }));
+    expect(paid?.outcome).toMatchObject({ kind: "issue", issueCode: "unmapped_paid_from", details: { mappingKey: "paid_from.owner_personal", paidFrom: "owner_personal" } });
+  });
+
+  test("E1 v2: changing \"Dibayar dari\" changes the journal's content, so the engine reverses and re-posts", () => {
+    const context = defaultContext();
+    const hashes = (["bank", "cash", "owner_personal"] as const).map((paidFrom) => {
+      const planned = planEvent(expenseRule.events(expense({ paidFrom }), context)[0]!, expenseRule.ruleVersion, context);
+      return planned.kind === "journal" ? planned.contentHash : planned.kind;
+    });
+    expect(new Set(hashes).size).toBe(3);
+  });
+
+  test("E1 v2: an expense paid from a marketplace balance ignores \"Dibayar dari\" (M4 unchanged)", () => {
+    const journal = journalOf(expenseRule.events(expense({ method: "platform_balance", paidFrom: null, categoryCode: "ads_shopee", channelId: "shopee" }), defaultContext())[0]);
+    expect(sides(journal)).toEqual(["Dr 6-1101 2500000", "Cr 1-1302 2500000"]);
+  });
+
+  test("E1/E2 rule version is 2", () => {
+    expect(expenseRule.ruleVersion).toBe(2);
   });
 
   test.each([
@@ -116,9 +154,9 @@ describe("E1 expense recorded", () => {
     });
   });
 
-  test("an unmapped payment method is a posting issue", () => {
-    const [paid] = expenseRule.events(expense({ method: "cash" }), defaultContext({ mappings: { "cash.method.cash": null } }));
-    expect(paid?.outcome).toMatchObject({ kind: "issue", issueCode: "unmapped_payment_method", details: { method: "cash" } });
+  test("the old cash.method.* mappings no longer decide an expense's credit side", () => {
+    const journal = journalOf(expenseRule.events(expense({ method: "cash", paidFrom: "bank" }), defaultContext({ mappings: { "cash.method.cash": null } }))[0]);
+    expect(sides(journal)).toEqual(["Dr 6-2101 2500000", "Cr 1-1201 2500000"]);
   });
 
   test("an expense mapped to an inventory account (1-15xx) is refused: materials reach inventory only through receipts (D-14)", () => {
@@ -144,6 +182,13 @@ describe("E2 expense voided", () => {
     expect(sides(journal)).toEqual(["Cr 6-2101 2500000", "Dr 1-1201 2500000"]);
     expect(journal.description).toBe("Pembatalan biaya BYA-202612-001");
     expect(isBalancedJournal(journal.lines)).toBe(true);
+  });
+
+  test("E2 v2: the void of an owner-funded expense negates it on 3-1001, still without a cash dimension", () => {
+    const events = expenseRule.events(expense({ paidFrom: "owner_personal", voidedAt: new Date("2026-12-09T03:00:00Z") }), defaultContext());
+    const journal = journalOf(events[1]);
+    expect(sides(journal)).toEqual(["Cr 6-2101 2500000", "Dr 3-1001 2500000"]);
+    expect(journal.lines.every((line) => !line.cashAccountCode)).toBe(true);
   });
 
   test("a void of an unmapped expense carries the same issue", () => {

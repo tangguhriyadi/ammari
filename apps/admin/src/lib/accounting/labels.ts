@@ -1,4 +1,6 @@
-import type { AccountNormalBalance, AccountType, CashFlowGroup, JournalEntryKind, TaxpayerType } from "@ammari/db/schema";
+import type { AccountNormalBalance, AccountType, CashFlowGroup, JournalEntryKind, PaidFromSource, TaxpayerType } from "@ammari/db/schema";
+import { formatDay } from "./format";
+import { PAID_FROM_LABELS } from "@/lib/paid-from/rules";
 
 // Indonesian labels for the ledger pages (docs/plans/accounting.md §6). Keys are the posting
 // sources and issue codes the engine writes (packages/accounting); an unknown value falls back to
@@ -10,8 +12,8 @@ export const JOURNAL_SOURCE_TYPE_LABELS = {
   goods_receipt_item: "Penerimaan barang",
   purchase: "Pembelian",
   defect_movement: "Barang cacat",
-  fabric_stock_movement: "Penyesuaian stok kain",
-  accessory_movement: "Penyesuaian stok aksesoris",
+  fabric_stock_movement: "Stok kain",
+  accessory_movement: "Stok aksesoris",
   production_batch: "Batch produksi",
   stock_movement: "Stok barang jadi",
   order: "Pesanan",
@@ -36,6 +38,8 @@ const SOURCE_EVENT_LABELS: Record<string, string> = {
   return_out: "Diretur ke supplier",
   adjustment: "Penyesuaian",
   legacy_purchase: "Pembelian lama",
+  legacy_purchase_void: "Pembelian lama dibatalkan",
+  legacy_stock: "Barang jadi cara lama",
   sale: "Barang keluar",
   return: "Barang kembali",
   recognised: "Penjualan diakui",
@@ -73,6 +77,23 @@ const METHOD_LABELS: Record<string, string> = {
   platform_balance: "Saldo marketplace",
 };
 
+/** paid_from_missing (books-from-october.md §4.2): which record still needs its "Dibayar dari". */
+function paidFromMissingMessage(details: Record<string, unknown>): string {
+  const text = (key: string) => (typeof details[key] === "string" ? (details[key] as string) : "");
+  const day = (key: string) => (text(key) ? ` tanggal ${formatDay(text(key))}` : "");
+  const tail = "Pilih sumber dananya (Bank Ammari, Kas atau Dana pribadi pemilik) agar bisa dibukukan.";
+  switch (text("recordType")) {
+    case "business_expense":
+      return `Biaya ${text("expenseNo")}${day("expenseDate")} belum diisi Dibayar dari. ${tail}`;
+    case "supplier_payment":
+      return `Pembayaran ${text("paymentNo")}${day("paidAt")} (${text("documentNo")}) belum diisi Dibayar dari, jadi pembayaran ini dan kejadian sesudahnya di dokumen yang sama belum bisa dibukukan. ${tail}`;
+    case "legacy_purchase":
+      return `Pembelian lama "${text("itemName")}"${day("purchasedAt")} belum diisi Dibayar dari. ${tail}`;
+    default:
+      return `Catatan ini belum diisi Dibayar dari. ${tail}`;
+  }
+}
+
 /** What a posting issue means and what to do about it. */
 export function postingIssueMessage(issueCode: string, details: Record<string, unknown>): string {
   const text = (key: string) => (typeof details[key] === "string" ? (details[key] as string) : "");
@@ -95,6 +116,14 @@ export function postingIssueMessage(issueCode: string, details: Record<string, u
       return `Pembatalan penerimaan ${text("receiptNo")} tidak menemukan penerimaan aslinya, jadi dokumen ini belum bisa dibukukan.`;
     case "purchase_chain_inconsistent":
       return "Urutan kejadian dokumen pembelian ini tidak konsisten, jadi belum bisa dibukukan. Hubungi pengelola aplikasi.";
+    case "paid_from_missing":
+      return paidFromMissingMessage(details);
+    case "unmapped_paid_from":
+      return `Sumber dana "${PAID_FROM_LABELS[text("paidFrom") as PaidFromSource] ?? text("paidFrom")}" belum dipetakan ke akun (kunci ${text("mappingKey")}).`;
+    case "unmapped_received_into":
+      return `Akun prive untuk uang yang masuk ke rekening pribadi pemilik belum dipetakan (kunci ${text("mappingKey")}).`;
+    case "legacy_purchase_value_invalid":
+      return `Nilai pembelian lama "${text("itemName")}" tidak wajar (negatif), jadi tidak dibukukan. Hubungi pengelola aplikasi.`;
     case "legacy_raw_purchase":
       return `Pembelian bahan "${text("itemName")}" dicatat dengan cara lama (tanpa dokumen pembelian). Bahan masuk buku hanya lewat penerimaan barang; buat jurnal manual bila perlu.`;
     case "adjustment_reason_missing":

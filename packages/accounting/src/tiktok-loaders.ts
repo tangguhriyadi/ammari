@@ -1,6 +1,6 @@
 import "server-only";
-import { asc, eq } from "drizzle-orm";
-import { marketplaceRefunds, orders, tiktokPayouts, tiktokStatements, tiktokStatementTransactions } from "@ammari/db/schema";
+import { and, asc, eq, isNull } from "drizzle-orm";
+import { marketplaceRefunds, orders, tiktokPayoutDestinations, tiktokPayouts, tiktokStatements, tiktokStatementTransactions } from "@ammari/db/schema";
 import type { Database } from "./ledger-write";
 import type { MarketplaceRefundSnapshot } from "./rules/marketplace-refunds";
 import type { TikTokAdjustmentSnapshot, TikTokPayoutSnapshot } from "./rules/tiktok-finance";
@@ -45,8 +45,11 @@ export async function loadTikTokPayoutSnapshots(db: Database): Promise<TikTokPay
       createTime: tiktokPayouts.createTime,
       heldReason: tiktokPayouts.heldReason,
       bankAccountLast4: tiktokPayouts.bankAccountLast4,
+      // At most one active row per payout (tiktok_payout_destinations_active_payment_id_key).
+      destination: tiktokPayoutDestinations.destination,
     })
     .from(tiktokPayouts)
+    .leftJoin(tiktokPayoutDestinations, and(eq(tiktokPayoutDestinations.paymentId, tiktokPayouts.paymentId), isNull(tiktokPayoutDestinations.removedAt)))
     .orderBy(asc(tiktokPayouts.paidTime), asc(tiktokPayouts.paymentId));
 }
 

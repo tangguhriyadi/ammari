@@ -41,6 +41,8 @@ interface InventoryCardData {
   difference: number;
   status: ReconciliationStatus;
   stockLabel: string;
+  /** Per-row notes under the figures (legacy purchases dated in another month than they were typed in). */
+  notes?: { key: string; text: string }[];
 }
 
 function materialCardData(row: MaterialRow): InventoryCardData {
@@ -50,12 +52,16 @@ function materialCardData(row: MaterialRow): InventoryCardData {
     ledger: row.ledger,
     stockValue: row.stockValue,
     notJournaled: [
-      { label: "Pembelian cara lama (tanpa dokumen)", value: row.legacy },
+      { label: "Pembatalan pembelian cara lama dari sebelum pembukuan", value: row.legacy },
       { label: "Pembatalan penerimaan dari sebelum pembukuan", value: row.voidsBeforeBooks },
     ].filter((item) => item.value !== 0),
     difference: row.difference,
     status: row.status,
     stockLabel: "Nilai menurut catatan stok",
+    notes: row.legacyDateShifts.map((shift) => ({
+      key: shift.movementId,
+      text: `Pembelian cara lama ${shift.itemName} (${formatBalance(shift.value)}) dijurnal pada tanggal beli ${formatDay(shift.purchasedAt)}, dicatat di aplikasi ${formatDay(shift.recordedOn)}: catatan stok dan jurnalnya ada di bulan berbeda.`,
+    })),
   };
 }
 
@@ -100,6 +106,13 @@ function InventoryCard({ row, asOf, segmentStart }: { row: InventoryCardData; as
           <Amount value={row.difference} />
         </dd>
       </dl>
+      {row.notes && row.notes.length > 0 ? (
+        <ul className="flex flex-col gap-1 text-sm text-neutral-600" data-testid="reconciliation-legacy-date-shifts">
+          {row.notes.map((note) => (
+            <li key={note.key}>{note.text}</li>
+          ))}
+        </ul>
+      ) : null}
     </Card>
   );
 }

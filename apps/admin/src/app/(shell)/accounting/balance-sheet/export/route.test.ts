@@ -36,7 +36,7 @@ beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.getBalanceSheet.mockResolvedValue({ kind: "balance_sheet", asOf: "2027-01-31", segment: "official", segmentStart: "2027-01-01", comparison: { kind: "opening", asOf: "2027-01-01" }, statement: STATEMENT, generatedAt: GENERATED });
   mocks.getIncomeStatement.mockResolvedValue({ kind: "income_statement", range: RANGE, view: "month", monthsClamped: false, statement: STATEMENT, generatedAt: GENERATED });
-  mocks.getCashFlow.mockResolvedValue({ kind: "cash_flow", range: RANGE, statement: STATEMENT, generatedAt: GENERATED });
+  mocks.getCashFlow.mockResolvedValue({ kind: "cash_flow", range: RANGE, statement: STATEMENT, nonCash: { ownerPaid: 0, priveReceipts: 0 }, generatedAt: GENERATED });
 });
 
 const ROUTES = [

@@ -27,7 +27,8 @@ import { expenseRule, type ExpenseSnapshot } from "./rules/expenses";
 import { supplierPaymentRule, type SupplierPaymentSnapshot } from "./rules/supplier-payments";
 import { purchaseChainRule, type PurchaseDocumentSnapshot } from "./rules/purchases";
 import { rawMaterialAdjustmentRule, type RawMaterialMovementSnapshot } from "./rules/raw-materials";
-import { loadPurchaseDocumentSnapshots, loadRawMaterialMovementSnapshots } from "./purchase-loaders";
+import { loadLegacyPurchaseSnapshots, loadPurchaseDocumentSnapshots, loadRawMaterialMovementSnapshots } from "./purchase-loaders";
+import { legacyPurchaseRule, type LegacyPurchaseSnapshot } from "./rules/legacy-purchases";
 import { productionChainRule, type ProductionBatchSnapshot } from "./rules/production";
 import { defectDisposalRule, finishedGoodsAdjustmentRule, type DefectDisposalSnapshot, type FinishedGoodsAdjustmentSnapshot } from "./rules/inventory";
 import { salesRule, type OrderSnapshot } from "./rules/sales";
@@ -55,6 +56,7 @@ import { ENGINE_ENTRY_KINDS, type AccountInfo, type PostingContext, type Posting
 export type { Database } from "./ledger-write";
 export { getBooksStart } from "./books-start";
 export { loadProductionBatchSnapshots } from "./production-loaders";
+export { loadLegacyPurchaseSnapshots } from "./purchase-loaders";
 export { loadOrderSnapshots } from "./sales-loaders";
 export { loadMarketplaceRefundSnapshots, loadTikTokAdjustmentSnapshots, loadTikTokPayoutSnapshots } from "./tiktok-loaders";
 
@@ -88,6 +90,7 @@ export async function loadExpenseSnapshots(db: Database): Promise<ExpenseSnapsho
       itemName: sql<string | null>`${expenseItems.name}::text`,
       amount: businessExpenses.amount,
       method: businessExpenses.method,
+      paidFrom: businessExpenses.paidFrom,
       channelId: businessExpenses.channelId,
       voidedAt: businessExpenses.voidedAt,
     })
@@ -140,6 +143,11 @@ export function purchaseChainSource(rule: PostingRule<PurchaseDocumentSnapshot> 
 /** P7 (Session 7). */
 export function rawMaterialAdjustmentSource(rule: PostingRule<RawMaterialMovementSnapshot> = rawMaterialAdjustmentRule): PostingSource {
   return postingSource(rule, loadRawMaterialMovementSnapshots);
+}
+
+/** Legacy (pre-PO) raw purchases, paid in full on their purchase date (books-from-october.md §4.3). */
+export function legacyPurchaseSource(rule: PostingRule<LegacyPurchaseSnapshot> = legacyPurchaseRule): PostingSource {
+  return postingSource(rule, loadLegacyPurchaseSnapshots);
 }
 
 /** R1-R5 with the batch payments on the position rule (Session 8). */
@@ -207,7 +215,7 @@ export function fixedAssetSource(options: { now?: Date; rule?: PostingRule<Fixed
 }
 
 /** Every rule posting so far: E1-E2 (expenses), the purchase chain P1-P6, P7, the production chain
- * R1-R5 (batch payments included, Session 8), A1 and A2, and the sales chain (Session 9: S1-S6,
+ * R1-R5 (batch payments included, Session 8), legacy purchases (books-from-october.md S4), A1 and A2, and the sales chain (Session 9: S1-S6,
  * W1, W3, W4, W9, W10, M1, M2) and the fixed asset register (Session 11: acquisition, depreciation,
  * disposal), and TikTok T8: S7 refund-only (after the sales chain, so the M1 it waits for is posted
  * first in the same run), M3 payouts and M5 statement adjustments. W2/W5 (rules/midtrans.ts) stay out until fee work A+B exists: today no
@@ -221,6 +229,7 @@ export function defaultPostingSources(now?: Date): PostingSource[] {
   return [
     expenseSource(),
     purchaseChainSource(),
+    legacyPurchaseSource(),
     rawMaterialAdjustmentSource(),
     productionChainSource(),
     finishedGoodsAdjustmentSource(),

@@ -1,4 +1,4 @@
-import type { PurchaseItemType, PurchaseStatus, SupplierPaymentMethod } from "@ammari/db/schema";
+import type { PaidFromSource, PurchaseItemType, PurchaseStatus, SupplierPaymentMethod } from "@ammari/db/schema";
 import { jakartaDateOf } from "../dates";
 import type { JournalLineDraft } from "../journal";
 import {
@@ -12,6 +12,7 @@ import {
   type PostingRule,
 } from "./types";
 import { SUPPLIER_PAYMENT_SOURCE_TYPE } from "./supplier-payments";
+import { PAID_FROM_MISSING_ISSUE, paidFromSide } from "./funding";
 
 // The purchase document chain (docs/plans/accounting.md §4.4, Session 7). Utang is recognised at
 // goods receipt, not at order [D-13]. All events of ONE purchase document are replayed in date order
@@ -34,9 +35,12 @@ import { SUPPLIER_PAYMENT_SOURCE_TYPE } from "./supplier-payments";
 //        (raw-ledger value of the accepted part), Dr 1-1506 cacat (reject value) + position change.
 //   P2 (goods_receipt_item, <reversal item id>, reversed), dated the reversal's received_at: the
 //        reversed item's stock lines negated + position change.
-//   P3 (supplier_payment, id, paid), dated paid_at: Cr Kas/Bank (cash.method.<method>, D-17)
-//        + position change.
-//   P4 (supplier_payment, id, void), dated voided_at: Dr Kas/Bank + position change.
+//   P3 (supplier_payment, id, paid), dated paid_at: Cr the "Dibayar dari" account (v3,
+//        books-from-october.md §4.2: paid_from.bank 1-1201 / paid_from.cash 1-1101 with that cash
+//        dimension, paid_from.owner_personal 3-1001 Modal pemilik without one) + position change. A
+//        payment without "Dibayar dari", dated on/after the posting start, is `paid_from_missing`,
+//        which (like receipt_value_missing) holds the rest of the document's chain.
+//   P4 (supplier_payment, id, void), dated voided_at: Dr the same account + position change.
 //   P5 (purchase, id, closed_overpaid), dated closed_at, while closed/cancelled: the advance left
 //        moves to 1-1402 (Dr 1-1402 / Cr 1-1601). A reopen un-posts it (reversal), and every later
 //        event is re-derived on the open side; the next close posts it again.
@@ -87,6 +91,8 @@ export interface PurchasePaymentSnapshot {
   createdAt: Date;
   amount: number;
   method: SupplierPaymentMethod;
+  /** "Dibayar dari" (migration 0067); NULL = nobody chose yet. */
+  paidFrom: PaidFromSource | null;
   voidedAt: Date | null;
 }
 
@@ -251,7 +257,10 @@ export interface ChainResult {
   blockedStepKeys: Set<string>;
 }
 
-export function replayPurchaseChain(document: PurchaseDocumentSnapshot): ChainResult {
+/** `postingStartDate`: a payment dated on/after it without "Dibayar dari" blocks the chain
+ * (paid_from_missing); one dated before it is never posted, so its source does not matter. Without
+ * it (the reconciliation's balance replay) no payment blocks. */
+export function replayPurchaseChain(document: PurchaseDocumentSnapshot, postingStartDate?: string): ChainResult {
   const result: ChainResult = {
     steps: new Map(),
     state: { net: 0, closed: false, payable: 0, advance: 0, claim: 0 },
@@ -303,6 +312,15 @@ export function replayPurchaseChain(document: PurchaseDocumentSnapshot): ChainRe
         break;
       }
       case "payment":
+        if (step.payment.paidFrom === null && postingStartDate !== undefined && step.payment.paidAt >= postingStartDate) {
+          block(key, PAID_FROM_MISSING_ISSUE, {
+            recordType: SUPPLIER_PAYMENT_SOURCE_TYPE,
+            paymentNo: step.payment.paymentNo,
+            paidAt: step.payment.paidAt,
+            documentNo: document.purchaseNo,
+          });
+          break;
+        }
         move(key, { inventory: 0, reject: 0, cash: step.payment.amount }, -step.payment.amount);
         break;
       case "payment_void":
@@ -365,12 +383,15 @@ function stepOutcome(
   result: StepResult,
   description: string,
   context: PostingContext,
-  own: { itemType?: PurchaseItemType; itemName?: string; cashMethod?: SupplierPaymentMethod },
+  own: { itemType?: PurchaseItemType; itemName?: string; payment?: PurchasePaymentSnapshot },
 ): PostingOutcome {
   return resolveOrIssue(() => {
     const accounts = chainAccounts(context);
-    const cash = own.cashMethod ? mappedAccount(context, `cash.method.${own.cashMethod}`, "unmapped_payment_method", { method: own.cashMethod }) : null;
-    const dims = { supplierId: document.supplierId, ...(cash ? { cashAccountCode: cash } : {}) };
+    const funding = own.payment
+      ? paidFromSide(own.payment.paidFrom, context, { recordType: SUPPLIER_PAYMENT_SOURCE_TYPE, paymentNo: own.payment.paymentNo, paidAt: own.payment.paidAt, documentNo: document.purchaseNo })
+      : null;
+    const cash = funding?.accountCode ?? null;
+    const dims = { supplierId: document.supplierId, ...(funding?.cashAccountCode ? { cashAccountCode: funding.cashAccountCode } : {}) };
     const memo = own.itemName ?? null;
     const lines = [
       ...(own.itemType ? signedLine(accounts[ACCEPTED_ACCOUNT[own.itemType]], result.inventory, { ...dims, memo }) : []),
@@ -393,7 +414,7 @@ function blockedIssue(chain: ChainResult): PostingOutcome {
   return { kind: "issue", issueCode: blocked.issueCode, details: { ...blocked.details, blockedStep: blocked.stepKey } };
 }
 
-export const PURCHASE_CHAIN_RULE_VERSION = 2;
+export const PURCHASE_CHAIN_RULE_VERSION = 3;
 
 function keys(document: PurchaseDocumentSnapshot) {
   return {
@@ -409,7 +430,7 @@ function keys(document: PurchaseDocumentSnapshot) {
 /** Every posting event of one purchase document: originals in chain order, then their negations
  * (so an original posted in this run is active before its negation is checked), then P5. */
 export function purchaseChainEvents(document: PurchaseDocumentSnapshot, context: PostingContext): PostingEvent[] {
-  const chain = replayPurchaseChain(document);
+  const chain = replayPurchaseChain(document, context.postingStartDate);
   const key = keys(document);
   const beforeStart = (date: string) => date < context.postingStartDate;
   const originals: PostingEvent[] = [];
@@ -444,7 +465,7 @@ export function purchaseChainEvents(document: PurchaseDocumentSnapshot, context:
   }
 
   for (const payment of document.payments) {
-    const own = { cashMethod: payment.method };
+    const own = { payment };
     originals.push({
       key: key.payment(payment.id),
       sourceDate: payment.paidAt,
@@ -497,6 +518,8 @@ export const purchaseChainRule: PostingRule<PurchaseDocumentSnapshot> = {
   // 2: supersedes the Session 2 purchase-payment journals (rule supplier_payment v1, "without
   // chain"), so every P3/P4 is re-derived on the position rule (reverse + repost; a closed month's
   // difference lands in the first open month, D-23).
+  // 3: the payment's cash side follows "Dibayar dari" (books-from-october.md §4.2). On prod no
+  // purchase-chain journal exists yet; on dev each is re-derived inside open months.
   ruleVersion: PURCHASE_CHAIN_RULE_VERSION,
   events: purchaseChainEvents,
 };

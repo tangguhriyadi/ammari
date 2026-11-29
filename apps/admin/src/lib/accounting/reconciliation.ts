@@ -32,12 +32,26 @@ import {
 //
 // The stock side dates a movement by its economic date, the same date its journal carries: a
 // receipt's received_at (not when it was typed in), a production consumption its batch's posted_at
-// (R1), a defect its occurred_at, created_at (Jakarta) otherwise.
+// (R1), a legacy purchase its purchased_at (S4, Q-9), a legacy batch's at-posting stock its
+// batch's posted_at (S4, Q-6), a defect its occurred_at, created_at (Jakarta) otherwise.
 
 export interface MaterialRow extends MaterialReconciliation {
   accountCode: string;
   accountName: string;
   material: "fabric" | "accessory";
+  /** Legacy purchases journaled on a purchase date in another month than the day they were typed in
+   * (books-from-october.md §4.3): the stock ledger row and its journal fall in different months. */
+  legacyDateShifts: LegacyDateShift[];
+}
+
+export interface LegacyDateShift {
+  movementId: string;
+  itemName: string;
+  /** The journal's date (purchased_at). */
+  purchasedAt: string;
+  /** The Jakarta day the row was typed in (created_at). */
+  recordedOn: string;
+  value: number;
 }
 
 export interface PayableRow extends PayableReconciliation {
@@ -148,7 +162,10 @@ async function ledgerBalance(db: Database, accountCode: string, from: string, to
   return num(row?.net);
 }
 
-/** Check 1 for one raw-material stock ledger. Table names are fixed literals, never input. */
+/** Check 1 for one raw-material stock ledger. Table names are fixed literals, never input. A legacy
+ * purchase (type purchase, not written by a goods receipt) counts on its purchased_at, like its
+ * journal (rule legacy_raw_purchase); its void on the void's own day, journaled only when the
+ * purchase itself is in the books. */
 async function materialFigures(db: Database, table: "fabric_stock_movements" | "accessory_movements", from: string, to: string, official: boolean) {
   const movements = sql.identifier(table);
   const [row] = (await db.execute(sql`
@@ -157,14 +174,16 @@ async function materialFigures(db: Database, table: "fabric_stock_movements" | "
         case
           when m.ref_type = 'goods_receipt' then gr.received_at
           when m.ref_type = 'production_batch' and pb.posted_at is not null then (pb.posted_at at time zone 'Asia/Jakarta')::date
+          when m.type = 'purchase' then m.purchased_at
           else (m.created_at at time zone 'Asia/Jakarta')::date
         end as d,
-        ogr.received_at as original_d
+        coalesce(ogr.received_at, lp.purchased_at) as original_d
       from ${movements} m
       left join goods_receipt_items gri on m.ref_type = 'goods_receipt' and gri.id::text = m.ref_id
       left join goods_receipts gr on gr.id = gri.goods_receipt_id
       left join goods_receipts ogr on ogr.id = gr.reverses_receipt_id
       left join production_batches pb on m.ref_type = 'production_batch' and pb.id::text = m.ref_id
+      left join ${movements} lp on m.type = 'purchase_void' and m.ref_type <> 'goods_receipt' and lp.id = m.voids_movement_id
     )
     select
       coalesce(sum(value_amount) filter (where ${official}::boolean and d < ${from}), 0)::bigint as before_books,
@@ -173,7 +192,9 @@ async function materialFigures(db: Database, table: "fabric_stock_movements" | "
       coalesce(sum(value_amount) filter (where d >= ${from} and d <= ${to} and ref_type = 'goods_receipt' and type = 'purchase_void' and original_d < ${from}), 0)::bigint as voids_before_books,
       coalesce(sum(value_amount) filter (where d >= ${from} and d <= ${to} and type = 'adjustment'), 0)::bigint as adjustments,
       coalesce(sum(value_amount) filter (where d >= ${from} and d <= ${to} and type = 'production'), 0)::bigint as production,
-      coalesce(sum(value_amount) filter (where d >= ${from} and d <= ${to} and ref_type = 'manual' and type in ('purchase', 'purchase_void')), 0)::bigint as legacy
+      coalesce(sum(value_amount) filter (where d >= ${from} and d <= ${to} and ref_type <> 'goods_receipt'
+        and (type = 'purchase' or (type = 'purchase_void' and original_d >= ${from}))), 0)::bigint as legacy_purchases,
+      coalesce(sum(value_amount) filter (where d >= ${from} and d <= ${to} and ref_type <> 'goods_receipt' and type = 'purchase_void' and original_d < ${from}), 0)::bigint as legacy
     from m
   `)) as unknown as Record<string, string>[];
   return {
@@ -183,8 +204,30 @@ async function materialFigures(db: Database, table: "fabric_stock_movements" | "
     voidsBeforeBooks: num(row?.voids_before_books),
     adjustments: num(row?.adjustments),
     production: num(row?.production),
+    legacyPurchases: num(row?.legacy_purchases),
     legacy: num(row?.legacy),
   };
+}
+
+/** Legacy purchases whose purchase date (the journal's) and typed-in day fall in different months, with
+ * either day in the window: shown per row on the page (books-from-october.md §4.3). Only journaled
+ * ones: not voided (the void row nets it) and dated in the books. */
+async function legacyDateShifts(db: Database, table: "fabric_stock_movements" | "accessory_movements", from: string, to: string): Promise<LegacyDateShift[]> {
+  const movements = sql.identifier(table);
+  const itemName = table === "fabric_stock_movements"
+    ? sql`(select f.name || coalesce(' ' || c.name::text, '') from fabrics f left join fabric_colors c on c.id = m.fabric_color_id where f.id = m.fabric_id)`
+    : sql`(select a.name::text from accessories a where a.id = m.accessory_id)`;
+  const rows = (await db.execute(sql`
+    select m.id::text as movement_id, ${itemName} as item_name, m.purchased_at::text as purchased_at,
+      ((m.created_at at time zone 'Asia/Jakarta')::date)::text as recorded_on, m.value_amount::bigint as value
+    from ${movements} m
+    where m.type = 'purchase' and m.ref_type <> 'goods_receipt' and m.voided_at is null and m.purchased_at >= ${from}
+      and date_trunc('month', m.purchased_at) <> date_trunc('month', (m.created_at at time zone 'Asia/Jakarta')::date)
+      and ((m.purchased_at >= ${from} and m.purchased_at <= ${to})
+        or ((m.created_at at time zone 'Asia/Jakarta')::date >= ${from} and (m.created_at at time zone 'Asia/Jakarta')::date <= ${to}))
+    order by m.purchased_at, m.id
+  `)) as unknown as { movement_id: string; item_name: string | null; purchased_at: string; recorded_on: string; value: string }[];
+  return rows.map((row) => ({ movementId: row.movement_id, itemName: row.item_name ?? "Bahan", purchasedAt: row.purchased_at, recordedOn: row.recorded_on, value: num(row.value) }));
 }
 
 /** The day before a calendar date: "2027-01-01" -> "2026-12-31". */
@@ -199,7 +242,12 @@ async function finishedFigures(db: Database, from: string, to: string, official:
   const [row] = (await db.execute(sql`
     with m as (
       select m.type, m.ref_type, m.value_amount,
-        case when m.ref_type = 'goods_receipt_item' then gr.received_at else (m.created_at at time zone 'Asia/Jakarta')::date end as d,
+        case
+          when m.ref_type = 'goods_receipt_item' then gr.received_at
+          -- A legacy batch's at-posting stock is its R2, dated the batch's posting (S4, Q-6).
+          when m.ref_type = 'production_batch_item' and pb.posted_at is not null then (pb.posted_at at time zone 'Asia/Jakarta')::date
+          else (m.created_at at time zone 'Asia/Jakarta')::date
+        end as d,
         ogr.received_at as original_d,
         -- A return held behind its sale (S2 waits while the order's recognition is blocked by
         -- marketplace_ship_date_missing, rules/sales.ts): no active S2 journal, the issue open.
@@ -213,20 +261,20 @@ async function finishedFigures(db: Database, from: string, to: string, official:
       left join goods_receipt_items gri on m.ref_type = 'goods_receipt_item' and gri.id::text = m.ref_id
       left join goods_receipts gr on gr.id = gri.goods_receipt_id
       left join goods_receipts ogr on ogr.id = gr.reverses_receipt_id
+      left join production_batch_items pbi on m.ref_type = 'production_batch_item' and pbi.id::text = m.ref_id
+      left join production_batches pb on pb.id = pbi.production_batch_id
     )
     select
       coalesce(sum(value_amount) filter (where ${official}::boolean and d < ${from}), 0)::bigint as before_books,
       coalesce(sum(value_amount) filter (where d >= ${from} and d <= ${to}), 0)::bigint as in_window,
       coalesce(sum(value_amount) filter (where d >= ${from} and d <= ${to} and ref_type = 'goods_receipt_item' and original_d < ${from}), 0)::bigint as voids_before_books,
-      coalesce(sum(value_amount) filter (where d >= ${from} and d <= ${to} and held_return), 0)::bigint as held_returns,
-      coalesce(sum(value_amount) filter (where d >= ${from} and d <= ${to} and ref_type = 'production_batch_item'), 0)::bigint as legacy
+      coalesce(sum(value_amount) filter (where d >= ${from} and d <= ${to} and held_return), 0)::bigint as held_returns
     from m
   `)) as unknown as Record<string, string>[];
   return {
     stockValue: num(row?.before_books) + num(row?.in_window),
     notJournaled: [
       { label: "Retur pesanan marketplace yang penjualannya menunggu tanggal kirim asli", value: num(row?.held_returns) },
-      { label: "Stok produksi cara lama (ditambah saat posting batch)", value: num(row?.legacy) },
       { label: "Pembatalan penerimaan dari sebelum pembukuan", value: num(row?.voids_before_books) },
     ],
   };
@@ -274,7 +322,8 @@ async function wipReconciliation(db: Database, wipAccount: string, from: string,
   let stockValue = 0;
   let beforeBooksTotal = 0;
   for (const batch of batches) {
-    if (batch.status !== "posted" || !batch.postedAt || batch.hasLegacyStock) continue;
+    // Legacy batches (stock added at posting) are journaled too since S4 (R2 = their at-posting stock).
+    if (batch.status !== "posted" || !batch.postedAt) continue;
     const startsBeforeBooks = jakartaDateOf(batch.postedAt) < from;
     const appWip = batchWipAsOf(batch, to);
     const before = startsBeforeBooks ? batchWipAsOf(batch, lastDayBefore) : 0;
@@ -505,6 +554,7 @@ export async function getReconciliation(asOf: string, db: Database = defaultDb, 
       accountCode: account.code,
       accountName: account.name,
       material,
+      legacyDateShifts: await legacyDateShifts(db, table, segmentStart, asOf),
     });
   }
 

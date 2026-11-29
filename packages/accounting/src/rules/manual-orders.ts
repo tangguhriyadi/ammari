@@ -1,4 +1,4 @@
-import { MARKETPLACE_CHANNEL_IDS, type ChannelId, type ManualOrderPaymentMethod } from "@ammari/db/schema";
+import { MARKETPLACE_CHANNEL_IDS, type ChannelId, type ManualOrderPaymentMethod, type ReceivedIntoDestination } from "@ammari/db/schema";
 import { PostingIssueError } from "./types";
 
 // Manual-order money (docs/plans/accounting.md §4.1 S6, D-3, Session 6). Staff record per order how
@@ -35,6 +35,10 @@ export interface ManualPaymentRecord {
   cashAccountCode: string;
   /** Jakarta calendar date the money came in. */
   paidOn: string;
+  /** Migration 0067 (Q-2): `owner_personal` = the money went into the owner's personal account, so
+   * S6 debits Prive (received_into.owner_personal) and cashAccountCode is ignored; null = the business
+   * account in cashAccountCode, as before. */
+  receivedInto: ReceivedIntoDestination | null;
 }
 
 /** S6's money side: the account the order's money went into and the day it came in, exactly as
