@@ -1,4 +1,4 @@
-import { expect, type Locator } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 export interface PickedFile {
   name: string;
@@ -18,4 +18,41 @@ export async function addAttachmentFiles(dialog: Locator, files: (PickedFile & {
     await expect(row).toContainText(file.name);
     await row.getByLabel(`Keterangan lampiran ${from + index + 1}`).fill(file.description ?? `Bukti ${file.name}`.slice(0, 200));
   }
+}
+
+/** "Tambah lampiran" on a record's detail view (or a PO's nota section): one file and its
+ * description. */
+export async function addOnDetail(page: Page, file: PickedFile, description: string): Promise<void> {
+  await page.getByRole("button", { name: "Tambah lampiran" }).click();
+  const dialog = page.getByRole("dialog", { name: "Tambah lampiran" });
+  await addAttachmentFiles(dialog, [{ ...file, description }]);
+  await dialog.getByRole("button", { name: "Simpan lampiran" }).click();
+  await expect(dialog).toBeHidden({ timeout: 15_000 });
+}
+
+/** "Ubah keterangan" of attachment `number`. */
+export async function describeOnDetail(page: Page, number: number, description: string): Promise<void> {
+  await page.getByRole("button", { name: `Ubah keterangan lampiran ${number}` }).click();
+  const dialog = page.getByRole("dialog", { name: `Keterangan lampiran ${number}` });
+  await dialog.getByLabel("Keterangan").fill(description);
+  await dialog.getByRole("button", { name: "Simpan" }).click();
+  await expect(dialog).toBeHidden({ timeout: 15_000 });
+  await expect(page.getByTestId("attachment").filter({ hasText: `${number}. ${description}` })).toHaveCount(1);
+}
+
+/** "Batalkan" attachment `number` in the in-page sheet: the reason is required. */
+export async function voidOnDetail(page: Page, number: number, reason: string): Promise<void> {
+  await page.getByRole("button", { name: `Batalkan lampiran ${number}` }).click();
+  const sheet = page.getByRole("dialog", { name: `Batalkan lampiran ${number}?` });
+  await sheet.getByRole("button", { name: "Batalkan lampiran" }).click();
+  await expect(sheet.getByText("Alasan pembatalan wajib diisi.")).toBeVisible();
+  await sheet.getByLabel("Alasan pembatalan").fill(reason);
+  await sheet.getByRole("button", { name: "Batalkan lampiran" }).click();
+  await expect(sheet).toBeHidden({ timeout: 15_000 });
+}
+
+export const LAST_ATTACHMENT_REFUSED = "Lampiran terakhir tidak bisa dibatalkan. Tambahkan lampiran pengganti dulu.";
+
+export async function expectNoHorizontalScroll(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 }

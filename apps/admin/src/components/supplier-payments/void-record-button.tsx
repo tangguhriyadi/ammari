@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Button, Dialog, Label, Textarea, useToast } from "@ammari/ui";
 import type { ActionResult } from "@/lib/action-result";
 
-// "Batalkan" for a payment or a nota (docs/plans/purchase-payments.md P6) and for an expense
+// "Batalkan" for a payment (docs/plans/purchase-payments.md P6) and for an expense
 // (docs/plans/growth.md G3): a required reason, confirmed in the admin dialog. Nothing is deleted: the row stays in the history as
 // "Dibatalkan" and stops counting. The server voids it once (conditional UPDATE).
 
@@ -24,13 +24,6 @@ const COPY = {
     confirm: "Batalkan biaya",
     done: (label: string) => `Biaya ${label} dibatalkan`,
   },
-  attachment: {
-    button: "Batalkan",
-    title: () => "Batalkan nota ini?",
-    description: "Nota tetap tercatat di riwayat sebagai Dibatalkan. Tidak bisa diulang.",
-    confirm: "Batalkan nota",
-    done: () => "Nota dibatalkan",
-  },
 } as const;
 
 export function VoidRecordButton({
@@ -39,11 +32,10 @@ export function VoidRecordButton({
   label,
   voidAction,
 }: {
-  kind: "payment" | "expense" | "attachment";
+  kind: "payment" | "expense";
   id: string;
   label: string;
-  /** voidSupplierPaymentAction for a payment, voidBusinessExpenseAction for an expense, the
-   * purchase's voidPurchaseAttachmentAction for a nota. */
+  /** voidSupplierPaymentAction for a payment, voidBusinessExpenseAction for an expense. */
   voidAction: (input: { id: string; reason: string }) => Promise<ActionResult>;
 }) {
   const router = useRouter();
@@ -80,7 +72,7 @@ export function VoidRecordButton({
       <Button
         type="button"
         variant="secondary"
-        aria-label={kind === "payment" ? `Batalkan pembayaran ${label}` : kind === "expense" ? `Batalkan biaya ${label}` : `Batalkan nota ${label}`}
+        aria-label={kind === "payment" ? `Batalkan pembayaran ${label}` : `Batalkan biaya ${label}`}
         onClick={() => {
           setReason("");
           setError(null);

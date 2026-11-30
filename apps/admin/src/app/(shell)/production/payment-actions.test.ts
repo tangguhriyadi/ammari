@@ -29,6 +29,7 @@ function recordForm(overrides: Record<string, string | File | null> = {}): FormD
     method: "cash",
     paidFrom: "owner_personal",
     note: "",
+    description: "Bukti transfer",
     proof: new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], "bukti.jpg", { type: "image/jpeg" }),
     ...overrides,
   };
@@ -56,7 +57,7 @@ describe("recordBatchPaymentAction", () => {
 
   test("the proof is required and the shared field rules apply", async () => {
     getStaffSessionMock.mockResolvedValue(sessionWithPermissions(PAYMENT_KEYS));
-    expect(await recordBatchPaymentAction(recordForm({ proof: null }))).toMatchObject({ ok: false, fieldErrors: { proof: "Bukti bayar wajib diunggah." } });
+    expect(await recordBatchPaymentAction(recordForm({ proof: null }))).toMatchObject({ ok: false, fieldErrors: { proof: "Lampiran wajib diisi, minimal 1 file." } });
     expect(await recordBatchPaymentAction(recordForm({ amount: "0" }))).toMatchObject({ ok: false, error: "Jumlah harus bilangan bulat lebih dari 0." });
     expect(await recordBatchPaymentAction(recordForm({ productionBatchId: "x" }))).toMatchObject({ ok: false, error: "Batch produksi tidak ditemukan." });
     getStaffSessionMock.mockReset();

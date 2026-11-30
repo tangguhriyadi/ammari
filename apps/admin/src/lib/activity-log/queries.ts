@@ -18,6 +18,7 @@ import {
   goodsReceipts,
   importBatches,
   infoPages,
+  journalEntries,
   orders,
   productImages,
   productTypes,
@@ -26,6 +27,7 @@ import {
   products,
   purchaseAttachments,
   purchases,
+  recordAttachments,
   roles,
   sizeCharts,
   staffUsers,
@@ -37,6 +39,7 @@ import {
   vouchers,
 } from "@ammari/db/schema";
 import { resolvePagination, type Pagination } from "@ammari/ui/lib";
+import { paymentDetailPath } from "@/components/supplier-payments/payment-paths";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { expenseGroupOfKind } from "@/lib/expense-categories/catalog";
 import { expenseMenuPath } from "@/lib/expenses/search-params";
@@ -145,6 +148,20 @@ export async function resolveSearchTargets(db: Database, q: string, cap: number 
     db.select({ entityType: typed("business_expense"), id: asText(businessExpenses, businessExpenses.id) }).from(businessExpenses).where(or(ilike(businessExpenses.expenseNo, pattern), ilike(businessExpenses.campaign, pattern), ilike(businessExpenses.note, pattern))),
     db.select({ entityType: typed("purchase"), id: asText(purchases, purchases.id) }).from(purchases).where(inArray(purchases.id, matchedPurchaseIds)),
     db.select({ entityType: typed("purchase_attachment"), id: asText(purchaseAttachments, purchaseAttachments.id) }).from(purchaseAttachments).where(inArray(purchaseAttachments.purchaseId, matchedPurchaseIds)),
+    // An attachment is found by whatever finds its record.
+    db
+      .select({ entityType: typed("record_attachment"), id: asText(recordAttachments, recordAttachments.id) })
+      .from(recordAttachments)
+      .where(
+        or(
+          inArray(recordAttachments.purchaseId, matchedPurchaseIds),
+          inArray(recordAttachments.supplierPaymentId, db.select({ id: supplierPayments.id }).from(supplierPayments).where(or(ilike(supplierPayments.paymentNo, pattern), ilike(supplierPayments.supplierName, pattern)))),
+          inArray(recordAttachments.businessExpenseId, db.select({ id: businessExpenses.id }).from(businessExpenses).where(or(ilike(businessExpenses.expenseNo, pattern), ilike(businessExpenses.campaign, pattern), ilike(businessExpenses.note, pattern)))),
+          inArray(recordAttachments.journalEntryId, db.select({ id: journalEntries.id }).from(journalEntries).where(ilike(journalEntries.entryNo, pattern))),
+          inArray(recordAttachments.fabricStockMovementId, db.select({ id: fabricStockMovements.id }).from(fabricStockMovements).where(inArray(fabricStockMovements.fabricId, matchedFabricIds))),
+          inArray(recordAttachments.accessoryMovementId, db.select({ id: accessoryMovements.id }).from(accessoryMovements).where(inArray(accessoryMovements.accessoryId, matchedAccessoryIds))),
+        ),
+      ),
     db.select({ entityType: typed("goods_receipt"), id: asText(goodsReceipts, goodsReceipts.id) }).from(goodsReceipts).where(ilike(goodsReceipts.receiptNo, pattern)),
     db.select({ entityType: typed("production_batch"), id: asText(productionBatches, productionBatches.id) }).from(productionBatches).where(ilike(productionBatches.batchNo, pattern)),
     db.select({ entityType: typed("cost_component"), id: asText(costComponents, costComponents.id) }).from(costComponents).where(ilike(costComponents.name, pattern)),
@@ -468,6 +485,37 @@ const LOOKUPS: Record<string, Lookup> = {
       .innerJoin(purchases, eq(purchases.id, purchaseAttachments.purchaseId))
       .where(inArray(purchaseAttachments.id, uuids(ids)));
     return byId(rows, (row) => ({ label: `Lampiran ${row.purchaseNo}`, href: `/purchases/${row.purchaseId}` }));
+  },
+  // The record the attachment belongs to (its target never changes).
+  record_attachment: async (db, ids) => {
+    const rows = await db
+      .select({
+        id: recordAttachments.id,
+        expenseId: recordAttachments.businessExpenseId,
+        expenseNo: businessExpenses.expenseNo,
+        paymentId: recordAttachments.supplierPaymentId,
+        paymentNo: supplierPayments.paymentNo,
+        paymentBatchId: supplierPayments.productionBatchId,
+        purchaseId: recordAttachments.purchaseId,
+        purchaseNo: purchases.purchaseNo,
+        entryId: recordAttachments.journalEntryId,
+        entryNo: journalEntries.entryNo,
+        legacyId: sql<string | null>`coalesce(${recordAttachments.fabricStockMovementId}, ${recordAttachments.accessoryMovementId})`,
+      })
+      .from(recordAttachments)
+      .leftJoin(businessExpenses, eq(businessExpenses.id, recordAttachments.businessExpenseId))
+      .leftJoin(supplierPayments, eq(supplierPayments.id, recordAttachments.supplierPaymentId))
+      .leftJoin(purchases, eq(purchases.id, recordAttachments.purchaseId))
+      .leftJoin(journalEntries, eq(journalEntries.id, recordAttachments.journalEntryId))
+      .where(inArray(recordAttachments.id, uuids(ids)));
+    return byId(rows, (row) => {
+      // /expenses/[id] redirects an ad to its own menu.
+      if (row.expenseId) return { label: `Lampiran ${row.expenseNo}`, href: `/expenses/${row.expenseId}` };
+      if (row.paymentId) return { label: `Lampiran ${row.paymentNo}`, href: paymentDetailPath(row.paymentBatchId ? "production_batch" : "purchase", row.paymentId) };
+      if (row.purchaseId) return { label: `Lampiran ${row.purchaseNo}`, href: `/purchases/${row.purchaseId}` };
+      if (row.entryId) return { label: `Lampiran ${row.entryNo}`, href: `/accounting/journal/${row.entryId}` };
+      return { label: "Lampiran pembelian lama", href: `/purchases/${row.legacyId}` };
+    });
   },
   supplier: async (db, ids) => {
     const rows = await db.select({ id: suppliers.id, name: suppliers.name }).from(suppliers).where(inArray(suppliers.id, uuids(ids)));

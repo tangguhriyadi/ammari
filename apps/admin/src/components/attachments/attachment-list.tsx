@@ -215,6 +215,9 @@ export function AttachmentList({
   addTarget,
   addAction,
   findDuplicates,
+  canManage = true,
+  title = "Lampiran",
+  emptyText = "Tanpa lampiran.",
 }: {
   attachments: RecordAttachmentView[];
   /** A money-out record keeps at least one active attachment; a purchase's notas may go to 0. */
@@ -224,25 +227,31 @@ export function AttachmentList({
   /** The record's own add action, which fixes the record type and checks its keys. */
   addAction: (formData: FormData) => Promise<ActionResult>;
   findDuplicates?: DuplicateLookup;
+  /** False for a viewer without the record's manage keys: "Buka" only (the actions check again). */
+  canManage?: boolean;
+  /** The section's heading, before the count. */
+  title?: string;
+  emptyText?: string;
 }) {
   const headingId = useId();
   const active = attachments.filter((attachment) => attachment.voidedAt === null);
   const voided = attachments.filter((attachment) => attachment.voidedAt !== null);
-  const lastOne = keepOne && active.length === 1;
+  const lastOne = canManage && keepOne && active.length === 1;
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id={headingId} className="text-lg font-semibold text-neutral-900">
-          Lampiran ({active.length})
+          {title} ({active.length})
         </h2>
-        {attachmentSlotsLeft(active.length) > 0 ? (
-          <AddAttachmentButton addTarget={addTarget} addAction={addAction} findDuplicates={findDuplicates} />
-        ) : (
-          <p className="text-sm text-neutral-600">{ATTACHMENT_MESSAGES.tooMany}</p>
-        )}
+        {canManage &&
+          (attachmentSlotsLeft(active.length) > 0 ? (
+            <AddAttachmentButton addTarget={addTarget} addAction={addAction} findDuplicates={findDuplicates} />
+          ) : (
+            <p className="text-sm text-neutral-600">{ATTACHMENT_MESSAGES.tooMany}</p>
+          ))}
       </div>
-      {active.length === 0 && <p className="text-base text-neutral-600">Tanpa lampiran.</p>}
+      {active.length === 0 && <p className="text-base text-neutral-600">{emptyText}</p>}
       <ul className="flex flex-col gap-3">
         {active.map((attachment) => (
           <li key={attachment.id} data-testid="attachment">
@@ -253,8 +262,8 @@ export function AttachmentList({
               <FileLine attachment={attachment} />
               <div className="flex flex-wrap items-center gap-3">
                 <OpenLink attachment={attachment} />
-                <EditDescriptionButton attachment={attachment} />
-                {!lastOne && <VoidAttachmentButton attachment={attachment} />}
+                {canManage && <EditDescriptionButton attachment={attachment} />}
+                {canManage && !lastOne && <VoidAttachmentButton attachment={attachment} />}
               </div>
               {lastOne && <p className="text-sm text-neutral-600">{ATTACHMENT_MESSAGES.lastActive}</p>}
             </Card>

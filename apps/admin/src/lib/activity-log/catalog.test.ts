@@ -157,6 +157,9 @@ function scanAuditWrites(): { writes: ScannedWrite[]; unresolved: string[] } {
 
 const scan = scanAuditWrites();
 
+// PO notas are record_attachments since books-from-october.md S9 (audited as record_attachment).
+const RETIRED_ACTIONS = ["purchase_attachment/attach", "purchase_attachment/void"];
+
 describe("every audit_log action key in the codebase has a label", () => {
   test("the scanner finds the writers (guards against a scanner that silently matches nothing)", () => {
     expect(scan.writes.length).toBeGreaterThan(90);
@@ -185,10 +188,12 @@ describe("every audit_log action key in the codebase has a label", () => {
     }
   });
 
-  test("the catalog has no stale entries: every labelled pair is written somewhere", () => {
+  test("the catalog has no stale entries: every labelled pair is written somewhere, or is a listed retired one", () => {
     const written = new Set(scan.writes.flatMap((write) => write.actions.map((action) => `${write.entityType}/${action}`)));
-    const stale = Object.entries(AUDIT_CATALOG).flatMap(([entityType, type]) => Object.keys(type.actions).map((action) => `${entityType}/${action}`)).filter((pair) => !written.has(pair));
-    expect(stale).toEqual([]);
+    const labelled = Object.entries(AUDIT_CATALOG).flatMap(([entityType, type]) => Object.keys(type.actions).map((action) => `${entityType}/${action}`));
+    expect(labelled.filter((pair) => !written.has(pair) && !RETIRED_ACTIONS.includes(pair))).toEqual([]);
+    // A retired pair keeps its label for the rows already in audit_log, and is written no more.
+    expect(RETIRED_ACTIONS.filter((pair) => written.has(pair) || !labelled.includes(pair))).toEqual([]);
   });
 });
 

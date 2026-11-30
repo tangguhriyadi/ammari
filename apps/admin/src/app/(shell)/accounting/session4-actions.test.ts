@@ -46,6 +46,9 @@ function journalForm(): FormData {
   form.set("entryDate", "2027-01-15");
   form.set("description", "Top-up Saldo Biteship");
   form.set("lines", JSON.stringify([{ accountCode: "1-1603", debit: "1000", credit: "" }, { accountCode: "1-1201", debit: "", credit: "1000" }]));
+  // At least one attachment with a description (books-from-october.md §6.3, S9).
+  form.set("attachment", new File([new Uint8Array([0xff, 0xd8, 0xff])], "mutasi.jpg", { type: "image/jpeg" }));
+  form.set("attachmentDescription", "Mutasi rekening");
   return form;
 }
 
@@ -105,6 +108,18 @@ describe("Session 4 actions: permission gate", () => {
     expect(mocks.postOpeningBalance).not.toHaveBeenCalled();
   });
 
+  test("postManualJournal without an attachment, or without its description, is refused before anything is stored (S9)", async () => {
+    mocks.getStaffSession.mockResolvedValue(session(["accounting.view", "accounting.manage"]));
+    const noFile = journalForm();
+    noFile.delete("attachment");
+    expect(await postManualJournalAction(noFile)).toMatchObject({ ok: false, fieldErrors: { attachment: "Lampiran wajib diisi, minimal 1 file." } });
+    const noDescription = journalForm();
+    noDescription.set("attachmentDescription", " ab ");
+    expect(await postManualJournalAction(noDescription)).toMatchObject({ ok: false, fieldErrors: { attachmentDescription: "Keterangan lampiran 3 sampai 200 karakter." } });
+    expect(mocks.storeJournalAttachment).not.toHaveBeenCalled();
+    expect(mocks.postManualJournal).not.toHaveBeenCalled();
+  });
+
   for (const name of closeCalls) {
     test(`${name}: refused for view-only and for manage (close is its own key); allowed with view + close`, async () => {
       for (const keys of [["accounting.view"], ["accounting.view", "accounting.manage"], ["accounting.close"]]) {
@@ -123,7 +138,7 @@ describe("Session 4 actions: permission gate", () => {
     await calls.postManualJournal();
     await calls.reverseJournal();
     await calls.closePeriod();
-    expect(mocks.postManualJournal).toHaveBeenCalledWith(expect.anything(), null, "staff-1");
+    expect(mocks.postManualJournal).toHaveBeenCalledWith(expect.anything(), { id: "stored-file", purpose: "journal_attachment" }, "staff-1", undefined, undefined, "Mutasi rekening");
     expect(mocks.reverseStaffJournal).toHaveBeenCalledWith(ENTRY_ID, "Salah", "staff-1");
     expect(mocks.closePeriod).toHaveBeenCalledWith(MONTH, null, "staff-1");
   });

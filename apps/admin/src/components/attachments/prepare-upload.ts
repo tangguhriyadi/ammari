@@ -2,8 +2,7 @@ import { downscaleImageForUpload } from "@/lib/products/client-image-resize";
 import { PRIVATE_UPLOAD_ACCEPT, PRIVATE_UPLOAD_MAX_INPUT_BYTES, PROOF_MESSAGES } from "@/lib/supplier-payments/messages";
 
 // What every private-file picker does with a picked file before it is uploaded (browser only;
-// docs/plans/purchase-payments.md §6): shared by the single-file PrivateFileField and the
-// multi-attachment uploader (attachment-draft-list.tsx).
+// docs/plans/purchase-payments.md §6), for the multi-attachment uploader (attachment-draft-list.tsx).
 
 const ACCEPTED_TYPES = new Set(PRIVATE_UPLOAD_ACCEPT.split(","));
 

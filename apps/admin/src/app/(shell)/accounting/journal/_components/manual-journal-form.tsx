@@ -2,16 +2,19 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useId, useRef, useState, useTransition } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button, Dialog, Input, Label, Select, Textarea, useToast } from "@ammari/ui";
 import { formatRupiah } from "@ammari/ui/lib";
 import { parseRupiah } from "@/lib/products/money";
 import type { ResolvedTemplate, ResolvedTemplateOption } from "@/lib/accounting/manual-journal-input";
-import { PRIVATE_UPLOAD_ACCEPT } from "@/lib/supplier-payments/messages";
-import { postManualJournalAction } from "../actions";
+import type { AttachmentDraft } from "@/components/attachments/attachment-draft-list";
+import { RecordAttachmentDrafts, SavedRecordNotice } from "@/components/attachments/record-attachment-drafts";
+import { useAttachmentUploads, type FirstSaveResult } from "@/components/attachments/use-attachment-uploads";
+import { addJournalAttachmentAction, findJournalAttachmentDuplicatesAction, postManualJournalAction } from "../actions";
 
 // "Catat jurnal manual" (docs/plans/accounting.md §5, Session 4): date, description, two or more
-// lines (account, debit OR credit, memo), an optional attachment, and prefills for the recurring
+// lines (account, debit OR credit, memo), 1-10 attachments each with a description (S9, saved one
+// file per request by useAttachmentUploads), and prefills for the recurring
 // entries (top-up Biteship, penarikan saldo, koreksi refund lewat Midtrans...). A template with a
 // choice (top-up Biteship's "Dibayar dari", the marketplace withdrawal's balance; books-from-october.md
 // §5 step 6) leaves the lines that depend on it blank until an option is picked; an option not yet
@@ -23,6 +26,14 @@ export interface AccountChoice {
   name: string;
 }
 
+
+/** The upload's outcome is unknown: the server may have saved the file before the connection dropped. */
+const UPLOAD_UNKNOWN = "Koneksi terputus, file ini mungkin sudah tersimpan. Buka jurnalnya (tab baru) dan periksa dulu sebelum menekan Coba lagi.";
+
+interface SavedJournal {
+  id: string;
+  entryNo: string;
+}
 
 interface LineState {
   id: number;
@@ -42,6 +53,13 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
   const router = useRouter();
   const toast = useToast();
   const formId = useId();
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [entryDate, setEntryDate] = useState(defaultDate);
   const [description, setDescription] = useState("");
   // Deterministic ids (0, 1, ...) so the server render and hydration agree; keys only.
@@ -56,11 +74,23 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
   // `dependent`: the rows (by id) whose account the choice decides, with their position in the template.
   const [activeChoice, setActiveChoice] = useState<{ template: ResolvedTemplate; value: string | null; dependent: { id: number; index: number }[] } | null>(null);
   const [choiceError, setChoiceError] = useState<string | null>(null);
-  const [attachment, setAttachment] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [saving, startTransition] = useTransition();
-  const [done, setDone] = useState(false);
+  const uploads = useAttachmentUploads<SavedJournal>({
+    addAction: addJournalAttachmentAction,
+    targetOf: (record) => ({ entryId: record.id }),
+    unknownOutcome: UPLOAD_UNKNOWN,
+    // Whatever did not upload can be added from the journal's page.
+    onFinished: (record) => {
+      toast.success(`Jurnal ${record.entryNo} dicatat`);
+      // Not if the user left through the menu or Back while files were uploading.
+      if (mounted.current) router.push("/accounting/journal");
+    },
+    onIncomplete: (record) => toast.error(`Jurnal ${record.entryNo}: ada lampiran yang belum tersimpan.`),
+  });
+  const { saved } = uploads;
+  // The whole form is fixed while saving and once the journal exists.
+  const saving = uploads.pending || saved !== null;
 
   const debitTotal = lines.reduce((total, line) => total + amountOf(line.debit), 0);
   const creditTotal = lines.reduce((total, line) => total + amountOf(line.credit), 0);
@@ -131,30 +161,40 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
     setFieldErrors({});
   }
 
+  /** The journal with its attachment #1; a refusal is shown in the form. */
+  async function saveRecord(formData: FormData, first: AttachmentDraft): Promise<FirstSaveResult<SavedJournal>> {
+    formData.set("attachmentDescription", first.description);
+    formData.set("attachment", first.file, first.file.name);
+    try {
+      const result = await postManualJournalAction(formData);
+      if (result.ok) return { ok: true, record: { id: result.data.entryId, entryNo: result.data.entryNo } };
+      const { attachment, attachmentDescription, ...errors } = result.fieldErrors ?? {};
+      if (!attachment && !attachmentDescription) {
+        setError(result.error);
+        setFieldErrors(errors);
+      }
+      return { ok: false, fileError: attachment, descriptionError: attachmentDescription };
+    } catch {
+      // The server may have saved it before the connection dropped.
+      setError("Gagal menyimpan jurnal. Periksa koneksi, pastikan jurnal ini belum ada di Jurnal Umum, lalu coba lagi.");
+      return { ok: false };
+    }
+  }
+
   function handleSubmit() {
-    if (saving || done) return;
+    if (saving || uploads.processing || uploads.isSending()) return;
     if (activeChoice && activeChoice.value === null && activeChoice.dependent.length > 0) {
       setChoiceError(`Pilih ${activeChoice.template.choice?.label ?? "pilihan"} dulu.`);
       return;
     }
     setError(null);
     setFieldErrors({});
+    if (!uploads.check()) return;
     const formData = new FormData();
     formData.set("entryDate", entryDate);
     formData.set("description", description);
     formData.set("lines", JSON.stringify(lines.map(({ accountCode, debit, credit, memo }) => ({ accountCode, debit, credit, memo }))));
-    if (attachment) formData.set("attachment", attachment);
-    startTransition(async () => {
-      const result = await postManualJournalAction(formData);
-      if (!result.ok) {
-        setError(result.error);
-        setFieldErrors(result.fieldErrors ?? {});
-        return;
-      }
-      setDone(true);
-      toast.success(`Jurnal ${result.data.entryNo} dicatat`);
-      router.push("/accounting/journal");
-    });
+    void uploads.save((first) => saveRecord(formData, first));
   }
 
   return (
@@ -333,21 +373,19 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
         )}
       </section>
 
-      <div className="flex max-w-xl flex-col gap-1.5">
-        <Label htmlFor={`${formId}-attachment`}>Lampiran (opsional)</Label>
-        <input
-          id={`${formId}-attachment`}
-          type="file"
-          accept={PRIVATE_UPLOAD_ACCEPT}
-          onChange={(event) => setAttachment(event.target.files?.[0] ?? null)}
-          disabled={saving}
-          className="text-base text-neutral-700 file:mr-3 file:rounded-md file:border file:border-neutral-300 file:bg-white file:px-3 file:py-2 file:text-base"
-        />
-        <p className="text-sm text-neutral-600">Foto atau PDF mutasi bank, tangkapan layar dashboard, dan sejenisnya. Maksimal 10 MB.</p>
-        {fieldErrors.attachment && (
-          <p role="alert" className="text-sm text-danger-700">
-            {fieldErrors.attachment}
-          </p>
+      <div className="flex max-w-xl flex-col gap-3">
+        <RecordAttachmentDrafts id={`${formId}-attachments`} uploads={uploads} findDuplicates={findJournalAttachmentDuplicatesAction} />
+        {saved && (
+          <SavedRecordNotice
+            uploads={uploads}
+            subject={`Jurnal ${saved.entryNo}`}
+            pageName="halaman jurnal ini"
+            doNotRepeat="Jangan catat jurnalnya lagi."
+            closeLabel="Selesai"
+            href={`/accounting/journal/${saved.id}`}
+            linkLabel={`Buka ${saved.entryNo}`}
+            testId="journal-saved"
+          />
         )}
       </div>
 
@@ -367,12 +405,23 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
         onConfirm={() => pendingTemplate && applyTemplate(pendingTemplate)}
       />
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" loading={saving}>
-          Simpan jurnal
-        </Button>
-        <Link href="/accounting/journal" className="text-base font-medium text-brand hover:underline">
-          Kembali ke Jurnal Umum
-        </Link>
+        {saved ? (
+          !uploads.pending && (
+            <Button type="button" onClick={uploads.finish}>
+              Selesai
+            </Button>
+          )
+        ) : (
+          <Button type="submit" loading={uploads.busy}>
+            Simpan jurnal
+          </Button>
+        )}
+        {/* Hidden while uploading: leaving would drop the remaining files. */}
+        {!uploads.pending && (
+          <Link href="/accounting/journal" className="text-base font-medium text-brand hover:underline">
+            Kembali ke Jurnal Umum
+          </Link>
+        )}
       </div>
     </form>
   );

@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { Badge, Card, EmptyState, TableContainer, TableHead, Th, Tr, Td, CardList } from "@ammari/ui";
 import { formatDate, formatRupiah } from "@ammari/ui/lib";
+import { AttachmentCountLink } from "@/components/attachments/attachment-count-link";
+import { attachmentCountLabel } from "@/lib/attachments/form-rules";
 import { PaidFromText } from "@/components/paid-from/paid-from-value";
 import type { PurchaseListRow } from "@/lib/inventory/purchases";
 
@@ -10,7 +12,17 @@ function qtyLabel(row: PurchaseListRow): string {
   return row.itemType === "fabric" ? `${row.qty.toFixed(2)} yard` : `${row.qty} pcs`;
 }
 
-export function LegacyPurchaseList({ rows, showPaidFrom }: { rows: PurchaseListRow[]; /** Funding data: finance staff and whoever may change it. */ showPaidFrom: boolean }) {
+export function LegacyPurchaseList({
+  rows,
+  showPaidFrom,
+  showAttachments,
+}: {
+  rows: PurchaseListRow[];
+  /** Funding data: finance staff and whoever may change it. */
+  showPaidFrom: boolean;
+  /** finance.view_profit: who may open a legacy purchase's attachments. */
+  showAttachments: boolean;
+}) {
   if (rows.length === 0) {
     return <EmptyState title="Tidak ada pembelian lama" description="Pembelian yang dicatat sebelum ada pesanan pembelian akan muncul di sini." />;
   }
@@ -48,6 +60,12 @@ export function LegacyPurchaseList({ rows, showPaidFrom }: { rows: PurchaseListR
                       {paidFrom(row)}
                     </div>
                   )}
+                  {/* Text, not a link: the whole card already opens the detail page. */}
+                  {showAttachments && (
+                    <p className="text-sm text-neutral-600" data-testid="attachment-count">
+                      {attachmentCountLabel(row.attachmentCount)}
+                    </p>
+                  )}
                 </div>
                 {row.totalAmountPaid !== null && (
                   <span className="text-base font-semibold tabular-nums text-neutral-900">{formatRupiah(row.totalAmountPaid)}</span>
@@ -66,6 +84,7 @@ export function LegacyPurchaseList({ rows, showPaidFrom }: { rows: PurchaseListR
           <Th>Jumlah</Th>
           <Th>Total harga</Th>
           {showPaidFrom && <Th>Dibayar dari</Th>}
+          {showAttachments && <Th>Lampiran</Th>}
           <Th>Status</Th>
         </TableHead>
         <tbody>
@@ -84,6 +103,11 @@ export function LegacyPurchaseList({ rows, showPaidFrom }: { rows: PurchaseListR
                 {row.totalAmountPaid !== null ? formatRupiah(row.totalAmountPaid) : "-"}
               </Td>
               {showPaidFrom && <Td className="text-neutral-700">{paidFrom(row)}</Td>}
+              {showAttachments && (
+                <Td>
+                  <AttachmentCountLink count={row.attachmentCount} href={`/purchases/${row.id}`} recordLabel={`${row.itemName}, ${formatDate(new Date(row.purchasedAt))}`} />
+                </Td>
+              )}
               <Td>{row.voidedAt !== null ? <Badge variant="neutral">Dibatalkan</Badge> : null}</Td>
             </Tr>
           ))}

@@ -11,16 +11,15 @@ import { todayInJakarta } from "@/lib/products/jakarta-date";
 import type { PrivateFilePurpose } from "@ammari/db/schema";
 import type { StoredPrivateFile } from "./store-upload";
 import {
-  attachPurchaseInvoice,
   getPurchasePaymentSummary,
-  listPurchaseAttachments,
   listPurchasePayments,
   overpaidIfClosed,
   precheckPurchasePayment,
   recordPurchasePayment,
-  voidPurchaseAttachment,
   type RecordPurchasePaymentInput,
 } from "./purchase-payments";
+import { listRecordAttachments } from "@/lib/attachments/queries";
+import { getSupplierPaymentDetail } from "./payment-records";
 import { voidSupplierPayment } from "./payment-records";
 import { changeSupplierPaymentPaidFrom } from "@/lib/paid-from/change";
 import { PAID_FROM_MESSAGES } from "@/lib/paid-from/rules";
@@ -368,26 +367,24 @@ describe("listPurchaseDocuments SQL tagihan: defects, reversals, rounding", () =
   });
 });
 
-describe("purchase attachments (nota)", () => {
-  test("attach, list, void once with a reason; audited", async () => {
+// The PO's notas are record_attachments: lib/attachments/records.test.ts and migration-0069.test.ts.
+describe("file purposes", () => {
+  test("a nota file cannot be a payment's proof", async () => {
     await withRollback(async (tx) => {
       const { staff, purchase } = await purchaseFixture(tx);
-      const attachment = await attachPurchaseInvoice({ purchaseId: purchase.id, note: "Nota asli" }, storedFile("purchase_invoice"), staff.id, tx);
-      expect((await listPurchaseAttachments(purchase.id, tx)).map((row) => row.note)).toEqual(["Nota asli"]);
-      await expect(voidPurchaseAttachment(attachment.id, " ", staff.id, tx)).rejects.toThrow("Alasan pembatalan wajib diisi.");
-      await voidPurchaseAttachment(attachment.id, "Salah foto", staff.id, tx);
-      await expect(voidPurchaseAttachment(attachment.id, "Lagi", staff.id, tx)).rejects.toThrow("Nota ini sudah dibatalkan.");
-      expect((await listPurchaseAttachments(purchase.id, tx))[0]).toMatchObject({ voidReason: "Salah foto" });
-      const audits = await tx.select().from(auditLog).where(and(eq(auditLog.entityType, "purchase_attachment"), eq(auditLog.entityId, attachment.id)));
-      expect(audits.map((row) => row.action).sort()).toEqual(["attach", "void"]);
+      await expect(recordPurchasePayment(pay(purchase.id, 1), storedFile("purchase_invoice"), staff.id, tx)).rejects.toThrow("expected a payment_proof");
     });
   });
 
-  test("a payment proof and a nota can't swap purposes", async () => {
+  test("a payment's first attachment takes the form's description", async () => {
     await withRollback(async (tx) => {
       const { staff, purchase } = await purchaseFixture(tx);
-      await expect(attachPurchaseInvoice({ purchaseId: purchase.id }, storedFile("payment_proof"), staff.id, tx)).rejects.toThrow("expected a purchase_invoice");
-      await expect(recordPurchasePayment(pay(purchase.id, 1), storedFile("purchase_invoice"), staff.id, tx)).rejects.toThrow("expected a payment_proof");
+      const { payment } = await recordPurchasePayment(pay(purchase.id, 1), storedFile("payment_proof"), staff.id, tx, "  Struk transfer DP  ");
+      const rows = await listPurchasePayments(purchase.id, tx);
+      expect(rows.map((row) => row.attachmentCount)).toEqual([1]);
+      expect((await listRecordAttachments({ type: "supplier_payment", id: payment.id }, tx)).map((row) => row.description)).toEqual(["Struk transfer DP"]);
+      expect((await getSupplierPaymentDetail(payment.id, tx))?.document).toEqual({ type: "purchase", id: purchase.id, documentNo: purchase.purchaseNo });
+      expect(await getSupplierPaymentDetail("bukan-uuid", tx)).toBeNull();
     });
   });
 });

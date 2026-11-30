@@ -3,7 +3,8 @@
 Status: **plan, 29 Nov 2026; S1 (release A) built 29 Nov 2026, not yet deployed; S2-S4 built; S5 (release B
 core, 0068) built 29 Nov 2026, not yet deployed; S6 (Saldo awal, review panel, templates; no migration)
 built 30 Nov 2026, not yet deployed; S7 (attachments, 0069, database and app layer) built 30 Nov 2026, not yet
-deployed; S8 (uploader, Biaya and Iklan; no migration) built 30 Nov 2026, not yet deployed.** Owner decisions
+deployed; S8 (uploader, Biaya and Iklan; no migration) built 30 Nov 2026, not yet deployed; S9 (uploader on the
+remaining surfaces; no migration) built 30 Nov 2026, not yet deployed.** Owner decisions
 A1-A6 and B7-B11 were given on 29 Nov 2026. All questions in §14 were answered by the owner on 29 Nov
 2026, and **all are final**: on 29 Nov 2026 the owner decided Q-1 to Q-9 (and the husband's-name bank
 account note) as final; the accountant will not sign off separately, so nothing in this plan waits on
@@ -620,6 +621,23 @@ uploader and description rules [Q-15].
   (`addExpenseAttachmentAction`; S9 adds the rest with `lib/attachments/add-upload.ts`). The
   duplicate-proof warning (`lib/attachments/duplicates.ts`) reads every active attachment of a record
   not voided, for expense and payment forms, and names only records whose files the viewer may open.
+- **As built (S9, 30 Nov 2026):** the save-then-send-each-file flow moved from the expense form into
+  `components/attachments/use-attachment-uploads.ts` + `record-attachment-drafts.tsx`, used by the
+  expense, payment and manual journal forms. New detail pages `/purchases/payments/[id]`,
+  `/production/payments/[id]` (the other menu redirects) and `/accounting/journal/[id]` (manual and
+  opening journals; read-only without `accounting.manage`); the lists' count links there and replaces
+  "Bukti" / "Lihat lampiran". A legacy purchase's section is on `/purchases/[id]` (shown with
+  `finance.view_profit`). Each record type's add action fixes the type on the server
+  (`addSupplierPaymentAttachmentAction`, `addPurchaseNotaAction`, `addLegacyPurchaseAttachmentAction`
+  with the type read from the stored row, `addJournalAttachmentAction`). "Catat pembayaran" stays
+  mounted once nothing is left to pay, so the save's revalidation cannot drop files still uploading.
+  `postManualJournal` refuses a journal without a file. The PO nota write paths over
+  `purchase_attachments` (`attachPurchaseInvoice`, `voidPurchaseAttachment`) are removed; 0069's mirror
+  keeps that table filled, and the `purchase_attachment` audit labels stay for old rows. Activity log
+  search and links now cover `record_attachment`. `@ammari/ui` `Dialog` reopens itself if the browser
+  closes it while loading. **Not changed:** the Saldo awal form still takes one file with the
+  description "Bukti setoran modal barang" (not in the S9 row; more files and the description are
+  managed on the journal's page).
 
 ### 7.3 Tutup buku: October and November review (S6)
 

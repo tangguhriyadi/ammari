@@ -50,7 +50,15 @@ export function Dialog({
         "m-auto w-[calc(100%-2rem)] max-w-md rounded-lg border border-neutral-200 bg-white p-6 shadow-md " +
         "[&::backdrop]:bg-black/40"
       }
-      onClose={() => onOpenChange(false)}
+      onClose={() => {
+        // Chrome may close a dialog natively although `cancel` was prevented (a repeated Escape or
+        // Android Back): while `loading`, show it again, so a submit in flight keeps its form.
+        if (loading && open) {
+          dialogRef.current?.showModal();
+          return;
+        }
+        onOpenChange(false);
+      }}
       // The native "cancel" event (fired by Escape) is cancelable — while `loading`, prevent it
       // outright so the dialog never actually closes mid-submit, rather than letting it close
       // and merely skipping our own onOpenChange call (that would leave the native <dialog>

@@ -3,8 +3,10 @@ import { describe, expect, test, vi } from "vitest";
 const { getStaffSessionMock } = vi.hoisted(() => ({ getStaffSessionMock: vi.fn() }));
 vi.mock("@/lib/auth/staff-session", () => ({ getStaffSession: getStaffSessionMock }));
 
-const { attachPurchaseInvoiceAction, recordPurchasePaymentAction, voidPurchaseAttachmentAction } = await import("./payment-actions");
-const { findDuplicateProofAction, voidSupplierPaymentAction } = await import("@/components/supplier-payments/actions");
+const { recordPurchasePaymentAction } = await import("./payment-actions");
+const { addLegacyPurchaseAttachmentAction, addPurchaseNotaAction, findLegacyPurchaseDuplicatesAction, findPurchaseNotaDuplicatesAction } = await import("./attachment-actions");
+const { addJournalAttachmentAction, findJournalAttachmentDuplicatesAction } = await import("../accounting/journal/actions");
+const { addSupplierPaymentAttachmentAction, findDuplicateProofAction, voidSupplierPaymentAction } = await import("@/components/supplier-payments/actions");
 
 // docs/plans/purchase-payments.md §7: every payment action re-checks its permissions on the
 // server, and refuses bad input before touching the database or storage. (The write paths
@@ -29,6 +31,7 @@ function recordForm(overrides: Record<string, string | File | null> = {}): FormD
     method: "transfer",
     paidFrom: "owner_personal",
     note: "",
+    description: "Bukti transfer",
     proof: new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], "bukti.jpg", { type: "image/jpeg" }),
     ...overrides,
   };
@@ -52,12 +55,37 @@ describe("permissions", () => {
     await expect(findDuplicateProofAction({ sha256: "a".repeat(64) })).rejects.toThrow();
   });
 
-  test("a nota needs inventory.manage AND finance.view_profit", async () => {
-    getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions(["inventory.manage", "inventory.view"]));
-    await expect(attachPurchaseInvoiceAction(new FormData())).rejects.toThrow();
-    getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions(["supplier_payments.manage", "finance.view_profit"]));
-    await expect(voidPurchaseAttachmentAction({ id: NIL_ID, reason: "Salah" })).rejects.toThrow();
-  });
+  // books-from-october.md §8 (S9): each "Tambah lampiran" fixes its record type and needs all of
+  // that type's keys; every set below is one key short.
+  const ADD_CASES = [
+    ["a payment attachment", addSupplierPaymentAttachmentAction, findDuplicateProofAction, ["supplier_payments.manage", "finance.view_profit"]],
+    ["a PO nota", addPurchaseNotaAction, findPurchaseNotaDuplicatesAction, ["inventory.manage", "finance.view_profit"]],
+    ["a legacy purchase attachment", addLegacyPurchaseAttachmentAction, findLegacyPurchaseDuplicatesAction, ["supplier_payments.manage", "inventory.view", "finance.view_profit"]],
+    ["a journal attachment", addJournalAttachmentAction, findJournalAttachmentDuplicatesAction, ["accounting.view", "accounting.manage"]],
+  ] as const;
+
+  for (const [name, add, findDuplicates, keys] of ADD_CASES) {
+    test(`${name} needs ${keys.join(" + ")}`, async () => {
+      for (const missing of keys) {
+        const short = keys.filter((key) => key !== missing);
+        getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions([...short]));
+        await expect(add(new FormData())).rejects.toThrow();
+        getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions([...short]));
+        await expect(findDuplicates({ sha256: "a".repeat(64) })).rejects.toThrow();
+      }
+      getStaffSessionMock.mockResolvedValueOnce(null);
+      await expect(add(new FormData())).rejects.toThrow();
+    });
+
+    test(`${name}: a malformed id is refused before any database or storage call, whatever type the client sends`, async () => {
+      getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions([...keys]));
+      const formData = new FormData();
+      for (const field of ["paymentId", "purchaseId", "movementId", "entryId"]) formData.set(field, "bukan-uuid");
+      formData.set("targetType", "business_expense");
+      formData.set("description", "Foto nota");
+      expect(await add(formData)).toMatchObject({ ok: false });
+    });
+  }
 
   test("an unauthenticated session is rejected", async () => {
     getStaffSessionMock.mockResolvedValueOnce(null);
@@ -70,12 +98,12 @@ describe("input validation, before any database or storage call", () => {
     getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions(PAYMENT_KEYS));
     expect(await recordPurchasePaymentAction(recordForm({ proof: null }))).toEqual({
       ok: false,
-      error: "Bukti bayar wajib diunggah.",
-      fieldErrors: { proof: "Bukti bayar wajib diunggah." },
+      error: "Lampiran wajib diisi, minimal 1 file.",
+      fieldErrors: { proof: "Lampiran wajib diisi, minimal 1 file." },
     });
     getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions(PAYMENT_KEYS));
     const empty = await recordPurchasePaymentAction(recordForm({ proof: new File([], "kosong.jpg", { type: "image/jpeg" }) }));
-    expect(empty).toMatchObject({ ok: false, error: "Bukti bayar wajib diunggah." });
+    expect(empty).toMatchObject({ ok: false, error: "Lampiran wajib diisi, minimal 1 file." });
   });
 
   test("a file over 10 MB is refused without being read", async () => {
@@ -103,7 +131,8 @@ describe("input validation, before any database or storage call", () => {
     getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions(["inventory.manage", "finance.view_profit"]));
     const formData = new FormData();
     formData.set("purchaseId", NIL_ID);
-    expect(await attachPurchaseInvoiceAction(formData)).toMatchObject({ ok: false, error: "File nota wajib dipilih." });
+    formData.set("description", "Nota pemasok");
+    expect(await addPurchaseNotaAction(formData)).toMatchObject({ ok: false, error: "Lampiran wajib diisi, minimal 1 file.", fieldErrors: { file: "Lampiran wajib diisi, minimal 1 file." } });
   });
 
   test("a malformed hash finds nothing instead of querying", async () => {

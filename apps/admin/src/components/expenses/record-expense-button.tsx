@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button, Dialog, Input, Label, Select, Textarea, useToast } from "@ammari/ui";
@@ -30,9 +30,9 @@ import { paidFromApplies, paidFromProblem } from "@/lib/paid-from/rules";
 import { PaidFromField, selectablePaidFrom } from "@/components/paid-from/paid-from-field";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { parseRupiah } from "@/lib/products/money";
-import { attachmentDraftProblems, type AttachmentDraftProblems } from "@/lib/attachments/form-rules";
-import { ATTACHMENT_FILE_HINT } from "@/components/attachments/add-attachment-button";
-import { AttachmentDraftList, updateDraft, type AttachmentDraft } from "@/components/attachments/attachment-draft-list";
+import type { AttachmentDraft } from "@/components/attachments/attachment-draft-list";
+import { RecordAttachmentDrafts, SavedRecordNotice } from "@/components/attachments/record-attachment-drafts";
+import { useAttachmentUploads, type FirstSaveResult } from "@/components/attachments/use-attachment-uploads";
 import { addExpenseAttachmentAction, findExpenseProofDuplicatesAction, recordBusinessExpenseAction } from "./actions";
 
 // "Catat biaya" (docs/plans/growth.md §6): date (default today), category, amount, method, the
@@ -51,10 +51,8 @@ import { addExpenseAttachmentAction, findExpenseProofDuplicatesAction, recordBus
 // as "Catat biaya" (scope "operational"). The scope is posted with the form and the server
 // re-checks the category's kind against it.
 //
-// Attachments (books-from-october.md §6.1, §7.2, session S8): one 10 MB file fits in a request, so
-// the form saves the record with attachment #1, then sends each further file on its own, one at a
-// time. A file that fails stays here with its error and "Coba lagi"; the record already exists with
-// the files saved so far.
+// Attachments (books-from-october.md §6.1, §7.2, session S8): saved one file per request by
+// useAttachmentUploads (components/attachments).
 
 const NOTE_MAX = 500;
 const CAMPAIGN_MAX = 120;
@@ -104,18 +102,22 @@ export function RecordExpenseButton({
   const [channelId, setChannelId] = useState("");
   const [campaign, setCampaign] = useState("");
   const [note, setNote] = useState("");
-  const [drafts, setDrafts] = useState<AttachmentDraft[]>([]);
-  const [draftProblems, setDraftProblems] = useState<AttachmentDraftProblems | null>(null);
-  const [processing, setProcessing] = useState(false);
-  const [pending, setPending] = useState(false);
-  /** Set once the record exists: the form is replaced by the remaining files' progress. */
-  const [saved, setSaved] = useState<SavedExpense | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-  // Refs, because both are read by events that can fire before the next render: a second tap while
-  // saving, and the dialog's own close event after finish() has already run.
-  const sending = useRef(false);
-  const savedRef = useRef<SavedExpense | null>(null);
+  const uploads = useAttachmentUploads<SavedExpense>({
+    addAction: addExpenseAttachmentAction,
+    targetOf: (record) => ({ expenseId: record.id }),
+    unknownOutcome: UPLOAD_UNKNOWN,
+    // Whatever did not upload can be added from the expense's page.
+    onFinished: (record) => {
+      setOpen(false);
+      toast.success(`Biaya ${record.expenseNo} dicatat.`);
+      router.refresh();
+    },
+    // A toast too: it still shows if the page was left during the uploads (the browser's Back).
+    onIncomplete: (record) => toast.error(`Biaya ${record.expenseNo}: ada lampiran yang belum tersimpan.`),
+  });
+  const { saved, pending, busy } = uploads;
 
   const selected = category === "" ? undefined : findExpenseCategory(categories, category);
   const rule = selected ? expenseChannelRule(selected) : null;
@@ -134,10 +136,7 @@ export function RecordExpenseButton({
     setChannelId("");
     setCampaign("");
     setNote("");
-    setDrafts([]);
-    setDraftProblems(null);
-    setSaved(null);
-    savedRef.current = null;
+    uploads.reset();
     setError(null);
     setFieldErrors({});
   }
@@ -168,108 +167,31 @@ export function RecordExpenseButton({
     setFieldErrors((current) => ({ ...current, category: undefined, channelId: undefined, campaign: undefined, note: undefined }));
   }
 
-  /** Closes a dialog whose record is saved: whatever did not upload can be added from its page. */
-  function finish() {
-    const record = savedRef.current;
-    if (!record) return;
-    savedRef.current = null;
-    setOpen(false);
-    toast.success(`Biaya ${record.expenseNo} dicatat.`);
-    router.refresh();
-  }
-
-  /** One further file on the saved record. True when it is stored. */
-  async function uploadOne(record: SavedExpense, draft: AttachmentDraft): Promise<boolean> {
-    setDrafts((current) => updateDraft(current, draft.key, { state: "uploading", error: null }));
-    const formData = new FormData();
-    formData.set("expenseId", record.id);
-    formData.set("description", draft.description);
-    formData.set("file", draft.file, draft.file.name);
-    let failure: string;
-    try {
-      const result = await addExpenseAttachmentAction(formData);
-      if (result.ok) {
-        setDrafts((current) => updateDraft(current, draft.key, { state: "saved" }));
-        return true;
-      }
-      failure = result.error;
-    } catch {
-      // A network drop or a body over the server's limit never reaches runAction.
-      failure = UPLOAD_UNKNOWN;
-    }
-    setDrafts((current) => updateDraft(current, draft.key, { state: "failed", error: failure }));
-    return false;
-  }
-
-  async function retry(key: string) {
-    const record = savedRef.current;
-    const draft = drafts.find((candidate) => candidate.key === key);
-    if (!record || !draft || sending.current) return;
-    const problem = attachmentDraftProblems([draft]);
-    if (problem) {
-      setDraftProblems(problem);
-      return;
-    }
-    sending.current = true;
-    setPending(true);
-    const stored = await uploadOne(record, draft);
-    sending.current = false;
-    setPending(false);
-    if (stored && drafts.every((other) => other.key === key || other.state === "saved")) finish();
-  }
-
-  /** The record with its attachment #1. Null when it was not saved (the form shows why). */
-  async function saveRecord(formData: FormData, first: AttachmentDraft): Promise<SavedExpense | null> {
+  /** The record with its attachment #1; a refusal is shown in the form. */
+  async function saveRecord(formData: FormData, first: AttachmentDraft): Promise<FirstSaveResult<SavedExpense>> {
     formData.set("description", first.description);
     formData.set("proof", first.file, first.file.name);
-    setDrafts((current) => updateDraft(current, first.key, { state: "uploading", error: null }));
-    /** The row goes back to editable, with the file's own refusal if that is what failed. */
-    const reopen = (fileError: string | null = null) => setDrafts((current) => updateDraft(current, first.key, { state: "ready", error: fileError }));
     try {
       const result = await recordBusinessExpenseAction(formData);
-      if (result.ok) return { id: result.data.expenseId, expenseNo: result.data.expenseNo };
+      if (result.ok) return { ok: true, record: { id: result.data.expenseId, expenseNo: result.data.expenseNo } };
       const errors = result.fieldErrors;
-      reopen(errors?.proof ?? null);
       // A field's own error shows under that field; anything else under the form.
       const shown: readonly string[] = FIELDS;
       // An item error while the item field is hidden means the category gained items after this
       // page loaded: say so under the form, where it is visible.
       if (errors?.itemId && itemRequirement === "hidden") setError("Kategori ini sekarang punya daftar item. Muat ulang halaman, lalu pilih item biaya.");
-      else if (errors?.description) setDraftProblems({ list: null, descriptions: { [first.key]: errors.description } });
-      else if (!errors?.proof && errors && Object.keys(errors).every((key) => shown.includes(key))) setFieldErrors(errors as FieldErrors);
-      else if (!errors?.proof) setError(result.error);
+      else if (!errors?.proof && !errors?.description && errors && Object.keys(errors).every((key) => shown.includes(key))) setFieldErrors(errors as FieldErrors);
+      else if (!errors?.proof && !errors?.description) setError(result.error);
+      return { ok: false, fileError: errors?.proof, descriptionError: errors?.description };
     } catch {
-      reopen();
       // The server may have saved it before the connection dropped.
       setError("Gagal mengunggah bukti. Periksa koneksi, pastikan biaya ini belum ada di daftar, lalu coba lagi.");
-    }
-    return null;
-  }
-
-  async function save(formData: FormData, files: AttachmentDraft[]) {
-    const [first, ...rest] = files;
-    if (!first) return;
-    sending.current = true;
-    setPending(true);
-    try {
-      const record = await saveRecord(formData, first);
-      if (!record) return;
-      savedRef.current = record;
-      setSaved(record);
-      setDrafts((current) => updateDraft(current, first.key, { state: "saved" }));
-      let allStored = true;
-      for (const draft of rest) allStored = (await uploadOne(record, draft)) && allStored;
-      if (allStored) finish();
-      // A toast too: it still shows if the page was left during the uploads (the browser's Back).
-      else toast.error(`Biaya ${record.expenseNo}: ada lampiran yang belum tersimpan.`);
-    } finally {
-      sending.current = false;
-      setPending(false);
+      return { ok: false };
     }
   }
 
   function handleConfirm() {
-    if (processing || sending.current) return;
+    if (uploads.processing || uploads.isSending()) return;
     setError(null);
     const early: FieldErrors = {};
     if (category === "") early.category = "Pilih kategori.";
@@ -283,10 +205,9 @@ export function RecordExpenseButton({
     const chosenPaidFrom = paidFromApplies(method) ? selectablePaidFrom(paidFrom, expenseDate) : null;
     const paidFromError = paidFromProblem(chosenPaidFrom, expenseDate, method);
     if (paidFromError) early.paidFrom = paidFromError;
-    const problems = attachmentDraftProblems(drafts);
-    setDraftProblems(problems);
+    const filesOk = uploads.check();
     setFieldErrors(early);
-    if (Object.keys(early).length > 0 || problems) return;
+    if (Object.keys(early).length > 0 || !filesOk) return;
     const formData = new FormData();
     formData.set("scope", scope);
     formData.set("expenseDate", expenseDate);
@@ -298,10 +219,8 @@ export function RecordExpenseButton({
     formData.set("channelId", channelId);
     formData.set("campaign", campaign);
     formData.set("note", note);
-    void save(formData, drafts);
+    void uploads.save((first) => saveRecord(formData, first));
   }
-
-  const busy = pending || processing;
 
   return (
     <>
@@ -318,8 +237,11 @@ export function RecordExpenseButton({
         open={open}
         onOpenChange={(next) => {
           if (busy) return;
-          if (!next && savedRef.current) finish();
-          else setOpen(next);
+          if (!next && saved && uploads.hasUnfinishedRecord()) {
+            // A backdrop tap closes too: say that the files still failing are not stored.
+            if (!uploads.allStored) toast.error(`Biaya ${saved.expenseNo}: ada lampiran yang belum tersimpan. Tambahkan dari halaman biaya ini.`);
+            uploads.finish();
+          } else setOpen(next);
         }}
         title={text.title}
         description={text.description}
@@ -332,27 +254,16 @@ export function RecordExpenseButton({
       >
         <div className="flex flex-col gap-4">
           {saved && (
-            <div className="flex flex-col gap-1" data-testid="expense-saved">
-              <p role="status" className="text-base text-neutral-900">
-                {pending
-                  ? `Biaya ${saved.expenseNo} sudah disimpan. Mengunggah lampiran lainnya, jangan tutup halaman ini.`
-                  : drafts.every((draft) => draft.state === "saved")
-                    ? `Biaya ${saved.expenseNo} sudah disimpan. Tekan Tutup.`
-                    : `Biaya ${saved.expenseNo} sudah disimpan, tetapi ada lampiran yang belum tersimpan. Tekan Coba lagi, atau tambahkan nanti dari halaman biaya ini. Jangan catat biayanya lagi.`}
-              </p>
-              {/* Not while uploading (leaving would drop the remaining files), and in a new tab, so
-                  the failed ones stay here. */}
-              {!pending && (
-                <Link
-                  href={`${expenseMenuPath(scope)}/${saved.id}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-11 items-center text-base font-medium text-brand hover:underline"
-                >
-                  Buka {saved.expenseNo} (tab baru)
-                </Link>
-              )}
-            </div>
+            <SavedRecordNotice
+              uploads={uploads}
+              subject={`Biaya ${saved.expenseNo}`}
+              pageName="halaman biaya ini"
+              doNotRepeat="Jangan catat biayanya lagi."
+              closeLabel="Tutup"
+              href={`${expenseMenuPath(scope)}/${saved.id}`}
+              linkLabel={`Buka ${saved.expenseNo}`}
+              testId="expense-saved"
+            />
           )}
           {!saved && (
             <>
@@ -543,32 +454,7 @@ export function RecordExpenseButton({
               </div>
             </>
           )}
-          <AttachmentDraftList
-            id="expense-attachments"
-            label="Lampiran"
-            hint={`1 sampai 10 file, masing-masing dengan keterangan. ${ATTACHMENT_FILE_HINT}`}
-            drafts={drafts}
-            onDraftsChange={(next) => {
-              setDrafts(next);
-              setDraftProblems((current) => (current?.list ? { ...current, list: null } : current));
-            }}
-            findDuplicates={findExpenseProofDuplicatesAction}
-            onProcessingChange={setProcessing}
-            error={draftProblems?.list}
-            descriptionErrors={draftProblems?.descriptions}
-            onDescriptionEdit={(key) =>
-              setDraftProblems((current) => {
-                if (!current?.descriptions[key]) return current;
-                const descriptions = { ...current.descriptions };
-                delete descriptions[key];
-                return { ...current, descriptions };
-              })
-            }
-            onRetry={saved ? (key) => void retry(key) : undefined}
-            saving={pending || saved !== null}
-            allowAdd={!saved}
-            disabled={pending}
-          />
+          <RecordAttachmentDrafts id="expense-attachments" uploads={uploads} findDuplicates={findExpenseProofDuplicatesAction} />
           {pending && !saved && (
             <p className="text-sm text-neutral-600" aria-live="polite">
               Mengunggah dan menyimpan bukti...

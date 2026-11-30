@@ -3,6 +3,8 @@ import { and, asc, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   privateFiles,
+  productionBatches,
+  purchases,
   staffUsers,
   supplierPayments,
   type PaidFromSource,
@@ -16,6 +18,7 @@ import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { lockProductionBatchForUpdate } from "@/lib/production/db";
 import { lockPurchaseForUpdate } from "@/lib/purchases/queries";
 import { paidFromProblem } from "@/lib/paid-from/rules";
+import { activeAttachmentCount } from "@/lib/attachments/queries";
 import { insertRecordAttachment } from "@/lib/attachments/records";
 import { DEFAULT_PROOF_DESCRIPTION } from "@/lib/attachments/rules";
 import { privateFileValues } from "./private-file-values";
@@ -50,8 +53,6 @@ export const PAYMENT_MESSAGES = {
   reasonTooLong: `Alasan maksimal ${MAX_REASON_LENGTH} karakter.`,
   paymentNotFound: "Pembayaran tidak ditemukan.",
   alreadyVoided: "Pembayaran ini sudah dibatalkan.",
-  attachmentNotFound: "Nota tidak ditemukan.",
-  attachmentAlreadyVoided: "Nota ini sudah dibatalkan.",
 } as const;
 
 // ---------- Validation ----------
@@ -210,6 +211,8 @@ export interface SupplierPaymentRow {
   recordedByName: string | null;
   createdAt: Date;
   proof: PrivateFileRef;
+  /** Active attachments (record_attachments), for the lists' paperclip count. */
+  attachmentCount: number;
   voidedAt: Date | null;
   voidedByName: string | null;
   voidReason: string | null;
@@ -237,6 +240,7 @@ export async function listSupplierPayments(target: SQL, db: Database = defaultDb
       fileId: privateFiles.id,
       fileContentType: privateFiles.contentType,
       fileName: privateFiles.originalFilename,
+      attachmentCount: activeAttachmentCount("supplier_payment", sql`"supplier_payments"."id"`),
       voidedAt: supplierPayments.voidedAt,
       voidedByName: voidedBy.name,
       voidReason: supplierPayments.voidReason,
@@ -251,4 +255,43 @@ export async function listSupplierPayments(target: SQL, db: Database = defaultDb
     ...row,
     proof: { id: fileId, contentType: fileContentType, originalFilename: fileName },
   }));
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The record a payment settles: where its detail page lives and links back to. */
+export interface SupplierPaymentDocument {
+  type: "purchase" | "production_batch";
+  id: string;
+  documentNo: string;
+}
+
+/** One payment for its detail page (voided ones too) with the document it settles, or null for a
+ * malformed or unknown id. Amount data: only for finance.view_profit, like the history. */
+export async function getSupplierPaymentDetail(paymentId: string, db: Database = defaultDb): Promise<{ payment: SupplierPaymentRow; document: SupplierPaymentDocument } | null> {
+  if (!UUID_PATTERN.test(paymentId)) return null;
+  const [[payment], [target]] = await Promise.all([
+    listSupplierPayments(eq(supplierPayments.id, paymentId), db),
+    db
+      .select({
+        purchaseId: supplierPayments.purchaseId,
+        purchaseNo: purchases.purchaseNo,
+        productionBatchId: supplierPayments.productionBatchId,
+        batchNo: productionBatches.batchNo,
+      })
+      .from(supplierPayments)
+      .leftJoin(purchases, eq(purchases.id, supplierPayments.purchaseId))
+      .leftJoin(productionBatches, eq(productionBatches.id, supplierPayments.productionBatchId))
+      .where(eq(supplierPayments.id, paymentId))
+      .limit(1),
+  ]);
+  if (!payment || !target) return null;
+  if (target.purchaseId !== null && target.purchaseNo !== null) return { payment, document: { type: "purchase", id: target.purchaseId, documentNo: target.purchaseNo } };
+  if (target.productionBatchId !== null && target.batchNo !== null) return { payment, document: { type: "production_batch", id: target.productionBatchId, documentNo: target.batchNo } };
+  throw new Error(`supplier payment ${payment.paymentNo} has no target`);
+}
+
+export async function supplierPaymentExists(paymentId: string, db: Database = defaultDb): Promise<boolean> {
+  const [row] = await db.select({ id: supplierPayments.id }).from(supplierPayments).where(eq(supplierPayments.id, paymentId)).limit(1);
+  return row !== undefined;
 }

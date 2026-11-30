@@ -38,3 +38,22 @@ describe("Dialog cancel", () => {
     expect(onOpenChange).not.toHaveBeenCalled();
   });
 });
+
+describe("Dialog native close", () => {
+  test("while loading, a dialog the browser closed anyway is shown again", () => {
+    const onOpenChange = vi.fn();
+    render(<Dialog open loading onOpenChange={onOpenChange} title="Catat biaya" />);
+    const dialog = screen.getByRole("dialog") as HTMLDialogElement;
+    dialog.close();
+    fireEvent(dialog, new Event("close"));
+    expect(dialog.open).toBe(true);
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  test("when not loading, a native close reaches onOpenChange", () => {
+    const onOpenChange = vi.fn();
+    render(<Dialog open onOpenChange={onOpenChange} title="Catat biaya" />);
+    fireEvent(screen.getByRole("dialog"), new Event("close"));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+});

@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
+import { addAttachmentFiles, addOnDetail, expectNoHorizontalScroll, voidOnDetail } from "./helpers/attachments";
 import { loginAs } from "./helpers/login";
 import { choosePaidFrom } from "./helpers/paid-from";
 import { openCreated } from "./helpers/open-created";
@@ -160,8 +161,7 @@ async function runFlow(page: Page, layout: Layout): Promise<void> {
   let dialog = await openRecordDialog(page);
   await dialog.getByLabel("Dibayar kepada").selectOption({ label: `${tailorName} (sisa Rp 100.000)` });
   await expect(dialog.getByLabel("Jumlah")).toHaveValue("100.000");
-  await dialog.locator('input[type="file"]').setInputFiles({ name: `struk-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(1) });
-  await expect(dialog.getByTestId("private-file-selected")).toContainText(`struk-${marker}.jpg`);
+  await addAttachmentFiles(dialog, [{ name: `struk-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(1), description: "Struk DP jahit" }]);
   await dialog.getByLabel("Jumlah").fill("100.001");
   await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
@@ -197,11 +197,14 @@ async function runFlow(page: Page, layout: Layout): Promise<void> {
   dialog = await openRecordDialog(page);
   await dialog.getByLabel("Dibayar kepada").selectOption({ label: `${tailorName} (sisa Rp 60.000)` });
   await expect(dialog.getByLabel("Jumlah")).toHaveValue("60.000");
-  await dialog.locator('input[type="file"]').setInputFiles({ name: `struk2-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(2) });
-  await expect(dialog.getByTestId("private-file-selected")).toContainText(`struk2-${marker}.jpg`);
+  await addAttachmentFiles(dialog, [
+    { name: `struk2-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(2), description: "Struk pelunasan jahit" },
+    { name: `mutasi-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(3), description: "Mutasi rekening" },
+  ]);
   await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
-  await expect(page.getByRole("status")).toContainText(`Tagihan ${tailorName} lunas.`, { timeout: 15_000 });
+  await expect(page.getByRole("status").filter({ hasText: `Tagihan ${tailorName} lunas.` })).toBeVisible({ timeout: 30_000 });
+  await expect(dialog).toBeHidden();
   await expectPayee(page, layout, tailorName, "Lunas", []);
   await expectPayee(page, layout, finisherName, "Belum bayar", []);
   await expectOverall(page, "DP", "Rp 100.000", "Rp 50.000");
@@ -210,6 +213,19 @@ async function runFlow(page: Page, layout: Layout): Promise<void> {
   await expect(dialog.getByLabel("Dibayar kepada").locator("option")).toHaveText([`${finisherName} (sisa Rp 50.000)`]);
   await dialog.getByRole("button", { name: "Batal" }).click();
   await expect(payments).toHaveCount(2);
+
+  // The payment's own page: both files, add a third, void one with a reason.
+  await expect(payments.nth(1).getByTestId("attachment-count")).toContainText("2 lampiran");
+  await payments.nth(1).getByRole("link", { name: /2 lampiran/ }).click();
+  await expect(page).toHaveURL(/\/production\/payments\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole("heading", { name: "Lampiran (2)" })).toBeVisible();
+  await addOnDetail(page, { name: `tanda-terima-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(4) }, "Tanda terima penjahit");
+  await voidOnDetail(page, 2, "Mutasi salah tanggal");
+  await expect(page.getByRole("heading", { name: "Lampiran (2)" })).toBeVisible();
+  await expectNoHorizontalScroll(page);
+  await page.goto(batchUrl);
+  await expect(payments.nth(1).getByTestId("attachment-count")).toContainText("2 lampiran");
+  await expect(page.locator(layout.hiddenPaymentRow).first()).toBeHidden();
 
   // 7. Void the pelunasan with a reason: struck "Dibatalkan" row, the tailor back to DP.
   const pelunasanNo = (await payments.nth(1).textContent())?.match(/BYR-\d{6}-\d{3}/)?.[0];

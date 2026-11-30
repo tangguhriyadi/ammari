@@ -10,12 +10,13 @@ export { ATTACHMENT_MESSAGES } from "./form-rules";
 // Indonesian message first. The messages and the text checks live in form-rules.ts, which the
 // uploader shares.
 
-/** Attachment #1 of a record created through a form that has no description field yet (the payment
- * forms, until S9; the expense forms ask for one since S8), and of every proof 0069 backfilled (B10). Editable later. */
+/** Attachment #1's description when a write path is given none (the forms always send one: expense
+ * since S8, payment and manual journal since S9), and of every proof 0069 backfilled (B10). Editable later. */
 export const DEFAULT_PROOF_DESCRIPTION = "Bukti bayar";
-/** The 1 Oct in-kind contribution's file (opening-balance.ts) until S9's uploader asks for a description. */
+/** The 1 Oct in-kind contribution's file (opening-balance.ts): its form has no description field;
+ * edit it or add more on the journal's page. */
 export const DEFAULT_CONTRIBUTION_DESCRIPTION = "Bukti setoran modal barang";
-/** A manual journal's single optional file until S9's uploader asks for a description. */
+/** A manual journal's first file when a direct caller gives no description. */
 export const DEFAULT_JOURNAL_DESCRIPTION = "Lampiran jurnal";
 
 export type AttachmentTarget =

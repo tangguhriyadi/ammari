@@ -1,5 +1,5 @@
 import "server-only";
-import { asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { inReadCommitted, insertLines, insertReversal, loadClosedMonths, nextEntryNo, truncateDescription } from "@ammari/accounting/ledger-write";
 import { accountMappings, accounts, journalEntries, privateFiles } from "@ammari/db/schema";
 import { monthStartOf } from "@ammari/accounting";
@@ -8,7 +8,7 @@ import { ActionError, FieldError, isPostgresErrorCode } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database, type Tx } from "@/lib/db";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { insertRecordAttachment } from "@/lib/attachments/records";
-import { DEFAULT_JOURNAL_DESCRIPTION } from "@/lib/attachments/rules";
+import { ATTACHMENT_MESSAGES, DEFAULT_JOURNAL_DESCRIPTION } from "@/lib/attachments/rules";
 import { privateFileValues } from "@/lib/supplier-payments/private-file-values";
 import type { StoredPrivateFile } from "@/lib/supplier-payments/store-upload";
 import {
@@ -23,7 +23,7 @@ import { monthLabel } from "./period-rules";
 
 // Manual journals and their reversal (docs/plans/accounting.md §5, §7 "no edits, ever", Session 4).
 // Callers check accounting.view + accounting.manage. Each write is ONE READ COMMITTED transaction
-// (the 0049 period-lock trigger refuses any other level): the optional attachment's private_files
+// (the 0049 period-lock trigger refuses any other level): the attachment's private_files
 // row, the entry, its lines and the audit entry. The attachment object is stored BEFORE the
 // transaction (store-upload.ts), like every private upload. A wrong manual journal is never edited:
 // it is reversed (a mirrored entry, dated in the first open month when its own month is closed,
@@ -78,6 +78,17 @@ export async function loadAccountMappingCodes(db: Database = defaultDb): Promise
   return new Map(rows.map((row) => [row.mappingKey, row.accountCode]));
 }
 
+/** True for a manual or opening journal, the only kinds that take attachments (0069's trigger is the
+ * backstop): checked before a file is stored. */
+export async function staffJournalExists(entryId: string, db: Database = defaultDb): Promise<boolean> {
+  const [row] = await db
+    .select({ id: journalEntries.id })
+    .from(journalEntries)
+    .where(and(eq(journalEntries.id, entryId), inArray(journalEntries.kind, ["manual", "opening"])))
+    .limit(1);
+  return row !== undefined;
+}
+
 /** Validates against the accounts and closed months as they are now (call before storing the
  * attachment, so a refused form leaves no object behind). */
 export async function prevalidateManualJournal(input: ManualJournalFormInput, db: Database = defaultDb, now: Date = new Date()): Promise<ValidatedManualJournal> {
@@ -128,20 +139,23 @@ export async function insertStaffJournal(tx: Tx, input: InsertJournalInput) {
   return { entry, fileRow, attachment };
 }
 
-/** "Catat jurnal manual" (plan §5). Re-validated inside the transaction against the accounts and
+/** "Catat jurnal manual" (plan §5): at least one attachment (books-from-october.md §6.3, S9; further
+ * ones through "Tambah lampiran"). Re-validated inside the transaction against the accounts and
  * closed months as they are then; the triggers are the backstop. */
 export async function postManualJournal(
   input: ManualJournalFormInput,
-  file: StoredPrivateFile | null,
+  file: StoredPrivateFile,
   actorStaffUserId: string,
   db: Database = defaultDb,
   now: Date = new Date(),
+  fileDescription: string = DEFAULT_JOURNAL_DESCRIPTION,
 ) {
+  if (!file) throw new FieldError("attachment", ATTACHMENT_MESSAGES.required);
   try {
     return await inReadCommitted(db, async (tx) => {
       const [accountMap, closedMonths, booksStart] = await Promise.all([loadPostableAccountMap(tx), loadClosedMonths(tx), getBooksStart(tx)]);
       const values = validateManualJournal(input, { today: todayInJakarta(now), booksStart, accounts: accountMap, closedMonths });
-      const { entry, fileRow } = await insertStaffJournal(tx, { kind: "manual", ...values, file, actorStaffUserId });
+      const { entry, fileRow } = await insertStaffJournal(tx, { kind: "manual", ...values, file, fileDescription, actorStaffUserId });
       await writeAuditLog(tx, {
         actorStaffUserId,
         action: "create_manual",

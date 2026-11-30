@@ -18,12 +18,15 @@ import { getLineDefectTotals, listDefectMovementsForPurchase, stripDefectMovemen
 import type { LineDefectTotals } from "@/lib/defects/valuation";
 import { purchaseVariance, summarizeDefectValues, type PurchaseVariance } from "@/lib/defects/variance";
 import { monthStartOf } from "@ammari/accounting";
+import { AttachmentList } from "@/components/attachments/attachment-list";
+import { listRecordAttachments, type RecordAttachmentView } from "@/lib/attachments/queries";
+import { ATTACHMENT_MANAGE_PERMISSIONS, keepsOneAttachment } from "@/lib/attachments/rules";
+import { addLegacyPurchaseAttachmentAction, findLegacyPurchaseDuplicatesAction } from "../attachment-actions";
 import { PaidFromValue } from "@/components/paid-from/paid-from-value";
 import { listClosedMonths } from "@/lib/paid-from/closed-months";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
 import {
   getPurchasePaymentSummary,
-  listPurchaseAttachments,
   listPurchasePayments,
   overpaidIfClosed,
 } from "@/lib/supplier-payments/purchase-payments";
@@ -52,7 +55,15 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
   if (document) return <PurchaseDocumentView document={document} session={session} />;
 
   const legacy = await getPurchaseById(id);
-  if (legacy) return <LegacyPurchaseView purchaseRaw={legacy} session={session} closedMonths={await listClosedMonths()} />;
+  if (legacy) {
+    const type = legacy.itemType === "fabric" ? "legacy_purchase_fabric" : "legacy_purchase_accessory";
+    const [closedMonths, attachments] = await Promise.all([
+      listClosedMonths(),
+      // legacy_purchase_proof is viewed with inventory.view (this page) + finance.view_profit (§8).
+      session.permissionKeys.includes("finance.view_profit") ? listRecordAttachments({ type, id: legacy.id }) : Promise.resolve(null),
+    ]);
+    return <LegacyPurchaseView purchaseRaw={legacy} session={session} closedMonths={closedMonths} attachments={attachments} />;
+  }
 
   const documentId = await findPurchaseIdForReceiptMovement(id);
   if (documentId) redirect(`/purchases/${documentId}`);
@@ -72,7 +83,7 @@ async function PurchaseDocumentView({ document: documentRaw, session }: { docume
     listDefectMovementsForPurchase(document.id),
     getPurchasePaymentSummary(document.id),
     canViewProfit ? listPurchasePayments(document.id) : Promise.resolve([]),
-    canViewProfit ? listPurchaseAttachments(document.id) : Promise.resolve([]),
+    canViewProfit ? listRecordAttachments({ type: "purchase", id: document.id }) : Promise.resolve([]),
     listClosedMonths(),
   ]);
   if (!paymentSummary) notFound();
@@ -395,10 +406,13 @@ function LegacyPurchaseView({
   purchaseRaw,
   session,
   closedMonths,
+  attachments,
 }: {
   purchaseRaw: PurchaseDetail;
   session: StaffSessionData;
   closedMonths: ReadonlySet<string>;
+  /** Null for a viewer who may not open them (no finance.view_profit): no section. */
+  attachments: RecordAttachmentView[] | null;
 }) {
   const canViewProfit = session.permissionKeys.includes("finance.view_profit");
   const canManage = session.permissionKeys.includes("inventory.manage");
@@ -412,6 +426,8 @@ function LegacyPurchaseView({
   // are gated by inventory.view too) but a fabric purchase's is not. See stock/fabrics/[id]'s
   // matching comment.
   const canViewMaster = purchase.itemType === "accessory" || session.permissionKeys.includes("products.manage");
+  const attachmentType = purchase.itemType === "fabric" ? "legacy_purchase_fabric" : "legacy_purchase_accessory";
+  const canManageAttachments = ATTACHMENT_MANAGE_PERMISSIONS[attachmentType].every((key) => session.permissionKeys.includes(key));
 
   const unitLabel = purchase.itemType === "fabric" ? "yard" : "pcs";
   const qtyLabel = purchase.itemType === "fabric" ? purchase.qty.toFixed(2) : String(purchase.qty);
@@ -458,6 +474,20 @@ function LegacyPurchaseView({
             Lihat data master →
           </Link>
         </p>
+      )}
+      {/* Added any time, also on a voided purchase and in a closed month. A missing one only warns
+          at month close (Q-11). */}
+      {attachments && (
+        <div className="mt-6">
+          <AttachmentList
+            attachments={attachments}
+            keepOne={keepsOneAttachment(attachmentType)}
+            canManage={canManageAttachments}
+            addTarget={{ movementId: purchase.id }}
+            addAction={addLegacyPurchaseAttachmentAction}
+            findDuplicates={findLegacyPurchaseDuplicatesAction}
+          />
+        </div>
       )}
       {canManage && purchase.voidedAt === null && (
         <div className="mt-6">

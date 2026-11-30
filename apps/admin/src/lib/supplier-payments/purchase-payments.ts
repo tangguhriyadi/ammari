@@ -1,10 +1,9 @@
 import "server-only";
-import { and, asc, eq, isNull } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import { privateFiles, purchaseAttachments, purchaseItems, purchases, staffUsers, supplierPayments, suppliers, type PurchaseStatus, type PaidFromSource, type SupplierPaymentMethod } from "@ammari/db/schema";
+import { eq } from "drizzle-orm";
+import { purchaseItems, purchases, supplierPayments, suppliers, type PurchaseStatus, type PaidFromSource, type SupplierPaymentMethod } from "@ammari/db/schema";
 import { mapPaidFromWriteError } from "@/lib/paid-from/db-errors";
 import { ActionError } from "@/lib/errors";
-import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
+import { defaultDb, type Database } from "@/lib/db";
 import { getLineQuantities, lockPurchaseForUpdate } from "@/lib/purchases/queries";
 import {
   assertAmountAllowed,
@@ -13,24 +12,22 @@ import {
   insertSupplierPayment,
   listSupplierPayments,
   normalizeNote,
-  normalizeReason,
   PAYMENT_MESSAGES,
-  privateFileValues,
-  type PrivateFileRef,
   type SupplierPaymentRow,
 } from "./payment-records";
 import { getPurchasePaymentAmounts } from "./purchase-paid";
 import { purchasePaymentSummary, summarizePayment, type PaymentSummary } from "./status";
 import type { StoredPrivateFile } from "./store-upload";
 
-// Supplier payments against a purchase document, and the supplier's nota attached to it
-// (docs/plans/purchase-payments.md §8, session S3). Append-only: a payment or a nota is never
-// edited or deleted, only voided once with a reason (P6; the 0038 triggers are the backstop).
+// Supplier payments against a purchase document (docs/plans/purchase-payments.md §8, session S3).
+// Append-only: a payment is never edited or deleted, only voided once with a reason (P6; the 0038
+// triggers are the backstop). The supplier's notas are record_attachments (lib/attachments,
+// books-from-october.md S9).
 //
 // Lock order inside every write (plan §4.6, §5.7): the purchase row FIRST (the same lock edits,
 // receipts, returns and closing take, so the balance cap is never a check-then-write race), then
 // nextDocumentNumber's advisory lock, then the inserts. The private_files row is inserted only
-// here, after the cap check, never in a separate transaction: rows are undeletable, so an orphan
+// after the cap check, never in a separate transaction: rows are undeletable, so an orphan
 // row could never be cleaned up.
 
 // ---------- Summary ----------
@@ -112,6 +109,7 @@ export async function recordPurchasePayment(
   file: StoredPrivateFile,
   actorStaffUserId: string,
   db: Database = defaultDb,
+  firstAttachmentDescription?: string,
 ) {
   assertPaidAt(input.paidAt);
   assertPaidFrom(input.paidFrom, input.paidAt, input.method);
@@ -140,112 +138,16 @@ export async function recordPurchasePayment(
       },
       file,
       actorStaffUserId,
+      firstAttachmentDescription,
     );
     return { payment, summary: summarizePayment(before.tagihan, before.paid + input.amount) };
   });
   return write.catch((error: unknown) => mapPaidFromWriteError(error));
 }
 
-export interface AttachPurchaseInvoiceInput {
-  purchaseId: string;
-  note?: string | null;
-}
-
-/** §8 attachPurchaseInvoice: the supplier's nota, optional and never blocking anything (P13).
- * Allowed on every status: a nota can arrive after the document was closed. */
-export async function attachPurchaseInvoice(
-  input: AttachPurchaseInvoiceInput,
-  file: StoredPrivateFile,
-  actorStaffUserId: string,
-  db: Database = defaultDb,
-) {
-  const note = normalizeNote(input.note);
-  if (file.purpose !== "purchase_invoice") throw new Error(`expected a purchase_invoice file, got ${file.purpose}`);
-
-  return db.transaction(async (tx) => {
-    const purchase = await lockPurchaseForUpdate(tx, input.purchaseId);
-    if (!purchase) throw new ActionError(PAYMENT_MESSAGES.purchaseNotFound);
-    const [fileRow] = await tx.insert(privateFiles).values(privateFileValues(file, actorStaffUserId)).returning();
-    if (!fileRow) throw new Error("failed to insert private file");
-    const [attachment] = await tx
-      .insert(purchaseAttachments)
-      .values({ purchaseId: purchase.id, kind: "invoice", fileId: fileRow.id, note, createdByStaffUserId: actorStaffUserId })
-      .returning();
-    if (!attachment) throw new Error("failed to insert purchase attachment");
-    await writeAuditLog(tx, {
-      actorStaffUserId,
-      action: "attach",
-      entityType: "purchase_attachment",
-      entityId: attachment.id,
-      after: { attachment, file: fileRow },
-    });
-    return attachment;
-  });
-}
-
-export async function voidPurchaseAttachment(attachmentId: string, reason: string, actorStaffUserId: string, db: Database = defaultDb) {
-  const trimmed = normalizeReason(reason);
-
-  return db.transaction(async (tx) => {
-    const [target] = await tx.select().from(purchaseAttachments).where(eq(purchaseAttachments.id, attachmentId));
-    if (!target) throw new ActionError(PAYMENT_MESSAGES.attachmentNotFound);
-    // The FK guarantees the purchase exists; the lock only orders this write (plan §4.6).
-    if (!(await lockPurchaseForUpdate(tx, target.purchaseId))) throw new Error(`purchase ${target.purchaseId} not found`);
-
-    const [attachment] = await tx
-      .update(purchaseAttachments)
-      .set({ voidedAt: new Date(), voidedByStaffUserId: actorStaffUserId, voidReason: trimmed })
-      .where(and(eq(purchaseAttachments.id, attachmentId), isNull(purchaseAttachments.voidedAt)))
-      .returning();
-    if (!attachment) throw new ActionError(PAYMENT_MESSAGES.attachmentAlreadyVoided);
-
-    await writeAuditLog(tx, { actorStaffUserId, action: "void", entityType: "purchase_attachment", entityId: attachmentId, before: target, after: attachment });
-    return attachment;
-  });
-}
-
 // ---------- Reads for the detail page ----------
-
-export interface PurchaseAttachmentRow {
-  id: string;
-  note: string | null;
-  createdByName: string | null;
-  createdAt: Date;
-  file: PrivateFileRef;
-  voidedAt: Date | null;
-  voidedByName: string | null;
-  voidReason: string | null;
-}
 
 /** The purchase's payment history (listSupplierPayments: paid date order, voided rows kept). */
 export async function listPurchasePayments(purchaseId: string, db: Database = defaultDb): Promise<SupplierPaymentRow[]> {
   return listSupplierPayments(eq(supplierPayments.purchaseId, purchaseId), db);
-}
-
-export async function listPurchaseAttachments(purchaseId: string, db: Database = defaultDb): Promise<PurchaseAttachmentRow[]> {
-  const createdBy = alias(staffUsers, "created_by");
-  const voidedBy = alias(staffUsers, "voided_by");
-  const rows = await db
-    .select({
-      id: purchaseAttachments.id,
-      note: purchaseAttachments.note,
-      createdByName: createdBy.name,
-      createdAt: purchaseAttachments.createdAt,
-      fileId: privateFiles.id,
-      fileContentType: privateFiles.contentType,
-      fileName: privateFiles.originalFilename,
-      voidedAt: purchaseAttachments.voidedAt,
-      voidedByName: voidedBy.name,
-      voidReason: purchaseAttachments.voidReason,
-    })
-    .from(purchaseAttachments)
-    .innerJoin(privateFiles, eq(privateFiles.id, purchaseAttachments.fileId))
-    .leftJoin(createdBy, eq(createdBy.id, purchaseAttachments.createdByStaffUserId))
-    .leftJoin(voidedBy, eq(voidedBy.id, purchaseAttachments.voidedByStaffUserId))
-    .where(eq(purchaseAttachments.purchaseId, purchaseId))
-    .orderBy(asc(purchaseAttachments.createdAt), asc(purchaseAttachments.id));
-  return rows.map(({ fileId, fileContentType, fileName, ...row }) => ({
-    ...row,
-    file: { id: fileId, contentType: fileContentType, originalFilename: fileName },
-  }));
 }

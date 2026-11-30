@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
+import { addAttachmentFiles } from "./helpers/attachments";
 import { loginAs } from "./helpers/login";
 import { choosePaidFrom } from "./helpers/paid-from";
 import { createPurchase, createSupplier } from "./helpers/purchase";
@@ -54,8 +55,7 @@ async function recordPayment(page: Page, amount: string, seed: number): Promise<
   const dialog = page.getByRole("dialog", { name: "Catat pembayaran" });
   await expect(dialog).toBeVisible();
   await dialog.getByLabel("Jumlah").fill(amount);
-  await dialog.locator('input[type="file"]').setInputFiles({ name: `bukti-${seed}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(seed) });
-  await expect(dialog.getByTestId("private-file-selected")).toContainText(`bukti-${seed}.jpg`);
+  await addAttachmentFiles(dialog, [{ name: `bukti-${seed}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(seed) }]);
   await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
   await expect(page.getByRole("status")).toContainText("dicatat", { timeout: 15_000 });

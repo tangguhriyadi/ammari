@@ -499,6 +499,14 @@ export const E2E_PAID_FROM = {
   "1280": { legacyFabric: "E2E Katun Lama Dibayar 1280", orderNo: "ORD-E2E-PRIVE-1280", payoutLast4: "7128" },
 } as const;
 
+// legacy-purchase-attachments.spec.ts (books-from-october.md S9): one legacy purchase per viewport,
+// seeded with no attachment. Dated after 1 Oct 2026, so it adds nothing to Saldo awal's proposal.
+export const E2E_LEGACY_ATTACHMENTS = {
+  "390": { fabric: "ZZ E2E Katun Lama Lampiran 390", email: "legacy-attachments-390@e2e.ammari.test" },
+  "1280": { fabric: "ZZ E2E Katun Lama Lampiran 1280", email: "legacy-attachments-1280@e2e.ammari.test" },
+} as const;
+export const E2E_LEGACY_ATTACHMENTS_NO_FINANCE_EMAIL = "legacy-attachments-no-finance@e2e.ammari.test";
+
 export default async function globalSetup(): Promise<() => Promise<void>> {
   // Loaded here, and @ammari/db imported dynamically below (not statically at module top) —
   // @ammari/db/client.ts reads DATABASE_URL at import time, so a static import would evaluate
@@ -1927,6 +1935,16 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       }
     }
   });
+
+  await ensureStaffFixture(E2E_LEGACY_ATTACHMENTS_NO_FINANCE_EMAIL, "E2E Pembelian Lama (no finance)", E2E_SUPPLIERS_ROLE_KEY);
+  for (const layout of ["390", "1280"] as const) {
+    const seed = E2E_LEGACY_ATTACHMENTS[layout];
+    await ensureStaffFixture(seed.email, `E2E Pembelian Lama ${layout}`, OWNER_ROLE_KEY);
+    const [fabric] = await db.insert(fabrics).values({ name: seed.fabric }).returning({ id: fabrics.id });
+    await db
+      .insert(fabricStockMovements)
+      .values({ fabricId: fabric!.id, qty: 5, valueAmount: 250_000, type: "purchase", refType: "manual", purchasedAt: "2026-10-12", supplier: "Toko Lama" });
+  }
 
   // "Dibayar dari" (see E2E_PAID_FROM above).
   await ensureStaffFixture(E2E_PAID_FROM_EMAILS["390"], "E2E Dibayar Dari 390", OWNER_ROLE_KEY);

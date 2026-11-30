@@ -1,6 +1,14 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { PDFDocument } from "pdf-lib";
 import sharp from "sharp";
+import {
+  LAST_ATTACHMENT_REFUSED,
+  addAttachmentFiles,
+  addOnDetail,
+  describeOnDetail,
+  expectNoHorizontalScroll,
+  voidOnDetail,
+} from "./helpers/attachments";
 import { loginAs } from "./helpers/login";
 import { choosePaidFrom } from "./helpers/paid-from";
 import { createPurchase, createSupplier } from "./helpers/purchase";
@@ -72,12 +80,6 @@ async function openRecordDialog(page: Page): Promise<Locator> {
   return dialog;
 }
 
-/** The dialog's one file input (labelled "Bukti bayar" / "File nota"; the required-marker "*" in
- * the label's text keeps an exact label match from resolving). */
-async function pickFile(dialog: Locator, file: { name: string; mimeType: string; buffer: Buffer }): Promise<void> {
-  await dialog.locator('input[type="file"]').setInputFiles(file);
-}
-
 async function expectSummary(page: Page, status: string, paid: string, remaining: string): Promise<void> {
   const summary = page.getByTestId("payment-summary");
   await expect(summary.getByTestId("payment-status-badge")).toHaveText(status);
@@ -122,15 +124,15 @@ async function runPaymentFlow(page: Page, layout: Layout): Promise<void> {
   await expect(dialog.getByLabel("Tanggal bayar")).toHaveValue(jakartaDate(0));
   await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
-  await expect(dialog.getByText("Bukti bayar wajib diunggah.")).toBeVisible();
+  await expect(dialog.getByText("Lampiran wajib diisi, minimal 1 file.")).toBeVisible();
 
   // 3. A HEIC photo gets the "convert to JPG" message (A5).
-  await pickFile(dialog, { name: "IMG_0001.HEIC", mimeType: "image/heic", buffer: HEIC_BYTES });
+  await dialog.locator('input[type="file"]').setInputFiles({ name: "IMG_0001.HEIC", mimeType: "image/heic", buffer: HEIC_BYTES });
   await expect(dialog.getByText("Foto HEIC belum didukung. Ubah ke JPG lalu unggah ulang.")).toBeVisible();
+  await expect(dialog.getByTestId("attachment-draft")).toHaveCount(0);
 
   // 4. A future date is refused.
-  await pickFile(dialog, { name: `struk-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(1) });
-  await expect(dialog.getByTestId("private-file-selected")).toContainText(`struk-${marker}.jpg`);
+  await addAttachmentFiles(dialog, [{ name: `struk-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(1), description: "Struk DP" }]);
   await dialog.getByLabel("Tanggal bayar").fill(jakartaDate(1));
   await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
@@ -146,7 +148,7 @@ async function runPaymentFlow(page: Page, layout: Layout): Promise<void> {
   // 6. DP: Rp 300.000 cash, with a note.
   await dialog.getByLabel("Jumlah").fill("300.000");
   await dialog.getByLabel("Metode").selectOption({ label: "Tunai" });
-  await dialog.getByLabel("Catatan").fill("DP 30%");
+  await dialog.getByLabel("Catatan", { exact: true }).fill("DP 30%");
   await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
   await expect(page.getByRole("status")).toContainText("dicatat", { timeout: 15_000 });
@@ -162,15 +164,34 @@ async function runPaymentFlow(page: Page, layout: Layout): Promise<void> {
   const dpNo = (await payments.first().textContent())?.match(/BYR-\d{6}-\d{3}/)?.[0];
   expect(dpNo).toBeTruthy();
 
-  // The proof opens in the viewer, through the permission-checked route.
-  await payments.first().getByRole("button", { name: "Lihat bukti" }).click();
-  const viewer = page.getByRole("dialog", { name: `Bukti ${dpNo}` });
-  const proofSrc = await viewer.locator("img").getAttribute("src");
+  // Its attachment count, in this layout, opens the payment's page; the file goes through the
+  // permission-checked route.
+  await expect(payments.first().getByTestId("attachment-count")).toContainText("1 lampiran");
+  await payments.first().getByRole("link", { name: /1 lampiran/ }).click();
+  await expect(page.getByRole("heading", { level: 1, name: dpNo! })).toBeVisible();
+  await expect(page).toHaveURL(/\/purchases\/payments\/[0-9a-f-]{36}$/);
+  const attachments = page.getByTestId("attachment");
+  await expect(attachments).toHaveCount(1);
+  await expect(attachments.first()).toContainText("1. Struk DP");
+  await expect(page.getByText(LAST_ATTACHMENT_REFUSED)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Batalkan lampiran 1" })).toHaveCount(0);
+  const proofSrc = await attachments.first().getByRole("link", { name: /Buka lampiran 1/ }).getAttribute("href");
   expect(proofSrc).toMatch(/^\/api\/private-files\/[0-9a-f-]{36}$/);
   const proofResponse = await page.request.get(proofSrc!);
   expect(proofResponse.status()).toBe(200);
   expect(proofResponse.headers()["content-type"]).toBe("image/jpeg");
-  await viewer.getByRole("button", { name: "Tutup" }).click();
+  expect(proofResponse.headers()["content-disposition"]).toBe(`inline; filename="${dpNo}-lampiran-1.jpg"`);
+  // Add a second, describe it, then void the first.
+  await addOnDetail(page, { name: "kuitansi.pdf", mimeType: "application/pdf", buffer: await receiptPdf() }, "Kuitansi pemasok");
+  await describeOnDetail(page, 2, "Kuitansi pemasok, DP");
+  await voidOnDetail(page, 1, "Foto buram");
+  await expect(page.getByRole("heading", { name: "Lampiran (1)" })).toBeVisible();
+  await expect(page.getByTestId("voided-attachments").locator("summary")).toHaveText("Dibatalkan (1)");
+  await expectNoHorizontalScroll(page);
+  // A purchase payment opened under Produksi goes to its own menu.
+  const paymentPath = new URL(page.url()).pathname;
+  await page.goto(paymentPath.replace("/purchases/", "/production/"));
+  await expect(page).toHaveURL(new RegExp(`${paymentPath}$`));
 
   // 7. The list shows DP, and the payment filter follows it.
   await expectListRow(page, layout, supplierName, null, true);
@@ -183,14 +204,21 @@ async function runPaymentFlow(page: Page, layout: Layout): Promise<void> {
   await page.goto(purchaseUrl);
   dialog = await openRecordDialog(page);
   await expect(dialog.getByLabel("Jumlah")).toHaveValue("700.000");
-  await pickFile(dialog, { name: "transfer.pdf", mimeType: "application/pdf", buffer: await receiptPdf() });
+  // Three files: this payment settles the bill, so "Catat pembayaran" goes away with the first
+  // save while the dialog is still sending the others.
+  await addAttachmentFiles(dialog, [
+    { name: "transfer.pdf", mimeType: "application/pdf", buffer: await receiptPdf(), description: "Bukti transfer pelunasan" },
+    { name: `mutasi-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(3), description: "Mutasi rekening" },
+    { name: `nota-lunas-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(4), description: "Nota lunas" },
+  ]);
   await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
-  await expect(page.getByRole("status")).toContainText("Pesanan lunas", { timeout: 15_000 });
+  await expect(page.getByRole("status").filter({ hasText: "Pesanan lunas" })).toBeVisible({ timeout: 30_000 });
+  await expect(dialog).toBeHidden();
   await expectSummary(page, "Lunas", "Rp 1.000.000", "Rp 0");
   await expect(page.getByRole("button", { name: "Catat pembayaran" })).toHaveCount(0);
   await expect(payments).toHaveCount(2);
-  await expect(payments.nth(1).getByRole("link", { name: /Lihat bukti/ })).toHaveAttribute("target", "_blank");
+  await expect(payments.nth(1).getByTestId("attachment-count")).toContainText("3 lampiran");
   await expectListRow(page, layout, supplierName, "Lunas", true);
 
   // 9. Void the pelunasan with a reason: struck "Dibatalkan" row, status back to DP.
@@ -214,15 +242,29 @@ async function runPaymentFlow(page: Page, layout: Layout): Promise<void> {
   await page.getByRole("button", { name: "Simpan", exact: true }).click();
   await expect(page.getByText("Pemasok tidak bisa diganti karena sudah ada pembayaran.")).toBeVisible({ timeout: 15_000 });
 
-  // 11. The supplier's nota, optional, attached and listed.
+  // 11. The supplier's notas, 0-10, each with a description; the last one may be voided (Q-15).
   await page.goto(purchaseUrl);
-  await page.getByRole("button", { name: "Lampirkan nota" }).click();
-  const notaDialog = page.getByRole("dialog", { name: "Lampirkan nota pemasok" });
-  await pickFile(notaDialog, { name: `nota-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(7) });
-  await notaDialog.getByRole("button", { name: "Simpan nota" }).click();
-  await expect(page.getByRole("status")).toContainText("Nota dilampirkan", { timeout: 15_000 });
-  await expect(page.getByTestId("invoice-row")).toHaveCount(1);
-  await expect(page.getByTestId("invoice-row")).toContainText(`nota-${marker}.jpg`);
+  await expect(page.getByRole("heading", { name: "Nota pemasok (0)" })).toBeVisible();
+  await expect(page.getByText("Belum ada nota. Nota tidak wajib.")).toBeVisible();
+  await page.getByRole("button", { name: "Tambah lampiran" }).click();
+  const notaDialog = page.getByRole("dialog", { name: "Tambah lampiran" });
+  await addAttachmentFiles(notaDialog, [{ name: `nota-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(7), description: "ab" }]);
+  await notaDialog.getByRole("button", { name: "Simpan lampiran" }).click();
+  await expect(notaDialog.getByText("Keterangan lampiran 3 sampai 200 karakter.")).toBeVisible();
+  await notaDialog.getByLabel("Keterangan lampiran 1").fill("Nota pemasok asli");
+  await notaDialog.getByRole("button", { name: "Simpan lampiran" }).click();
+  await expect(notaDialog).toBeHidden({ timeout: 15_000 });
+  await expect(page.getByRole("heading", { name: "Nota pemasok (1)" })).toBeVisible();
+  const nota = page.getByTestId("attachment");
+  await expect(nota).toContainText("1. Nota pemasok asli");
+  await expect(nota).toContainText(`nota-${marker}.jpg`);
+  await describeOnDetail(page, 1, "Nota pemasok, sudah dicek");
+  await expect(page.getByText(LAST_ATTACHMENT_REFUSED)).toHaveCount(0);
+  await voidOnDetail(page, 1, "Nota milik pesanan lain");
+  await expect(page.getByRole("heading", { name: "Nota pemasok (0)" })).toBeVisible();
+  await expect(page.getByText("Belum ada nota. Nota tidak wajib.")).toBeVisible();
+  await expect(page.getByTestId("voided-attachments").locator("summary")).toHaveText("Dibatalkan (1)");
+  await expectNoHorizontalScroll(page);
 
   // 12. Staff without finance.view_profit: the badge only, never an amount, a proof, or a button.
   await page.context().clearCookies();
@@ -233,6 +275,9 @@ async function runPaymentFlow(page: Page, layout: Layout): Promise<void> {
   await expect(page.getByText("Riwayat pembayaran")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Catat pembayaran" })).toHaveCount(0);
   await expect(page.getByText("Nota pemasok")).toHaveCount(0);
+  await page.goto(paymentPath);
+  await expect(page.getByRole("heading", { name: "Akses ditolak" })).toBeVisible();
+  await page.goto(purchaseUrl);
   await expect(page.getByText("Rp 300.000")).toHaveCount(0);
   expect((await page.request.get(proofSrc!)).status()).toBe(403);
 

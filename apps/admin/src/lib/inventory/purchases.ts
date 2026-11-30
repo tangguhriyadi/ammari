@@ -2,6 +2,7 @@ import "server-only";
 import { and, count, desc, eq, ilike, ne, sql } from "drizzle-orm";
 import { accessories, accessoryMovements, fabricStockMovements, fabrics, legacyPurchaseFunding, staffUsers, type PaidFromSource } from "@ammari/db/schema";
 import { resolvePagination, type Pagination } from "@ammari/ui/lib";
+import { activeAttachmentCount } from "@/lib/attachments/queries";
 import { defaultDb, type Database } from "@/lib/db";
 
 export type PurchaseItemType = "fabric" | "accessory";
@@ -30,6 +31,8 @@ export interface PurchaseListRow {
   paidFrom: PaidFromSource | null;
   /** False with a source = set by 0067's backfill, "Default, belum diperiksa". */
   paidFromSetByStaff: boolean;
+  /** Active attachments (record_attachments), for the list's paperclip count. */
+  attachmentCount: number;
   voidedAt: Date | null;
   createdAt: Date;
 }
@@ -41,7 +44,8 @@ const PAID_FROM_COLUMNS = {
   paidFromSetByStaff: sql<boolean>`${legacyPurchaseFunding.setByStaffUserId} is not null`,
 };
 
-export interface PurchaseDetail extends PurchaseListRow {
+/** The detail page lists the attachments themselves, so it takes no count. */
+export interface PurchaseDetail extends Omit<PurchaseListRow, "attachmentCount"> {
   note: string | null;
   createdByName: string | null;
 }
@@ -102,6 +106,7 @@ async function listFabricPurchasesOnly(
       purchasedAt: fabricStockMovements.purchasedAt,
       supplier: fabricStockMovements.supplier,
       ...PAID_FROM_COLUMNS,
+      attachmentCount: activeAttachmentCount("legacy_purchase_fabric", sql`"fabric_stock_movements"."id"`),
       voidedAt: fabricStockMovements.voidedAt,
       createdAt: fabricStockMovements.createdAt,
     })
@@ -150,6 +155,7 @@ async function listAccessoryPurchasesOnly(
       purchasedAt: accessoryMovements.purchasedAt,
       supplier: accessoryMovements.supplier,
       ...PAID_FROM_COLUMNS,
+      attachmentCount: activeAttachmentCount("legacy_purchase_accessory", sql`"accessory_movements"."id"`),
       voidedAt: accessoryMovements.voidedAt,
       createdAt: accessoryMovements.createdAt,
     })
@@ -185,6 +191,7 @@ interface RawUnionRow {
   supplier: string | null;
   paidFrom: PaidFromSource | null;
   paidFromSetByStaff: boolean;
+  attachmentCount: number;
   voidedAt: Date | null;
   createdAt: Date;
 }
@@ -223,7 +230,8 @@ async function listAllPurchases(
              ${fabricStockMovements.valueAmount} as "totalAmountPaid", ${fabricStockMovements.purchasedAt} as "purchasedAt",
              ${fabricStockMovements.supplier} as supplier, ${fabricStockMovements.voidedAt} as "voidedAt",
              ${legacyPurchaseFunding.paidFrom} as "paidFrom", ${legacyPurchaseFunding.setByStaffUserId} is not null as "paidFromSetByStaff",
-             ${fabricStockMovements.createdAt} as "createdAt"
+             ${fabricStockMovements.createdAt} as "createdAt",
+             ${activeAttachmentCount("legacy_purchase_fabric", sql`"fabric_stock_movements"."id"`)} as "attachmentCount"
       from ${fabricStockMovements}
       inner join ${fabrics} on ${fabrics.id} = ${fabricStockMovements.fabricId}
       left join ${legacyPurchaseFunding} on ${legacyPurchaseFunding.fabricStockMovementId} = ${fabricStockMovements.id}
@@ -237,7 +245,8 @@ async function listAllPurchases(
              ${accessoryMovements.valueAmount} as "totalAmountPaid", ${accessoryMovements.purchasedAt} as "purchasedAt",
              ${accessoryMovements.supplier} as supplier, ${accessoryMovements.voidedAt} as "voidedAt",
              ${legacyPurchaseFunding.paidFrom} as "paidFrom", ${legacyPurchaseFunding.setByStaffUserId} is not null as "paidFromSetByStaff",
-             ${accessoryMovements.createdAt} as "createdAt"
+             ${accessoryMovements.createdAt} as "createdAt",
+             ${activeAttachmentCount("legacy_purchase_accessory", sql`"accessory_movements"."id"`)} as "attachmentCount"
       from ${accessoryMovements}
       inner join ${accessories} on ${accessories.id} = ${accessoryMovements.accessoryId}
       left join ${legacyPurchaseFunding} on ${legacyPurchaseFunding.accessoryMovementId} = ${accessoryMovements.id}
@@ -262,6 +271,7 @@ async function listAllPurchases(
       supplier: row.supplier,
       paidFrom: row.paidFrom,
       paidFromSetByStaff: row.paidFromSetByStaff,
+      attachmentCount: row.attachmentCount,
       voidedAt: row.voidedAt,
       createdAt: row.createdAt,
     })),

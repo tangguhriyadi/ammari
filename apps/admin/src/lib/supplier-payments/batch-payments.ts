@@ -122,7 +122,13 @@ export async function precheckBatchPayment(input: RecordBatchPaymentInput, db: D
 /** §8 recordSupplierPayment for a batch. `file` was already processed and stored (§5.7); its row
  * is inserted here, in the same transaction as the payment. The payee's name is the service
  * line's own snapshot, so the payment says what the batch says. */
-export async function recordBatchPayment(input: RecordBatchPaymentInput, file: StoredPrivateFile, actorStaffUserId: string, db: Database = defaultDb) {
+export async function recordBatchPayment(
+  input: RecordBatchPaymentInput,
+  file: StoredPrivateFile,
+  actorStaffUserId: string,
+  db: Database = defaultDb,
+  firstAttachmentDescription?: string,
+) {
   assertPaidAt(input.paidAt);
   assertPaidFrom(input.paidFrom, input.paidAt, input.method);
   const note = normalizeNote(input.note);
@@ -149,6 +155,7 @@ export async function recordBatchPayment(input: RecordBatchPaymentInput, file: S
       },
       file,
       actorStaffUserId,
+      firstAttachmentDescription,
     );
     return {
       payment,

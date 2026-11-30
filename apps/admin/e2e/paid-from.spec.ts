@@ -174,8 +174,7 @@ for (const layout of LAYOUTS) {
         await page.getByRole("button", { name: "Catat pembayaran" }).click();
         const dialog = page.getByRole("dialog", { name: "Catat pembayaran" });
         await dialog.getByLabel("Jumlah").fill("100.000");
-        await dialog.locator('input[type="file"]').setInputFiles({ name: `bayar-${index}.jpg`, mimeType: "image/jpeg", buffer: await photo() });
-        await expect(dialog.getByTestId("private-file-selected")).toContainText(`bayar-${index}.jpg`);
+        await addAttachmentFiles(dialog, [{ name: `bayar-${index}.jpg`, mimeType: "image/jpeg", buffer: await photo() }]);
         if (index === 0) {
           await dialog.getByRole("button", { name: "Simpan pembayaran" }).click();
           await expect(dialog.getByText("Pilih sumber dana di Dibayar dari.")).toBeVisible();

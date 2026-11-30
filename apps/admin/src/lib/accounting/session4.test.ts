@@ -20,7 +20,8 @@ import { ActionError, FieldError } from "@/lib/errors";
 import type { StoredPrivateFile } from "@/lib/supplier-payments/store-upload";
 import { parseLedgerFilters } from "./filters";
 import { MANUAL_JOURNAL_MESSAGES } from "./manual-journal-input";
-import { insertStaffJournal, OPENING_MESSAGES, postManualJournal, reverseStaffJournal } from "./manual-journals";
+import { insertStaffJournal, OPENING_MESSAGES, postManualJournal, staffJournalExists, reverseStaffJournal } from "./manual-journals";
+import { getStaffJournalEntry } from "./queries";
 import { buildOpeningLines, contributionItems, getActiveOpening, OPENING_BALANCE_MESSAGES, postOpeningBalance, proposeOpeningBalances, type OpeningProposal } from "./opening-balance";
 import { PERIOD_MESSAGES } from "./period-rules";
 import { closePeriod, listPeriods, reopenPeriod } from "./periods";
@@ -101,6 +102,15 @@ async function closeDirectly(tx: TestTx, month: string, staffId: string) {
 }
 
 describe("manual journals (plan §5)", () => {
+  test("a new manual journal needs an attachment (books-from-october.md §6.3, S9)", async () => {
+    await withRollback(async (tx) => {
+      const staff = await insertStaffUser(tx);
+      const error = await rejection(postManualJournal(TOPUP, null as never, staff.id, tx, IN_JANUARY));
+      expect(error).toBeInstanceOf(FieldError);
+      expect(error.message).toBe("Lampiran wajib diisi, minimal 1 file.");
+    });
+  });
+
   test("a balanced journal with an attachment: entry, lines, attachment row and audit in one write", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
@@ -110,10 +120,17 @@ describe("manual journals (plan §5)", () => {
 
       expect(entry).toMatchObject({ kind: "manual", entryDate: "2027-01-15", postedByStaffUserId: staff.id, attachmentFileId: file.id, attachmentFilePurpose: "journal_attachment" });
       expect(entry.entryNo).toMatch(/^JU-202701-\d{4}$/);
+      // Its detail page and the Jurnal Umum count read record_attachments.
+      expect((await getStaffJournalEntry(entry.id, tx))?.attachmentCount).toBe(1);
+      expect(await getStaffJournalEntry("bukan-uuid", tx)).toBeNull();
       expect(await sidesOf(tx, entry.id)).toEqual(["Dr 1-1603 1000000", "Cr 1-1201 1000000"]);
       const [fileRow] = await tx.select().from(privateFiles).where(eq(privateFiles.id, file.id));
       expect(fileRow?.purpose).toBe("journal_attachment");
       expect((await auditActions(tx, "journal_entry", entry.id)).map((row) => [row.action, row.actor])).toEqual([["create_manual", staff.id]]);
+      // "Tambah lampiran" pre-checks the kind before storing a file: a reversal takes none.
+      expect(await staffJournalExists(entry.id, tx)).toBe(true);
+      const reversal = await reverseStaffJournal(entry.id, "Uji pra-cek", staff.id, tx);
+      expect(await staffJournalExists(reversal.id, tx)).toBe(false);
     });
   });
 
@@ -121,7 +138,7 @@ describe("manual journals (plan §5)", () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
       await closeDirectly(tx, "2027-01-01", staff.id);
-      const error = await rejection(postManualJournal(TOPUP, null, staff.id, tx, new Date("2027-02-05T05:00:00Z")));
+      const error = await rejection(postManualJournal(TOPUP, fakeAttachment(), staff.id, tx, new Date("2027-02-05T05:00:00Z")));
       expect(error).toBeInstanceOf(FieldError);
       expect(error.message).toBe(MANUAL_JOURNAL_MESSAGES.closedMonth);
     });
@@ -130,7 +147,7 @@ describe("manual journals (plan §5)", () => {
   test("reverse: a mirrored entry stamped on the original, audited with the reason; never twice; never a system journal", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
-      const entry = await postManualJournal(TOPUP, null, staff.id, tx, IN_JANUARY);
+      const entry = await postManualJournal(TOPUP, fakeAttachment(), staff.id, tx, IN_JANUARY);
       const reversal = await reverseStaffJournal(entry.id, "Salah nominal", staff.id, tx);
       await checkDeferred(tx);
 
@@ -153,7 +170,7 @@ describe("manual journals (plan §5)", () => {
   test("a reversal of a journal in a closed month is dated the first day of the first open month (D-23)", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
-      const entry = await postManualJournal(TOPUP, null, staff.id, tx, IN_JANUARY);
+      const entry = await postManualJournal(TOPUP, fakeAttachment(), staff.id, tx, IN_JANUARY);
       await closeDirectly(tx, "2027-01-01", staff.id);
       const reversal = await reverseStaffJournal(entry.id, "Ternyata top-up Februari", staff.id, tx);
       await checkDeferred(tx);

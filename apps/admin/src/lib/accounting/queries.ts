@@ -20,6 +20,7 @@ import { qualifiedColumn } from "@ammari/db/sql-helpers";
 import { monthEndOf, resolveReportRange, type ReportRange } from "@ammari/accounting";
 import { getBooksStart } from "@ammari/accounting/runner";
 import { resolvePagination, type Pagination } from "@ammari/ui/lib";
+import { activeAttachmentCount } from "@/lib/attachments/queries";
 import { defaultDb, type Database } from "@/lib/db";
 import type { JournalFilters, LedgerFilters } from "./filters";
 import { postingStatus, type PostingRunInfo, type PostingStatus } from "./posting-status";
@@ -60,7 +61,8 @@ export interface JournalEntryRow {
   debitTotal: number;
   /** A manual or opening journal not yet reversed: staff may reverse it (plan §7). */
   canReverse: boolean;
-  attachmentFileId: string | null;
+  /** Active attachments (record_attachments); only manual and opening journals have any. */
+  attachmentCount: number;
   postedByName: string | null;
 }
 
@@ -104,7 +106,18 @@ export async function listJournalEntries(
   const where = journalWhere(filters);
   const [countRow] = await db.select({ totalCount: sql<number>`count(*)::int` }).from(journalEntries).where(where);
   const pagination = resolvePagination({ rawPage, rawPerPage, totalCount: countRow?.totalCount ?? 0 });
+  return { rows: await selectJournalRows(db, where, pagination), pagination };
+}
 
+/** One manual or opening journal for its detail page (its attachments, books-from-october.md §7.2),
+ * or null for a malformed or unknown id and for every other kind. */
+export async function getStaffJournalEntry(entryId: string, db: Database = defaultDb): Promise<JournalEntryRow | null> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entryId)) return null;
+  const [row] = await selectJournalRows(db, and(eq(journalEntries.id, entryId), inArray(journalEntries.kind, ["manual", "opening"])), { limit: 1, offset: 0 });
+  return row ?? null;
+}
+
+async function selectJournalRows(db: Database, where: SQL | undefined, page: { limit: number; offset: number }): Promise<JournalEntryRow[]> {
   const reverses = alias(journalEntries, "reverses");
   const reversedBy = alias(journalEntries, "reversed_by");
   const entries = await db
@@ -119,7 +132,7 @@ export async function listJournalEntries(
       sourceEvent: journalEntries.sourceEvent,
       reversesEntryNo: reverses.entryNo,
       reversedByEntryNo: reversedBy.entryNo,
-      attachmentFileId: journalEntries.attachmentFileId,
+      attachmentCount: activeAttachmentCount("journal_entry", sql`"journal_entries"."id"`),
       postedByName: staffUsers.name,
       expenseNo: businessExpenses.expenseNo,
       paymentNo: supplierPayments.paymentNo,
@@ -134,8 +147,8 @@ export async function listJournalEntries(
     .leftJoin(supplierPayments, and(eq(journalEntries.sourceType, "supplier_payment"), sql`${supplierPayments.id}::text = ${journalEntries.sourceId}`))
     .where(where)
     .orderBy(desc(journalEntries.entryDate), desc(journalEntries.entryNo))
-    .limit(pagination.limit)
-    .offset(pagination.offset);
+    .limit(page.limit)
+    .offset(page.offset);
 
   const lineRows =
     entries.length === 0
@@ -158,7 +171,7 @@ export async function listJournalEntries(
   const linesByEntry = new Map<string, JournalLineRow[]>();
   for (const { entryId, ...line } of lineRows) linesByEntry.set(entryId, [...(linesByEntry.get(entryId) ?? []), line]);
 
-  const rows = entries.map(({ expenseNo, paymentNo, purchaseId, productionBatchId, ...entry }) => {
+  return entries.map(({ expenseNo, paymentNo, purchaseId, productionBatchId, ...entry }) => {
     const lines = linesByEntry.get(entry.id) ?? [];
     return {
       ...entry,
@@ -168,7 +181,6 @@ export async function listJournalEntries(
       canReverse: (entry.kind === "manual" || entry.kind === "opening") && entry.reversedByEntryNo === null,
     };
   });
-  return { rows, pagination };
 }
 
 export interface AccountOption {

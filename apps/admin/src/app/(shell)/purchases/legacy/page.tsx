@@ -45,6 +45,8 @@ export default async function LegacyPurchasesPage({
         <LegacyPurchaseList
           rows={stripPurchaseAmounts(rows, canViewProfit).map((row) => (showPaidFrom ? row : { ...row, paidFrom: null, paidFromSetByStaff: false }))}
           showPaidFrom={showPaidFrom}
+          // Attachments are viewed with inventory.view + finance.view_profit (books-from-october.md §8).
+          showAttachments={canViewProfit}
         />
       </div>
       <Pagination

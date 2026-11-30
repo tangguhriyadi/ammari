@@ -1,5 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
+import sharp from "sharp";
 import { expect, test } from "./fixtures";
+import { LAST_ATTACHMENT_REFUSED, addAttachmentFiles, addOnDetail, describeOnDetail, expectNoHorizontalScroll, voidOnDetail } from "./helpers/attachments";
 import { loginAs } from "./helpers/login";
 import { E2E_ACCOUNTING_CS_EMAIL, E2E_ACCOUNTING_JOURNALS_EMAIL, E2E_ACCOUNTING_VIEW_ONLY_EMAIL } from "./global-setup";
 
@@ -48,6 +50,14 @@ const DESKTOP: Layout = {
 
 const NOVEMBER_MANUAL = "/accounting/journal?from=2026-11-01&to=2026-11-30&kind=manual";
 
+/** A different colour per call: identical bytes would raise the duplicate warning. */
+async function photo(seed: number, name: string) {
+  const buffer = await sharp({ create: { width: 600, height: 800, channels: 3, background: { r: seed % 256, g: (seed >> 8) % 256, b: 90 } } })
+    .jpeg()
+    .toBuffer();
+  return { name, mimeType: "image/jpeg", buffer };
+}
+
 function entryFor(page: Page, layout: Layout, tag: string): Locator {
   return page.locator(layout.journalRow).filter({ hasText: `Top-up Saldo Biteship ${tag}` });
 }
@@ -78,8 +88,18 @@ async function createAndReverse(page: Page, layout: Layout): Promise<void> {
   await expect(form.getByTestId("journal-totals")).toContainText("Belum seimbang");
   await form.getByLabel("Kredit baris 2").fill(layout.amount);
   await expect(form.getByTestId("journal-totals")).toContainText("Seimbang");
+  // A new manual journal needs at least one attachment (books-from-october.md §6.3).
   await form.getByRole("button", { name: "Simpan jurnal" }).click();
-  await expect(page).toHaveURL(/\/accounting\/journal$/);
+  await expect(form.getByText("Lampiran wajib diisi, minimal 1 file.")).toBeVisible();
+  await expect(page).toHaveURL(/\/accounting\/journal\/new$/);
+  const seed = Date.now() % 60_000;
+  await addAttachmentFiles(form, [
+    { ...(await photo(seed, "mutasi.jpg")), description: "Mutasi rekening" },
+    { ...(await photo(seed + 1, "dashboard.jpg")), description: "Dashboard Biteship" },
+  ]);
+  await expectNoHorizontalScroll(page);
+  await form.getByRole("button", { name: "Simpan jurnal" }).click();
+  await expect(page).toHaveURL(/\/accounting\/journal$/, { timeout: 30_000 });
 
   await page.goto(NOVEMBER_MANUAL);
   const entry = entryFor(page, layout, layout.tag);
@@ -94,6 +114,26 @@ async function createAndReverse(page: Page, layout: Layout): Promise<void> {
   const hidden = page.locator(layout.hiddenJournalRow).filter({ hasText: `Top-up Saldo Biteship ${layout.tag}` });
   await expect(hidden).toHaveCount(1);
   await expect(hidden).toBeHidden();
+
+  // Its attachment count, in this layout, opens the journal's page.
+  await expect(entry.getByTestId("attachment-count")).toContainText("2 lampiran");
+  await entry.getByRole("link", { name: /2 lampiran/ }).click();
+  await expect(page).toHaveURL(/\/accounting\/journal\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole("heading", { name: "Lampiran (2)" })).toBeVisible();
+  await expect(page.locator(layout.journalRow)).toBeVisible();
+  await expect(page.locator(layout.hiddenJournalRow)).toBeHidden();
+  await addOnDetail(page, await photo(seed + 2, "invoice.jpg"), "Invoice top-up");
+  await describeOnDetail(page, 3, "Invoice top-up Biteship");
+  await voidOnDetail(page, 2, "Tangkapan layar salah akun");
+  await voidOnDetail(page, 1, "Mutasi bulan lain");
+  await expect(page.getByRole("heading", { name: "Lampiran (1)" })).toBeVisible();
+  await expect(page.getByText(LAST_ATTACHMENT_REFUSED)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Batalkan lampiran 3" })).toHaveCount(0);
+  const attachmentHref = await page.getByTestId("attachment").getByRole("link", { name: /Buka lampiran 3/ }).getAttribute("href");
+  expect((await page.request.get(attachmentHref!)).status()).toBe(200);
+  await expectNoHorizontalScroll(page);
+  await page.goto(NOVEMBER_MANUAL);
+  await expect(entry.getByTestId("attachment-count")).toContainText("1 lampiran");
 
   await entry.getByRole("button", { name: "Balik" }).click();
   const dialog = page.getByRole("dialog", { name: /Balik jurnal JU-202611-/ });
@@ -168,6 +208,7 @@ test("an unbalanced manual journal is refused with a message, nothing is saved",
   await form.getByLabel("Debit baris 1").fill("100.000");
   await form.getByLabel("Akun baris 2").selectOption("1-1201");
   await form.getByLabel("Kredit baris 2").fill("90.000");
+  await addAttachmentFiles(form, [await photo(7, "tidak-seimbang.jpg")]);
   await form.getByRole("button", { name: "Simpan jurnal" }).click();
   await expect(form.getByRole("alert").filter({ hasText: "Total debit dan total kredit harus sama." }).first()).toBeVisible();
   await page.goto(NOVEMBER_MANUAL);
@@ -302,6 +343,11 @@ test("a view-only role sees no manual journal or close buttons; staff without ac
   await expect(page.getByRole("heading", { name: "Jurnal Umum" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Catat jurnal manual" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Balik" })).toHaveCount(0);
+  // A journal's own page opens read-only: no add, describe or void without accounting.manage.
+  const journalLink = page.getByTestId("attachment-count").filter({ visible: true }).first();
+  await journalLink.click();
+  await expect(page.getByRole("heading", { name: /^Lampiran \(\d+\)$/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Tambah lampiran|Ubah keterangan|Batalkan lampiran|Balik/ })).toHaveCount(0);
   await page.goto("/accounting/journal/new");
   await expect(page.getByRole("heading", { name: "Akses ditolak" })).toBeVisible();
   await page.goto("/accounting/periods");

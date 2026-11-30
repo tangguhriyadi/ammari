@@ -3,6 +3,7 @@ import { Badge, Card, CardList, EmptyState } from "@ammari/ui";
 import { formatAmount, formatDay } from "@/lib/accounting/format";
 import { JOURNAL_KIND_LABELS, sourceEventLabel, sourceTypeLabel } from "@/lib/accounting/labels";
 import type { JournalEntryRow, JournalLineRow, SourceRef } from "@/lib/accounting/queries";
+import { AttachmentCountLink } from "@/components/attachments/attachment-count-link";
 import { ReverseJournalButton } from "../journal/_components/reverse-journal-button";
 
 // Jurnal umum (docs/plans/accounting.md §6): each entry with its lines; reversals linked both ways.
@@ -34,23 +35,18 @@ function SourceLink({ source }: { source: SourceRef }) {
   );
 }
 
-function EntryNotes({ entry }: { entry: JournalEntryRow }) {
+function EntryNotes({ entry, linkAttachments }: { entry: JournalEntryRow; linkAttachments: boolean }) {
   const notes: string[] = [];
   if (entry.reversesEntryNo) notes.push(`Membalik ${entry.reversesEntryNo}`);
   if (entry.reversedByEntryNo) notes.push(`Dibalik oleh ${entry.reversedByEntryNo}`);
   if (entry.sourceDate && entry.sourceDate !== entry.entryDate) notes.push(`Tanggal sumber ${formatDay(entry.sourceDate)}`);
-  if (notes.length === 0 && !entry.attachmentFileId) return null;
+  // Only manual and opening journals carry attachments (an old one may have none, "Tanpa lampiran").
+  const attachments = linkAttachments && (entry.kind === "manual" || entry.kind === "opening");
+  if (notes.length === 0 && !attachments) return null;
   return (
-    <span className="text-sm text-neutral-600">
-      {notes.join(" · ")}
-      {entry.attachmentFileId && (
-        <>
-          {notes.length > 0 ? " · " : ""}
-          <a href={`/api/private-files/${entry.attachmentFileId}`} target="_blank" rel="noopener noreferrer" className="font-medium text-brand hover:underline">
-            Lihat lampiran
-          </a>
-        </>
-      )}
+    <span className="flex flex-col items-start text-sm text-neutral-600">
+      {notes.length > 0 && <span>{notes.join(" · ")}</span>}
+      {attachments && <AttachmentCountLink count={entry.attachmentCount} href={`/accounting/journal/${entry.id}`} recordLabel={entry.entryNo} />}
     </span>
   );
 }
@@ -77,7 +73,18 @@ function AccountName({ line }: { line: JournalLineRow }) {
   );
 }
 
-export function JournalList({ rows, filtered, canManage = false }: { rows: JournalEntryRow[]; filtered: boolean; canManage?: boolean }) {
+export function JournalList({
+  rows,
+  filtered,
+  canManage = false,
+  linkAttachments = true,
+}: {
+  rows: JournalEntryRow[];
+  filtered: boolean;
+  canManage?: boolean;
+  /** False on a journal's own page, which lists its attachments below. */
+  linkAttachments?: boolean;
+}) {
   if (rows.length === 0) {
     return filtered ? (
       <EmptyState title="Tidak ada jurnal yang cocok" description="Ubah tanggal atau filter, lalu terapkan lagi." />
@@ -102,7 +109,7 @@ export function JournalList({ rows, filtered, canManage = false }: { rows: Journ
               <div className="flex flex-col gap-1">
                 <span className="break-words text-neutral-900">{entry.description}</span>
                 <SourceLabel entry={entry} />
-                <EntryNotes entry={entry} />
+                <EntryNotes entry={entry} linkAttachments={linkAttachments} />
               </div>
               <EntryActions entry={entry} canManage={canManage} />
               <ul className="flex flex-col divide-y divide-neutral-100 border-t border-neutral-100">
@@ -147,7 +154,7 @@ export function JournalList({ rows, filtered, canManage = false }: { rows: Journ
                   <span className="flex flex-col gap-0.5">
                     <span className="break-words text-neutral-900">{entry.description}</span>
                     <SourceLabel entry={entry} />
-                    <EntryNotes entry={entry} />
+                    <EntryNotes entry={entry} linkAttachments={linkAttachments} />
                     <span className="mt-1">
                       <EntryActions entry={entry} canManage={canManage} />
                     </span>

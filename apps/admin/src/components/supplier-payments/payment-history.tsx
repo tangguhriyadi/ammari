@@ -2,18 +2,21 @@ import type { ReactNode } from "react";
 import { Badge, Card, CardList, TableContainer, TableHead, Td, Th, Tr } from "@ammari/ui";
 import { formatDate, formatDateTime, formatRupiah } from "@ammari/ui/lib";
 import { monthStartOf } from "@ammari/accounting";
+import { AttachmentCountLink } from "@/components/attachments/attachment-count-link";
 import { PaidFromValue } from "@/components/paid-from/paid-from-value";
+import { attachmentCountLabel } from "@/lib/attachments/form-rules";
 import { PAYMENT_METHOD_LABELS } from "@/lib/supplier-payments/messages";
 import type { SupplierPaymentRow } from "@/lib/supplier-payments/payment-records";
 import { voidSupplierPaymentAction } from "./actions";
-import { PrivateFileLink } from "./private-file-link";
+import { paymentDetailPath, type PaymentDocumentType } from "./payment-paths";
 import { VoidRecordButton } from "./void-record-button";
 
 // The "Riwayat pembayaran" list of a purchase or a batch (docs/plans/purchase-payments.md §9):
 // a card per payment on phones, a table on tablet/desktop. Voided rows stay, struck through with
 // "Dibatalkan" and the reason, and no longer count (P6). Rendered only for finance.view_profit
-// (every figure is cost data); opening a proof and voiding additionally need
-// supplier_payments.manage (`canRecord`).
+// (every figure is cost data). Each row shows its attachment count, which opens the payment's page
+// (books-from-october.md §7.2); that page and voiding additionally need supplier_payments.manage
+// (`canRecord`).
 
 export function voidedLine(row: { voidedAt: Date | null; voidedByName: string | null; voidReason: string | null }): string | null {
   if (!row.voidedAt) return null;
@@ -36,10 +39,13 @@ export function SummaryItem({ label, value, testId }: { label: string; value: st
 }
 
 export function PaymentHistory({
+  documentType,
   payments,
   canRecord,
   closedMonths,
 }: {
+  /** Which menu the payments' pages live under. */
+  documentType: PaymentDocumentType;
   payments: SupplierPaymentRow[];
   canRecord: boolean;
   /** First days of the closed months: "Dibayar dari" cannot change in them. */
@@ -47,8 +53,14 @@ export function PaymentHistory({
 }) {
   if (payments.length === 0) return <p className="text-base text-neutral-600">Belum ada pembayaran.</p>;
 
-  const proofCell = (payment: SupplierPaymentRow) =>
-    canRecord ? <PrivateFileLink file={payment.proof} label="Lihat bukti" title={`Bukti ${payment.paymentNo}`} /> : <span className="text-neutral-600">-</span>;
+  const attachmentCell = (payment: SupplierPaymentRow) =>
+    canRecord ? (
+      <AttachmentCountLink count={payment.attachmentCount} href={paymentDetailPath(documentType, payment.id)} recordLabel={payment.paymentNo} />
+    ) : (
+      <span className="text-sm text-neutral-600" data-testid="attachment-count">
+        {attachmentCountLabel(payment.attachmentCount)}
+      </span>
+    );
   const voidButton = (payment: SupplierPaymentRow) =>
     canRecord && payment.voidedAt === null ? (
       <VoidRecordButton kind="payment" id={payment.id} label={payment.paymentNo} voidAction={voidSupplierPaymentAction} />
@@ -104,7 +116,7 @@ export function PaymentHistory({
                 {payment.note && <p className="text-sm text-neutral-800">{payment.note}</p>}
                 {voided && <p className="text-sm text-neutral-700">{voidedLine(payment)}</p>}
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  {proofCell(payment)}
+                  {attachmentCell(payment)}
                   {voidButton(payment)}
                 </div>
               </Card>
@@ -121,7 +133,7 @@ export function PaymentHistory({
           <Th>Jumlah</Th>
           <Th>Dibayar kepada</Th>
           <Th>Dicatat oleh</Th>
-          <Th>Bukti</Th>
+          <Th>Lampiran</Th>
           <Th>Catatan</Th>
           {canRecord && <Th>Aksi</Th>}
         </TableHead>
@@ -147,7 +159,7 @@ export function PaymentHistory({
                   {payment.recordedByName ?? "-"}
                   <span className="block text-sm text-neutral-600">{formatDateTime(payment.createdAt)}</span>
                 </Td>
-                <Td>{proofCell(payment)}</Td>
+                <Td>{attachmentCell(payment)}</Td>
                 <Td className="max-w-64 text-neutral-700">
                   {payment.note ?? (voided ? null : "-")}
                   {voided && <span className="block text-sm text-neutral-700">{voidedLine(payment)}</span>}

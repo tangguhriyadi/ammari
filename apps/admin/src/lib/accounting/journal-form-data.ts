@@ -6,7 +6,8 @@ import { storePrivateUpload, type StoredPrivateFile } from "@/lib/supplier-payme
 import { MAX_MANUAL_JOURNAL_LINES, type ManualJournalLineInput } from "./manual-journal-input";
 
 // FormData parsing for the manual journal and opening balance forms (Session 4). Not a "use server"
-// module. The lines travel as one JSON field; the attachment is an optional file.
+// module. The lines travel as one JSON field; the attachment (a manual journal's #1, the
+// contribution's one file) as a file field.
 
 const INVALID = "Input tidak valid. Muat ulang halaman.";
 const cell = z.string({ error: INVALID }).max(600, INVALID);
@@ -31,7 +32,7 @@ export function lineRows(formData: FormData): ManualJournalLineInput[] | null {
   return jsonField(formData, "lines", lineRowsSchema);
 }
 
-/** The optional attachment: null when none was chosen, an Indonesian refusal when too large. */
+/** The form's attachment file: null when none was chosen, an Indonesian refusal when too large. */
 export function optionalAttachment(formData: FormData): { file: File | null } | { error: string } {
   const file = formData.get("attachment");
   if (!(file instanceof File) || file.size === 0) return { file: null };

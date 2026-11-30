@@ -41,8 +41,15 @@ export function BatchPaymentSection({
         <h2 id="payments-heading" className="text-lg font-semibold text-neutral-900">
           Pembayaran
         </h2>
-        {canRecord && payable.length > 0 && (
-          <RecordPaymentButton recordAction={recordBatchPaymentAction} targetFields={{ productionBatchId: batchId }} documentNo={batchNo} payees={payable} />
+        {canRecord && (
+          <RecordPaymentButton
+            documentType="production_batch"
+            canPay={payable.length > 0}
+            recordAction={recordBatchPaymentAction}
+            targetFields={{ productionBatchId: batchId }}
+            documentNo={batchNo}
+            payees={payable}
+          />
         )}
       </div>
 
@@ -109,7 +116,7 @@ export function BatchPaymentSection({
       )}
 
       <h3 className="mt-4 mb-2 text-base font-semibold text-neutral-900">Riwayat pembayaran</h3>
-      <PaymentHistory payments={payments} canRecord={canRecord} closedMonths={closedMonths} />
+      <PaymentHistory documentType="production_batch" payments={payments} canRecord={canRecord} closedMonths={closedMonths} />
     </section>
   );
 }

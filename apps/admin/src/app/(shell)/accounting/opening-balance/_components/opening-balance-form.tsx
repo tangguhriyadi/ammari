@@ -15,7 +15,8 @@ import { postOpeningBalanceAction } from "../actions";
 // balances), debit only. The total is credited to Modal pemilik, shown live, with a required note.
 // The server recomputes the proposal and refuses if it changed since this page was opened.
 // One attachment is required (S7, books-from-october.md §5 step 4); the server refuses a post without it.
-// TODO(S9): replace the single file with the multi-attachment uploader (descriptions, up to 10).
+// More files, and the first one's description, are managed on the journal's page
+// (/accounting/journal/[id], books-from-october.md S9).
 
 export interface ContributionItemView {
   key: string;
