@@ -763,11 +763,24 @@ available only from received stock (its `available` flag is `SUM(qty) > 0`).
 
 ### 5.4 Accounting (double-entry ledger, `packages/accounting`)
 
-Full plan, rules and runbook: **[docs/plans/accounting.md](plans/accounting.md)**; policy decisions D-1..D-25:
-[docs/plans/accounting-decisions.md](plans/accounting-decisions.md). Summary:
+Full plan, rules and runbook: **[docs/plans/accounting.md](plans/accounting.md)**; the 1 October books start,
+"Dibayar dari" and attachments: **[docs/plans/books-from-october.md](plans/books-from-october.md)** (wins where the two
+differ); policy decisions D-1..D-27: [docs/plans/accounting-decisions.md](plans/accounting-decisions.md). Summary:
 
-- SAK EMKM, accrual, whole rupiah; periods are Asia/Jakarta months. December 2026 is the trial month (posted, never
-  closed); the official books start 1 Jan 2027 with one opening journal (D-22).
+- SAK EMKM, accrual, whole rupiah; periods are Asia/Jakarta months. The official books start **1 Oct 2026**
+  (`accounting_books`, migrations 0066 and 0068) with a zero opening balance as of 30 Sep 2026; there is no trial month.
+  Anything that existed before 1 Oct is booked on 1 Oct as an in-kind capital contribution (the one `kind='opening'`
+  journal, Cr Modal pemilik). 2026 is a short first book year (Oct-Dec) (D-22).
+- Months close ascending from October 2026: October and November as soon as reviewed, from December by the 10th of the
+  next month (D-23). The Rp500 juta PPh final exemption counts per tax year from 1 Jan (D-20).
+- **"Dibayar dari"** (0067, D-26): every expense, ad, PO payment, production payment and legacy purchase records Bank
+  Ammari (account 1-1201, only from 9 Oct 2026), Kas, or Dana pribadi pemilik (Cr 3-1001 Modal pemilik). Oct-Nov rows
+  were backfilled to the owner's money; from 1 Dec it is required and never defaulted; changeable while the month is
+  open. Expenses paid from a marketplace balance have none. Money received into a personal account is Prive (3-1002).
+- **Attachments** (0069, D-27; not yet on prod as of 30 Nov 2026): 1-10 per money-out record (manual journals
+  included), 0-10 notas per PO, each with a 3-200 character description; never deleted, only voided with a reason. They
+  replace the single proof and the single journal attachment described in §5.1a and §5.2; legacy purchases without one
+  only warn at month close.
 - **Derived ledger:** a posting runner reads existing source records (orders, payments, shipments, stock, purchases,
   receipts, production, expenses, fixed assets) and writes only `journal_entries` / `journal_lines` (append-only,
   balanced, period-locked by triggers) and `posting_runs` / `posting_issues`. No checkout, payment, order, stock,
@@ -776,9 +789,10 @@ Full plan, rules and runbook: **[docs/plans/accounting.md](plans/accounting.md)*
   sekarang" in admin, one run at a time (run lock), idempotent.
 - Tables: `accounts`, `account_mappings`, `fiscal_periods`, `journal_entries`, `journal_lines`, `posting_runs`,
   `posting_issues`, `tax_settings`, `fixed_asset_groups`, `fixed_asset_settings`, `fixed_assets` (migrations 0049 to
-  0056), `order_manual_payments` (0053, the manual-order payment record, D-3).
+  0056), `order_manual_payments` (0053, the manual-order payment record, D-3), `accounting_books` (0066),
+  `legacy_purchase_funding` and `tiktok_payout_destinations` (0067), `record_attachments` (0069).
 - Pages under Akuntansi: Jurnal umum, Buku besar, Neraca saldo, Neraca, Laba rugi, Arus kas (PDF/Excel), Rekonsiliasi,
-  Saldo awal, Tutup buku, Aset tetap, Data Master Akun, Pemetaan akun, Pengaturan pajak. Permissions
+  Saldo awal (the 1 Oct in-kind contribution), Tutup buku, Aset tetap, Data Master Akun, Pemetaan akun, Pengaturan pajak. Permissions
   `accounting.view` / `accounting.manage` / `accounting.close` (§9).
 - The apps connect to Postgres as their own role, which cannot TRUNCATE or own tables; only the migrator connects as
   the table owner (`env/migrator.env`; plan runbook R1).

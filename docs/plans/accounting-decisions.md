@@ -3,7 +3,15 @@
 Untuk: Ibu (akuntan Ammari)
 Dari: tim aplikasi Ammari
 
-**Status: semua 25 keputusan sudah DIPUTUSKAN oleh pemilik dan akuntan pada 26 November 2026.**
+**Status: semua 27 keputusan sudah DIPUTUSKAN.** Keputusan 1 sampai 25 diputuskan oleh pemilik dan
+akuntan pada 26 November 2026. Pada **29 November 2026** pemilik mengubah Keputusan 22, menambah
+Keputusan 23, memberi catatan pada Keputusan 17 dan 20, dan menetapkan Keputusan 26 dan 27. Semua
+perubahan 29 November bersifat **final** dari pemilik; tidak ada persetujuan terpisah dari akuntan.
+Rincian teknisnya ada di [books-from-october.md](books-from-october.md) (tanda "Q-n" di bawah
+menunjuk ke pertanyaan di §14 dokumen itu).
+
+Sejak 29 November 2026 akun 1-1201 bernama **Bank Ammari** (sebelumnya *Bank utama*). Teks
+Keputusan 1 sampai 25 yang menyebut *Bank utama* menunjuk akun yang sama.
 
 Aplikasi Ammari akan dilengkapi pembukuan berpasangan (debit–kredit) sesuai **SAK EMKM**,
 **basis akrual**, dalam **rupiah**, dengan periode **bulanan waktu Jakarta**. Jurnal dibuat
@@ -23,9 +31,8 @@ Catatan umum:
 - Daftar akun (bagan akun) bisa Ibu ubah sendiri: tambah sub-akun, ganti nama, nonaktifkan.
   Akun yang sudah pernah dipakai tidak bisa dihapus. Akun yang dipakai jurnal otomatis bisa
   diganti namanya dan diberi sub-akun, tetapi tidak bisa dinonaktifkan.
-- Dua keputusan memerlukan **fitur kecil** di aplikasi, yang dibuat sebelum pembukuan resmi dimulai
-  (1 Januari 2027): tanggal kirim asli pesanan marketplace (Keputusan 2) dan pilihan cara bayar
-  serta rekening untuk pesanan manual (Keputusan 3).
+- Dua keputusan memerlukan **fitur kecil** di aplikasi: tanggal kirim asli pesanan marketplace
+  (Keputusan 2) dan pilihan cara bayar serta rekening untuk pesanan manual (Keputusan 3).
 
 ---
 
@@ -226,6 +233,16 @@ menambahkannya sebagai sub-akun.
 
 **Tidak dipilih:** staf memilih rekening setiap kali mencatat biaya atau pembayaran pemasok.
 
+**Catatan (29 November 2026):** aturan ini **sebagian diganti Keputusan 26**: setiap kali mencatat
+uang keluar, staf memilih **sumber dana** dari tiga pilihan tetap, bukan rekening bebas. Cara bayar
+("Tunai", "Transfer", "Kartu") tidak lagi menentukan akun kas pada biaya, pembayaran pemasok, dan
+pembayaran produksi.
+
+**Kebijakan rekening usaha (Q-12, final):** satu rekening usaha, **Bank Ammari** (akun 1-1201),
+dibuka **9 Oktober 2026**, atas nama **Muhammad Tangguh Riyadi**, suami pemilik. Wajib pajaknya
+**Ajeng**. Rekening ini dipakai **khusus untuk usaha**. Tidak ada uang yang bisa dicatat keluar dari
+atau masuk ke rekening ini untuk tanggal sebelum 9 Oktober 2026.
+
 ### 18. Pembayaran dengan "Kartu" — DIPUTUSKAN
 
 **Aturan:** "Kartu" berarti **kartu debit** dan langsung mengurangi **Bank utama**.
@@ -263,6 +280,12 @@ Pembayaran pajak mengurangi *Utang PPh final* (bukan beban kedua kali).
 
 **Tidak dipilih:** mencatat PPh final sebagai beban hanya saat disetor.
 
+**Catatan (29 November 2026, Q-4):** batas omzet Rp500 juta dihitung **per tahun pajak mulai
+1 Januari**. Januari sampai September 2026 tidak ada omzet, jadi hitungan 2026 hanya berisi omzet
+Oktober sampai Desember. **2026 adalah tahun buku pertama yang pendek** (Oktober sampai Desember,
+Keputusan 22). Pengaturan pajak yang berlaku sejak 1 Oktober 2026 sama isinya dengan pengaturan
+awal.
+
 ### 21. PPN — DIPUTUSKAN
 
 **Aturan:** Ammari **belum PKP**; tidak ada akun PPN. PPN yang ikut dibayar (misalnya atas biaya
@@ -275,18 +298,32 @@ Ammari menjadi PKP.
 
 ## F. Mulai pembukuan, tutup buku, dan bentuk usaha
 
-### 22. Tanggal mulai pembukuan dan saldo awal — DIPUTUSKAN
+### 22. Tanggal mulai pembukuan dan saldo awal — DIPUTUSKAN (diubah 29 November 2026)
 
-**Aturan:** pembukuan resmi mulai **1 Januari 2027**, dengan **saldo awal per 31 Desember 2026**.
-**Desember 2026 adalah bulan uji coba**: jurnal berjalan, tetapi bulan itu tidak dikunci.
+**Aturan:** pembukuan resmi mulai **1 Oktober 2026**, saldo awal per 30 September 2026 **nol** (NIB
+terbit 2 Oktober 2026). **Tidak ada bulan uji coba.** Semua transaksi Oktober dan November dibukukan
+otomatis seperti bulan lain; pembelian lama tanpa catatan pembayaran dianggap lunas pada tanggal
+belinya. Yang belum tercatat di aplikasi pada Oktober dan November diinput pemilik sendiri (Q-13;
+daftarnya di [books-from-october.md §15](books-from-october.md#15-data-yang-perlu-diinput-pemilik-checklist)).
 
-Saldo awal: persediaan (kain, aksesoris, barang jadi, barang cacat, barang dalam proses, barang
-terjual belum dikirim), utang pemasok, uang muka pembelian, dan uang muka pelanggan **diusulkan
-aplikasi** dari datanya, lalu Ibu periksa. Kas dan bank diisi dari rekening koran. Saldo Penjual
-Shopee/TikTok, Piutang Midtrans, dan Saldo Biteship diisi dari dashboard masing-masing. Aset tetap
-diisi manual. Selisihnya masuk *Modal pemilik*.
+- **Barang sebelum 1 Oktober (Q-3):** barang, peralatan, dan saldo yang sudah ada sebelum 1 Oktober
+  2026 dibukukan **pada 1 Oktober 2026 sebagai setoran modal dalam bentuk barang** (Cr *Modal
+  pemilik*), sebesar harga perolehan yang tercatat. Ini transaksi bulan Oktober, bukan saldo awal
+  30 September. Aplikasi mengusulkan nilai persediaan dari datanya; peralatan dan saldo lain diisi
+  manual; bukti wajib dilampirkan. Jika tidak ada barang seperti itu, tidak ada jurnal. Utang dan
+  uang muka pelanggan dari sebelum 1 Oktober **tidak** ikut setoran modal.
+- **Tahun buku pertama (Q-7):** 2026 adalah **tahun buku pendek** (Oktober sampai Desember), ditutup
+  **31 Desember 2026** ke *Saldo laba*.
+- **Pesanan uji coba yang dibatalkan (Q-5):** pesanan yang dibatalkan sebelum siap kirim tidak
+  membuat jurnal. Pesanan yang dibatalkan setelah stoknya keluar membuat sepasang jurnal yang
+  **saling menghapus** (nilai bersih nol); ini diterima. **Tidak ada tanda "pesanan uji coba".**
+- **Batch produksi sebelum 19 Oktober 2026 (Q-6):** pada batch lama, stok barang jadi masuk saat
+  batch diposting. Stok itu dianggap **diterima pada tanggal posting batch**.
+- **Pembelian bahan cara lama (Q-9):** dibukukan pada **tanggal pembelian**, bukan tanggal datanya
+  dimasukkan ke aplikasi.
 
-**Tidak dipilih:** mulai 1 Desember 2026 bersamaan dengan peluncuran website.
+**Tidak dipilih:** mulai 1 Januari 2027 dengan Desember 2026 sebagai bulan uji coba (keputusan 26
+November 2026, diganti 29 November 2026).
 
 ### 23. Penutupan bulan dan koreksi terlambat — DIPUTUSKAN
 
@@ -294,6 +331,13 @@ diisi manual. Selisihnya masuk *Modal pemilik*.
 marketplace, laporan Midtrans, dan pencocokan bank selesai). Koreksi yang datang setelah bulan
 ditutup dicatat di **bulan pertama yang masih terbuka**. Membuka kembali bulan yang sudah ditutup
 hanya boleh oleh **pemilik atau akuntan, dengan alasan tertulis**.
+
+**Tambahan (29 November 2026):** **Oktober dan November 2026 ditutup segera setelah diperiksa**
+(aturan tanggal 10 tidak berlaku untuk dua bulan yang sudah lewat ini). Aturan tanggal 10 berlaku
+**mulai bulan Desember 2026** (paling lambat 10 Januari 2027). Bulan ditutup **berurutan mulai
+Oktober 2026**, dan Desember 2026 ditutup seperti bulan lain. Oktober ditutup setelah pemilik
+menyatakan input susulannya lengkap (Q-13), dan setelah setoran modal barang 1 Oktober dibukukan
+bila ada yang harus dibukukan (Keputusan 22).
 
 **Tidak dipilih:** bulan tidak pernah ditutup.
 
@@ -314,12 +358,82 @@ membayar kewajiban (misalnya "Setor pajak") dipetakan ke **akun utangnya**, buka
 
 **Tidak dipilih:** semua kategori baru otomatis masuk *Beban lain-lain*.
 
+**Catatan daftar akun (30 November 2026):** pemilik menambahkan akun berikut di aplikasi produksi,
+keduanya di bawah **6-2000 Beban umum & administrasi**:
+
+- **6-2601 Beban riset & pengembangan produk**
+- **6-2701 Beban perlengkapan kantor & ATK**
+
+Akun **6-2100** terbuat karena salah dan sudah **dinonaktifkan**; jangan dipakai.
+
+---
+
+## G. Sumber dana dan bukti transaksi
+
+### 26. Sumber dana pembayaran ("Dibayar dari") — DIPUTUSKAN (29 November 2026)
+
+**Aturan:** setiap **biaya, iklan, pembayaran pembelian (PO), pembayaran produksi, dan pembelian
+bahan cara lama** mencatat **"Dibayar dari"**:
+
+| Pilihan | Dibukukan ke (sisi kredit) |
+|---|---|
+| **Bank Ammari** | 1-1201 *Bank Ammari*; hanya untuk tanggal **9 Oktober 2026** atau sesudahnya |
+| **Kas** | 1-1101 *Kas tunai* |
+| **Dana pribadi pemilik** | 3-1001 *Modal pemilik*: **setoran modal**, bukan pinjaman (Q-1) |
+
+- **Pemilik di pembukuan** adalah **Ajeng** (wajib pajak, Keputusan 20). Uang suaminya yang dipakai
+  untuk usaha dihitung sebagai setoran atas nama Ajeng.
+- **Oktober dan November 2026:** catatan yang sudah ada diberi pilihan awal **Dana pribadi
+  pemilik**, ditandai "Default, belum diperiksa".
+- **Mulai 1 Desember 2026:** pilihan **wajib** dan **tidak pernah diisi otomatis**. Catatan yang
+  belum dipilih muncul di daftar "Perlu dicek" dan tidak dibukukan sampai dipilih. Untuk pembayaran
+  pemasok dan produksi, langkah sesudahnya pada dokumen yang sama ikut tertahan.
+- Pilihan bisa **diubah selama bulan transaksinya belum ditutup** (tercatat di riwayat). Sesudah
+  ditutup, bulan itu harus dibuka kembali dulu (Keputusan 23).
+- **Cara bayar dan sumber dana tidak harus cocok** (Q-10). Kombinasi yang jarang (Kas dengan
+  Transfer atau Kartu, Bank Ammari dengan Tunai) hanya diberi peringatan.
+- **Biaya yang dibayar dari saldo marketplace** tidak punya "Dibayar dari": akunnya tetap mengikuti
+  Keputusan 11.
+- **Uang yang diterima ke rekening pribadi** (pembayaran pesanan manual, penarikan saldo
+  marketplace, pencairan TikTok) dibukukan sebagai **Prive** (Dr 3-1002) (Q-2). Pembayaran pesanan
+  manual punya pilihan "Rekening pribadi pemilik (prive)"; pencairan TikTok ditandai satu per satu
+  selama bulannya belum ditutup; penarikan lain dicatat dengan jurnal manual. Yang tidak ditandai
+  dianggap masuk seperti biasa, sehingga saldo di pembukuan tidak akan cocok dengan rekening koran.
+- **Arus kas (Q-8):** biaya yang dibayar langsung dengan dana pribadi dan uang yang diterima ke
+  rekening pribadi ditampilkan sebagai **catatan transaksi nonkas**, bukan sebagai kas masuk dan
+  keluar.
+
+**Tidak dipilih:** satu sumber dana bawaan untuk semua catatan; akun penampung yang akuntan
+pindahkan; mencatat dana pribadi sebagai *Pinjaman dari pemilik*.
+
+### 27. Bukti transaksi (lampiran) — DIPUTUSKAN (29 November 2026)
+
+**Aturan:**
+- Setiap catatan **uang keluar** (biaya, iklan, pembayaran PO, pembayaran produksi, pembelian bahan
+  cara lama, jurnal manual) punya **1 sampai 10 lampiran**: foto atau PDF.
+- **Nota pada PO** boleh **0 sampai 10**, karena PO bisa ada sebelum notanya datang.
+- Setiap lampiran **wajib punya keterangan** (3 sampai 200 karakter). Keterangan bisa diubah selama
+  lampirannya belum dibatalkan.
+- Lampiran bisa ditambah kapan saja, termasuk pada bulan yang sudah ditutup, karena tidak mengubah
+  jurnal.
+- Lampiran **tidak pernah dihapus**; yang salah **dibatalkan dengan alasan tertulis**. Lampiran
+  aktif terakhir pada catatan uang keluar tidak bisa dibatalkan: tambahkan penggantinya dulu.
+- Bukti lama yang hanya satu menjadi lampiran pertama dengan keterangan "Bukti bayar".
+- **Pembelian bahan cara lama** dan **jurnal manual lama** yang memang tidak punya file dibiarkan
+  tanpa lampiran. Pembelian lama tanpa lampiran hanya **diperingatkan saat tutup bulan, tidak pernah
+  menahan** (Q-11). Setiap jurnal manual **baru** wajib punya minimal satu lampiran.
+
+**Tidak dipilih:** satu bukti per catatan; menghapus lampiran yang salah.
+
+Keputusan ini adalah aturan dokumentasi: tidak mengubah jurnal.
+
 ---
 
 ## Ringkasan
 
-Semua keputusan diputuskan oleh pemilik dan akuntan pada 26 November 2026. Nomornya sama dengan
-nomor di rencana teknis (ditulis "D-1", "D-2", dan seterusnya).
+Keputusan 1 sampai 25 diputuskan oleh pemilik dan akuntan pada 26 November 2026; perubahan dan
+tambahan 29 November 2026 diputuskan pemilik (final). Nomornya sama dengan nomor di rencana teknis
+(ditulis "D-1", "D-2", dan seterusnya).
 
 | No. | Topik | Aturan |
 |---|---|---|
@@ -339,12 +453,14 @@ nomor di rencana teknis (ditulis "D-1", "D-2", dan seterusnya).
 | 14 | Ongkir bahan yang dicatat terpisah | Beban; pembelian bahan selalu persediaan |
 | 15 | Sisa biaya produksi | Otomatis: batch ditutup awal → kerusakan & kehilangan; pembulatan → HPP |
 | 16 | Selisih opname, barang rusak, hilang | Beban usaha, bukan HPP |
-| 17 | Rekening kas dan bank | Satu bank: Tunai → Kas tunai, Transfer → Bank utama |
+| 17 | Rekening kas dan bank | Satu rekening usaha, Bank Ammari (dibuka 9 Oktober 2026, atas nama suami pemilik); sumber dana mengikuti Keputusan 26 |
 | 18 | Pembayaran kartu | Kartu debit → Bank utama |
 | 19 | Penyusutan aset tetap | Garis lurus dari bulan perolehan, kelompok pajak, nilai sisa 0, batas Rp1.000.000 |
-| 20 | PPh final 0,5% | Dicatat bulanan; tarif, batas bebas pajak, dan tanggal akhir sebagai pengaturan |
+| 20 | PPh final 0,5% | Dicatat bulanan; tarif, batas bebas pajak, dan tanggal akhir sebagai pengaturan; batas dihitung per tahun pajak mulai 1 Januari |
 | 21 | PPN | Belum PKP; PPN menjadi bagian biaya |
-| 22 | Mulai pembukuan dan saldo awal | 1 Januari 2027; Desember 2026 uji coba |
-| 23 | Penutupan bulan | Paling lambat tanggal 10; koreksi ke bulan terbuka pertama; buka ulang dengan alasan tertulis |
+| 22 | Mulai pembukuan dan saldo awal | 1 Oktober 2026, saldo awal nol; barang sebelumnya = setoran modal barang pada 1 Oktober; 2026 tahun buku pendek |
+| 23 | Penutupan bulan | Oktober dan November 2026 segera setelah diperiksa; mulai Desember paling lambat tanggal 10; koreksi ke bulan terbuka pertama; buka ulang dengan alasan tertulis |
 | 24 | Menjadi PT | Tutup buku, buka PT dengan saldo awal sendiri |
 | 25 | Pemetaan kategori biaya | Satu akun per kategori; kategori baru wajib dipetakan |
+| 26 | Sumber dana ("Dibayar dari") | Bank Ammari / Kas / Dana pribadi pemilik (setoran modal); uang diterima ke rekening pribadi = Prive; biaya dari saldo marketplace tanpa pilihan |
+| 27 | Bukti transaksi | 1 sampai 10 lampiran per catatan uang keluar (nota PO 0 sampai 10), wajib berketerangan, hanya bisa dibatalkan |

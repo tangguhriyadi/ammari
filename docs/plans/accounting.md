@@ -11,6 +11,11 @@ Biteship, no credit sales — §10), then with the **final policy decisions D-1.
 accountant, 26 Nov 2026)**. The decisions live in
 **[accounting-decisions.md](accounting-decisions.md)** (the source of truth; §11 is only an index).
 
+> **29 Nov 2026:** [books-from-october.md](books-from-october.md) moves the books start to **1 Oct
+> 2026** (no December trial month), adds "Dibayar dari" (D-26) and attachments (D-27), and **wins
+> wherever this plan differs**. §2, §7, §8 and §9 below still describe the trial month and the 1 Jan
+> 2027 cut-over as they were built then.
+
 Goal: a real double-entry ledger for Ammari (sole proprietor now, PT later), SAK EMKM, accrual
 basis, IDR (whole rupiah, `bigint`), periods as Asia/Jakarta calendar months. Every rule below
 marked **[D-n]** implements decided policy n.
@@ -285,6 +290,11 @@ NOTHING`), not only in `seed.ts` (CLAUDE.md rule).
 
 ## 3. Proposed Chart of Accounts (SAK EMKM style)
 
+**Changes since this list:** 0067 renamed 1-1201 to **Bank Ammari** ("Bank utama" below is the same
+account). On **30 Nov 2026** the owner added, in prod, **6-2601 Beban riset & pengembangan produk** and
+**6-2701 Beban perlengkapan kantor & ATK** (both under 6-2000), and deactivated **6-2100**, an account
+created by mistake. These are owner-managed accounts (Data Master Akun), not in a migration.
+
 🔒 = system-locked (`is_system`, referenced by a posting rule through `system_key`: can be renamed
 and get sibling sub-accounts under its header, cannot be deactivated or deleted, type never changes;
 since Session 3 a parent is always a header, so e.g. a second bank goes under 1-1200 Bank beside
@@ -471,6 +481,15 @@ new migration, additive), audit-logged, corrected only by reversal.
    Acquisition journal (Dr 1-21xx / Cr Bank or Utang); a generated monthly depreciation journal per
    asset (`fixed_asset`,id,`dep:YYYY-MM`: Dr 6-2401 / Cr 1-219x = cost / life, last month absorbs
    rounding); disposal (Dr Kas, Dr Akumulasi, Cr Aset, Dr/Cr 8-1102).
+
+> **Item 4 below is superseded (29 Nov 2026).** The books start **1 Oct 2026** with a **zero** opening
+> balance as of 30 Sep 2026, there is no trial month, and the one `kind='opening'` journal is the
+> **1 Oct in-kind capital contribution** (Cr 3-1001). Current design:
+> [books-from-october.md](books-from-october.md) §4.6 (dates, segments, PPh, year end) and §5 (Saldo
+> awal page), decision D-22. Item 4 is kept as the history of Session 4. Also changed elsewhere in §5:
+> manual journals start 1 Oct 2026 and a new one needs at least one attachment (books-from-october.md
+> §6.3, D-27); PPh's exemption counts per tax year from 1 Jan, whatever the books start (§4.6, D-20).
+
 4. **Opening balances (saldo awal)** as of **31 Dec 2026** for the **1 Jan 2027** cut-over [D-22]
    (December 2026 is a trial month: the engine posts it, it is never locked, and its journals are
    not part of the official books): one `kind='opening'` journal dated the cut-over day. System-proposed lines (owner confirms each): 1-1501/1-1502/1-1504/1-1506 from the
@@ -1162,7 +1181,11 @@ PT's accounting standard when the PT is formed [D-24].
 
 ---
 
-## 11. Decisions — index (all DECIDED, owner + accountant, 26 Nov 2026)
+## 11. Decisions — index (all DECIDED: D-1..D-25 owner + accountant, 26 Nov 2026; changes of 29 Nov 2026 by the owner)
+
+On 29 Nov 2026 the owner changed D-22, extended D-23, added notes to D-17 and D-20 and decided D-26 and
+D-27 (all final, no separate accountant sign-off); design and sessions:
+[books-from-october.md](books-from-october.md).
 
 The full text (the rule, plus the rejected alternative), in Indonesian for the accountant, is
 **[accounting-decisions.md](accounting-decisions.md)**; its numbers are the [D-n] cited above.
@@ -1185,15 +1208,17 @@ The full text (the rule, plus the rejected alternative), in Indonesian for the a
 | D-14 | Separately recorded material shipping | Expense 6-3101; raw-material purchases always inventory (guard) | §3 guard, §4.8, Session 7 |
 | D-15 | Production leftovers | Automatic: short-closed batch rest → 6-4102; normal rounding residue → 5-1201 | R3 |
 | D-16 | Count variance, damage, loss | Operating expenses 6-4101 / 6-4102, not COGS | A1, P7, R3, §3 |
-| D-17 | Cash and bank accounts | One bank: Tunai → 1-1101, Transfer → 1-1201; D-3 list = these two | E1, P3, rule S6, §5.2 |
+| D-17 | Cash and bank accounts | One business account, 1-1201 Bank Ammari (opened 9 Oct 2026, in the husband's name, business use only); D-3 list = 1-1101 and 1-1201. The method → account part is replaced by D-26 for money out | rule S6, §5.2; books-from-october.md §3.2 |
 | D-18 | "Kartu" | Debit card → 1-1201; credit-card option only if ever needed (backlog) | E1, §3 |
 | D-19 | Depreciation | Straight line from acquisition month; Group 1 = 4 y, Group 2 = 8 y; zero salvage; Rp1.000.000 threshold | §5.3, Session 11 |
-| D-20 | PPh final 0,5% | Monthly accrual; wife as individual taxpayer (NPWP 2020); Rp500 juta exemption; base = net sales excl. ongkir, marketplace gross; rate/exemption/end date in `tax_settings` | §2.1, §5.6, Session 11 |
+| D-20 | PPh final 0,5% | Monthly accrual; wife as individual taxpayer (NPWP 2020); Rp500 juta exemption per tax year from 1 Jan (2026: short first book year Oct-Dec); base = net sales excl. ongkir, marketplace gross; rate/exemption/end date in `tax_settings` | §2.1, §5.6, Session 11; books-from-october.md §4.6 |
 | D-21 | PPN | Not PKP; no VAT accounts; VAT paid is cost | W2, §3 |
-| D-22 | Cut-over | 1 Jan 2027; opening balances as of 31 Dec 2026; Dec 2026 trial month (posted, not locked) | §5.4, §7, §8 |
-| D-23 | Month close | By the 10th; late corrections to the first open month; reopen only owner/accountant with written reason | §2, §7 |
+| D-22 | Books start | 1 Oct 2026; zero opening balance as of 30 Sep 2026; no trial month; pre-October items = in-kind capital contribution on 1 Oct; 2026 short first book year | books-from-october.md §4, §5 |
+| D-23 | Month close | Oct and Nov 2026 as soon as reviewed; from Dec 2026 by the 10th; ascending from Oct 2026; late corrections to the first open month; reopen only owner/accountant with written reason | §2, §7; books-from-october.md §4.6, §7.3 |
 | D-24 | Becoming a PT | Close the sole-proprietor books; open the PT with its own opening balances | §5.8 |
 | D-25 | Expense category mapping | One account per category (item override); new categories must be mapped (warning); liability payments map to the liability | §3, E1 |
+| D-26 | "Dibayar dari" | Bank Ammari (from 9 Oct 2026) / Kas / Dana pribadi pemilik → 3-1001 Modal pemilik; received into a personal account → 3-1002 Prive; marketplace-balance expenses have none | books-from-october.md §3.2, §4.2, §7.1 |
+| D-27 | Attachments | 1-10 per money-out record, 0-10 PO notas, description required, void only; legacy purchases without one warn at close | books-from-october.md §3.4, §6 |
 
 ---
 
@@ -1340,6 +1365,17 @@ January to November 2027 are closed; reopen only newest first.
 ---
 
 ## 13. Go-live checklist (before 1 Jan 2027)
+
+> **Partly superseded (29 Nov 2026):** the books start 1 Oct 2026. For going live follow
+> [books-from-october.md §11](books-from-october.md#11-prod-runbook-owner-runs-dev-first-then-prod-nothing-here-is-run-by-an-agent)
+> (runbook, with the P1 pre-check queries) and
+> [§15](books-from-october.md#15-data-yang-perlu-diinput-pemilik-checklist) (back-entry).
+> **Do not follow items 6, 7 and 11 below** (December trial month, 31 Dec opening balance, January as
+> the first close): there is no trial month, Saldo awal is the 1 Oct in-kind contribution, October and
+> November 2026 close as soon as reviewed, and December closes by 10 Jan 2027. In item 10, manual
+> journals start from October, and a TikTok payout to a personal account is marked on Keuangan (D-26).
+> Items 1 to 5, 8 and 9 still apply; item 1's migration list is the Session 12 release only, and the
+> later migrations follow books-from-october.md §11 P3.
 
 **Must be done on prod before 1 January 2027:**
 

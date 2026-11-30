@@ -1,10 +1,10 @@
 # Books from 1 October 2026, "Dibayar dari", and multi-attachments
 
-Status: **plan, 29 Nov 2026; S1 (release A) built 29 Nov 2026, not yet deployed; S2-S4 built; S5 (release B
-core, 0068) built 29 Nov 2026, not yet deployed; S6 (Saldo awal, review panel, templates; no migration)
-built 30 Nov 2026, not yet deployed; S7 (attachments, 0069, database and app layer) built 30 Nov 2026, not yet
-deployed; S8 (uploader, Biaya and Iklan; no migration) built 30 Nov 2026, not yet deployed; S9 (uploader on the
-remaining surfaces; no migration) built 30 Nov 2026, not yet deployed.** Owner decisions
+Status: **S1 to S10 done** (plan 29 Nov 2026; built 29 and 30 Nov 2026; S10, the docs session, 30 Nov
+2026). **S7 to S9 (0069, attachments and the uploader) are not yet on prod** at the time of writing
+(30 Nov 2026). The "not yet deployed" wording in older notes below describes the day each was built.
+The owner-run steps in §11 and the back-entry in §15 are not sessions and are not covered by this
+status. Owner decisions
 A1-A6 and B7-B11 were given on 29 Nov 2026. All questions in §14 were answered by the owner on 29 Nov
 2026, and **all are final**: on 29 Nov 2026 the owner decided Q-1 to Q-9 (and the husband's-name bank
 account note) as final; the accountant will not sign off separately, so nothing in this plan waits on
@@ -722,6 +722,14 @@ month if October is closed. Likewise an older rule version would re-derive a new
   batches received on their posting date) and [Q-9] (legacy purchases dated by purchase date).
 - accounting.md: §5.4 and §13 point here; §11 index rows D-22, D-23, D-26, D-27.
 
+**As built (S10, 30 Nov 2026):** accounting-decisions.md updated as listed above. D-27 is marked decided
+(not "proposed": B7-B11 and Q-11 are the owner's final decisions), and Q-5, Q-6 and Q-9 are recorded
+under D-22. A D-25 note records the owner's account additions made in prod on 30 Nov 2026: 6-2601 Beban
+riset & pengembangan produk and 6-2701 Beban perlengkapan kantor & ATK (both under 6-2000), and 6-2100,
+created by mistake and deactivated (also noted in accounting.md §3). accounting.md: pointers at the top,
+§3, §5.4, §11 (rows D-17, D-20, D-22, D-23, D-26, D-27) and §13. SPEC §5.4 updated. The P1 queries are
+written out in §11. No code changed.
+
 ---
 
 ## 11. Prod runbook (owner runs; dev first, then prod; nothing here is run by an agent)
@@ -729,8 +737,8 @@ month if October is closed. Likewise an older rule version would re-derive a new
 **P0. Backup.** `deploy-prod/go-live-check.sh` (backup fresh), then a manual `pg-backup.sh` run and
 `deploy-prod/restore-drill-local.sh` on that dump, before each of releases A, the funding release and B.
 
-**P1. Read-only pre-checks** (psql on prod, print counts only, never rows; I will give the exact
-queries in S1 and S5):
+**P1. Read-only pre-checks** (psql on prod, print counts only, never rows; the exact queries follow
+this list):
 - system journals per `source_type` and `kind` (expect 0 system journals before S4 deploys);
 - manual journals dated ≥ 2026-12-01 (P2) and any `kind='opening'` journal (expect 0);
 - per source table: rows dated before 2026-10-01 (purchases, legacy rows, receipts, stock movements,
@@ -743,6 +751,108 @@ queries in S1 and S5):
   (expect 0; the backfill sets `owner_personal` anyway, but a manual-order payment on 1-1201 before
   that date must be corrected);
 - manual orders Oct-Nov without a payment record; TikTok payouts Oct-Nov (count, Σ).
+
+**P1 queries (written in S10, 30 Nov 2026).** All read-only: the whole script runs in one `READ ONLY`
+transaction and ends in `rollback`; it prints counts, sums, statuses, the books start and the table
+owner, never rows. Checked on 30 Nov 2026 against an empty scratch database migrated to 0069 (names
+and types only, no data). Save the block as `p1.sql` on the Mac and run it over ssh stdin:
+
+`ssh -i ~/ammari-secrets/ammari_prod_deploy_key deploy@43.173.52.121 'cd /opt/ammari-prod && docker compose exec -T db sh -c '"'"'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'"'"'' < p1.sql`
+
+Query 0 needs release A (0066); the others read only tables and columns that predate it.
+
+```sql
+begin transaction read only;
+
+\echo '== 0. books start and owner of accounting_books (the owner must be the user in migrator.env)'
+select books_start, (select pg_get_userbyid(relowner) from pg_class where oid = 'accounting_books'::regclass) as owner
+from accounting_books where id = 1;
+
+\echo '== 1. journals per kind and source_type: total, active'
+select kind, coalesce(source_type, '-') as source_type, count(*) as total,
+       count(*) filter (where reversed_by_entry_id is null) as not_reversed
+from journal_entries group by 1, 2 order by 1, 2;
+
+\echo '== 2. blockers for 0068, and practice journals (P2)'
+select count(*) filter (where entry_date between '2026-10-01' and '2026-11-30') as journals_oct_nov,
+       count(*) filter (where kind = 'opening') as opening_journals,
+       count(*) filter (where kind = 'manual' and entry_date >= '2026-12-01' and reversed_by_entry_id is null) as manual_from_dec_not_reversed
+from journal_entries;
+
+\echo '== 3. rows dated before 2026-10-01 (Jakarta)'
+select 'purchases' as source, count(*) from purchases where ordered_at < '2026-10-01'
+union all select 'legacy_raw_purchases', count(*) from (
+  select purchased_at from fabric_stock_movements where type = 'purchase' and ref_type <> 'goods_receipt'
+  union all select purchased_at from accessory_movements where type = 'purchase' and ref_type <> 'goods_receipt') l
+  where purchased_at < '2026-10-01'
+union all select 'goods_receipts', count(*) from goods_receipts where received_at < '2026-10-01'
+union all select 'stock_movements', count(*) from stock_movements where created_at < timestamptz '2026-10-01 00:00+07'
+union all select 'fabric_stock_movements', count(*) from fabric_stock_movements where created_at < timestamptz '2026-10-01 00:00+07'
+union all select 'accessory_movements', count(*) from accessory_movements where created_at < timestamptz '2026-10-01 00:00+07'
+union all select 'defect_movements', count(*) from defect_movements where created_at < timestamptz '2026-10-01 00:00+07'
+union all select 'posted_batches', count(*) from production_batches where posted_at < timestamptz '2026-10-01 00:00+07'
+union all select 'supplier_payments', count(*) from supplier_payments where paid_at < '2026-10-01'
+union all select 'business_expenses', count(*) from business_expenses where expense_date < '2026-10-01'
+union all select 'orders_stock_out', count(distinct i.order_id) from stock_movements m
+  join order_items i on i.id::text = m.ref_id
+  where m.type = 'sale' and m.ref_type = 'order_item' and m.created_at < timestamptz '2026-10-01 00:00+07';
+
+\echo '== 4a. legacy raw purchases: rows, voided, value of the rows not voided'
+select material, count(*) as total, count(voided_at) as voided,
+       coalesce(sum(value_amount) filter (where voided_at is null), 0) as active_value
+from (
+  select 'fabric' as material, value_amount, voided_at from fabric_stock_movements where type = 'purchase' and ref_type <> 'goods_receipt'
+  union all select 'accessory', value_amount, voided_at from accessory_movements where type = 'purchase' and ref_type <> 'goods_receipt') l
+group by material order by material;
+
+\echo '== 4b. legacy batches (finished goods stocked at posting)'
+select count(distinct i.production_batch_id) as legacy_batches
+from stock_movements m join production_batch_items i on i.id::text = m.ref_id
+where m.type = 'production' and m.ref_type = 'production_batch_item';
+
+\echo '== 5. money-out records dated from 2026-12-01, not voided (paid_from stays NULL until picked)'
+select 'business_expenses' as source, count(*) from business_expenses
+  where expense_date >= '2026-12-01' and voided_at is null and method <> 'platform_balance'
+union all select 'supplier_payments', count(*) from supplier_payments where paid_at >= '2026-12-01' and voided_at is null;
+
+\echo '== 6. dated before 2026-10-09 on the bank account or a bank method (Bank Ammari did not exist)'
+select 'expenses_transfer_or_card' as source, count(*) from business_expenses
+  where expense_date < '2026-10-09' and method in ('transfer', 'card') and voided_at is null
+union all select 'supplier_payments_transfer', count(*) from supplier_payments
+  where paid_at < '2026-10-09' and method = 'transfer' and voided_at is null
+union all select 'manual_order_payments_on_1_1201', count(*) from order_manual_payments
+  where paid_on < '2026-10-09' and cash_account_code = '1-1201';
+
+\echo '== 7a. manual orders of Oct-Nov without a payment record'
+select (o.status = 'cancelled') as cancelled, count(*)
+from orders o
+where o.payment_status is null and o.channel_id not in ('shopee', 'tiktok')
+  and o.order_date >= timestamptz '2026-10-01 00:00+07' and o.order_date < timestamptz '2026-12-01 00:00+07'
+  and not exists (select 1 from order_manual_payments p where p.order_id = o.id)
+group by 1 order by 1;
+
+\echo '== 7b. TikTok payouts paid in Oct-Nov, per status'
+select coalesce(status, '-') as status, count(*), coalesce(sum(amount), 0) as total_amount
+from tiktok_payouts
+where paid_time >= timestamptz '2026-10-01 00:00+07' and paid_time < timestamptz '2026-12-01 00:00+07'
+group by 1 order by 1;
+
+rollback;
+```
+
+How to read it. "Before release B" means before 0068 was applied; on a database that already has
+release B and a posting run, sections 1 and 2 show journals, and that is expected.
+
+| Query | Expect | If not |
+|---|---|---|
+| 0 | before B: `2026-12-01`; after B: `2026-10-01`. `owner` = the user in `migrator.env` | another owner: 0068 would fail and the deploy stops (§3.3) |
+| 1 | before the funding release (S4): no row with `kind = 'system'` | stop: S4's version bumps would repost them (§4.2) |
+| 2 | before B: `journals_oct_nov` 0 and `opening_journals` 0 (0068 refuses otherwise) | reverse or remove them first; `manual_from_dec_not_reversed` > 0 is P2 |
+| 3 | any number | non-zero stock or money goes into the 1 Oct contribution (§5) |
+| 4a, 4b | any number | they post through §4.3 and §4.4; check the totals against the owner's own records |
+| 5 | any number | each stays "Belum dipilih" until picked (§15 #14) |
+| 6 | 0 in all three | the two method counts are covered by the backfill (`owner_personal`); a manual-order payment on 1-1201 must be corrected |
+| 7a, 7b | any number | work list for §15 #5, #6 and #7 |
 
 **P2. Practice journals.** Any manual journal dated in December 2026 made "for practice" becomes
 official: reverse each one (Jurnal umum, "Balik jurnal", reason "Latihan sebelum buku resmi") before
