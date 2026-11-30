@@ -3,14 +3,13 @@ import { and, eq, sql } from "drizzle-orm";
 import { describe, expect, test } from "vitest";
 import { deleteRecordAttachmentsForTest, testDb, withRollback, withTriggerDisabled } from "@ammari/db/test-utils";
 import { insertStaffUser } from "@ammari/db/test-fixtures";
-import { auditLog, businessExpenses, privateFiles, purchases, staffUsers, supplierPayments, suppliers, type PrivateFilePurpose } from "@ammari/db/schema";
+import { auditLog, businessExpenses, privateFiles, staffUsers, type PrivateFilePurpose } from "@ammari/db/schema";
 import { ActionError, FieldError } from "@/lib/errors";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { privateFileValues } from "@/lib/supplier-payments/payment-records";
 import type { StoredPrivateFile } from "@/lib/supplier-payments/store-upload";
 import {
   findExpenseByNo,
-  findProofHashUses,
   listBusinessExpenses,
   normalizeExpenseInput,
   recordBusinessExpense,
@@ -209,49 +208,6 @@ describe("voidBusinessExpense", () => {
   });
 });
 
-describe("findProofHashUses", () => {
-  test("finds non-voided expenses (and supplier payments only when asked) with the same upload", async () => {
-    await withRollback(async (tx) => {
-      const staff = await insertStaffUser(tx);
-      const hash = sha(randomUUID());
-      const first = await recordBusinessExpense(expense(), storedFile("expense_proof", hash), staff.id, tx);
-      const voided = await recordBusinessExpense(expense({ category: "rent", method: "transfer" }), storedFile("expense_proof", hash), staff.id, tx);
-      await voidBusinessExpense(voided.id, "dobel", staff.id, tx);
-
-      expect(await findProofHashUses(hash, { includeSupplierPayments: false }, tx)).toEqual([first.expenseNo]);
-      expect(await findProofHashUses(sha("never uploaded"), { includeSupplierPayments: true }, tx)).toEqual([]);
-
-      // The same bytes as a supplier payment proof: listed only when asked, and never once voided.
-      const [paymentFile] = await tx.insert(privateFiles).values(privateFileValues(storedFile("payment_proof", hash), staff.id)).returning();
-      const [purchaseSupplier] = await tx.insert(suppliers).values({ name: `Supplier Bukti ${randomUUID().slice(0, 8)}` }).returning();
-      const [purchase] = await tx
-        .insert(purchases)
-        .values({ purchaseNo: `PO-209901-${randomUUID().slice(0, 3)}`, supplierId: purchaseSupplier!.id, orderedAt: "2026-10-01", createdByStaffUserId: staff.id })
-        .returning();
-      const [payment] = await tx
-        .insert(supplierPayments)
-        .values({
-          paymentNo: "BYR-209901-001",
-          targetType: "purchase",
-          purchaseId: purchase!.id,
-          supplierId: purchaseSupplier!.id,
-          supplierName: purchaseSupplier!.name,
-          paidAt: "2026-10-02",
-          amount: 1000,
-          method: "transfer",
-          proofFileId: paymentFile!.id,
-          recordedByStaffUserId: staff.id,
-        })
-        .returning();
-      expect(await findProofHashUses(hash, { includeSupplierPayments: false }, tx)).toEqual([first.expenseNo]);
-      expect((await findProofHashUses(hash, { includeSupplierPayments: true }, tx)).sort()).toEqual([first.expenseNo, "BYR-209901-001"].sort());
-      await tx.update(supplierPayments).set({ voidedAt: new Date(), voidedByStaffUserId: staff.id, voidReason: "dobel" }).where(eq(supplierPayments.id, payment!.id));
-      expect(await findProofHashUses(hash, { includeSupplierPayments: true }, tx)).toEqual([first.expenseNo]);
-      expect(await findProofHashUses("not-a-hash", { includeSupplierPayments: true }, tx)).toEqual([]);
-    });
-  });
-});
-
 describe("listBusinessExpenses", () => {
   test("filters by month, group, category and search; voided rows only on request; total of the non-voided", async () => {
     await withRollback(async (tx) => {
@@ -266,7 +222,7 @@ describe("listBusinessExpenses", () => {
       // Newest payment date first.
       expect(september.rows.map((row) => row.id)).toEqual([ad.id, salary.id]);
       expect(september.total).toBe(3_500_000);
-      expect(september.rows[0]).toMatchObject({ recordedByName: "Test Staff", proof: { contentType: "image/jpeg" } });
+      expect(september.rows[0]).toMatchObject({ recordedByName: "Test Staff", attachmentCount: 1 });
 
       const withVoided = await listBusinessExpenses({ month: "2026-09", showVoided: true }, undefined, undefined, tx);
       expect(withVoided.rows.map((row) => row.id)).toEqual([ad.id, voided.id, salary.id]);

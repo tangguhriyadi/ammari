@@ -1,13 +1,12 @@
 import "server-only";
-import { and, asc, count, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
-import { alias, unionAll } from "drizzle-orm/pg-core";
+import { and, count, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import {
   businessExpenses,
   expenseCategories,
   expenseItems,
   privateFiles,
   staffUsers,
-  supplierPayments,
   type BusinessExpenseCategory,
   type BusinessExpenseMethod,
   type ChannelId,
@@ -21,9 +20,10 @@ import { nextDocumentNumber } from "@/lib/documents/document-number";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { mapPaidFromWriteError } from "@/lib/paid-from/db-errors";
 import { paidFromProblem, type PaidFromFilter } from "@/lib/paid-from/rules";
+import { activeAttachmentCount } from "@/lib/attachments/queries";
 import { insertRecordAttachment } from "@/lib/attachments/records";
 import { DEFAULT_PROOF_DESCRIPTION } from "@/lib/attachments/rules";
-import { privateFileValues, type PrivateFileRef } from "@/lib/supplier-payments/payment-records";
+import { privateFileValues } from "@/lib/supplier-payments/payment-records";
 import type { StoredPrivateFile } from "@/lib/supplier-payments/store-upload";
 import type { ExpenseCategoryRule } from "@/lib/expense-categories/catalog";
 import { lockSelectableExpenseCategoryAndItem } from "@/lib/expense-categories/queries";
@@ -204,29 +204,6 @@ export async function findExpenseByNo(expenseNo: string, db: Database = defaultD
   return row ? { kind: row.kind, month: row.expenseDate.slice(0, 7) } : null;
 }
 
-/** The soft duplicate-proof warning (plan §5 step 4): document numbers whose non-voided record
- * was uploaded with exactly these bytes. Supplier payments only for a viewer who may see them
- * (supplier_payments.manage). Advisory; never blocks. */
-export async function findProofHashUses(
-  originalSha256: string,
-  { includeSupplierPayments }: { includeSupplierPayments: boolean },
-  db: Database = defaultDb,
-): Promise<string[]> {
-  if (!/^[0-9a-f]{64}$/.test(originalSha256)) return [];
-  const expenses = db
-    .select({ no: businessExpenses.expenseNo })
-    .from(businessExpenses)
-    .innerJoin(privateFiles, eq(privateFiles.id, businessExpenses.proofFileId))
-    .where(and(eq(privateFiles.originalSha256, originalSha256), isNull(businessExpenses.voidedAt)));
-  const payments = db
-    .select({ no: supplierPayments.paymentNo })
-    .from(supplierPayments)
-    .innerJoin(privateFiles, eq(privateFiles.id, supplierPayments.proofFileId))
-    .where(and(eq(privateFiles.originalSha256, originalSha256), isNull(supplierPayments.voidedAt)));
-  const rows = await (includeSupplierPayments ? unionAll(expenses, payments) : expenses).orderBy(asc(sql`1`)).limit(5);
-  return rows.map((row) => row.no);
-}
-
 export interface BusinessExpenseFilters {
   /** "YYYY-MM", always set: the list is per month (owner answer Q3)... */
   month: string;
@@ -260,7 +237,8 @@ export interface BusinessExpenseRow {
   itemName: string | null;
   recordedByName: string | null;
   createdAt: Date;
-  proof: PrivateFileRef;
+  /** Active attachments (record_attachments), for the lists' paperclip count. */
+  attachmentCount: number;
   voidedAt: Date | null;
   voidedByName: string | null;
   voidReason: string | null;
@@ -318,9 +296,21 @@ export async function listBusinessExpenses(
   ]);
   const pagination = resolvePagination({ rawPage, rawPerPage, totalCount: countRow?.totalCount ?? 0 });
 
+  const rows = await selectExpenseRows(db)
+    .where(listWhere)
+    // Backed by business_expenses_expense_date_created_at_idx (backward scan); expense_no breaks ties.
+    .orderBy(desc(businessExpenses.expenseDate), desc(businessExpenses.createdAt), desc(businessExpenses.expenseNo))
+    .limit(pagination.limit)
+    .offset(pagination.offset);
+
+  return { rows, pagination, total: Number(totalRow?.total ?? 0) };
+}
+
+/** The select both the list and the detail page read. */
+function selectExpenseRows(db: Database) {
   const recordedBy = alias(staffUsers, "recorded_by");
   const voidedBy = alias(staffUsers, "voided_by");
-  const rows = await db
+  return db
     .select({
       id: businessExpenses.id,
       expenseNo: businessExpenses.expenseNo,
@@ -336,30 +326,27 @@ export async function listBusinessExpenses(
       itemName: sql<string | null>`${expenseItems.name}::text`,
       recordedByName: recordedBy.name,
       createdAt: businessExpenses.createdAt,
-      fileId: privateFiles.id,
-      fileContentType: privateFiles.contentType,
-      fileName: privateFiles.originalFilename,
+      attachmentCount: activeAttachmentCount("business_expense", sql`"business_expenses"."id"`),
       voidedAt: businessExpenses.voidedAt,
       voidedByName: voidedBy.name,
       voidReason: businessExpenses.voidReason,
     })
     .from(businessExpenses)
-    .innerJoin(privateFiles, eq(privateFiles.id, businessExpenses.proofFileId))
     .leftJoin(expenseItems, eq(expenseItems.id, businessExpenses.itemId))
     .leftJoin(recordedBy, eq(recordedBy.id, businessExpenses.recordedByStaffUserId))
     .leftJoin(voidedBy, eq(voidedBy.id, businessExpenses.voidedByStaffUserId))
-    .where(listWhere)
-    // Backed by business_expenses_expense_date_created_at_idx (backward scan); expense_no breaks ties.
-    .orderBy(desc(businessExpenses.expenseDate), desc(businessExpenses.createdAt), desc(businessExpenses.expenseNo))
-    .limit(pagination.limit)
-    .offset(pagination.offset);
+    .$dynamic();
+}
 
-  return {
-    rows: rows.map(({ fileId, fileContentType, fileName, ...row }) => ({
-      ...row,
-      proof: { id: fileId, contentType: fileContentType, originalFilename: fileName },
-    })),
-    pagination,
-    total: Number(totalRow?.total ?? 0),
-  };
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** One expense for its detail page (voided ones too), with its category's kind (which picks the menu,
+ * Biaya or Iklan), or null for a malformed or unknown id. */
+export async function getBusinessExpense(expenseId: string, db: Database = defaultDb): Promise<(BusinessExpenseRow & { kind: ExpenseCategoryKind }) | null> {
+  if (!UUID_PATTERN.test(expenseId)) return null;
+  const [row] = await selectExpenseRows(db).where(eq(businessExpenses.id, expenseId)).limit(1);
+  if (!row) return null;
+  const [category] = await db.select({ kind: expenseCategories.kind }).from(expenseCategories).where(eq(expenseCategories.code, row.category)).limit(1);
+  if (!category) throw new Error(`expense ${row.expenseNo} has an unknown category`);
+  return { ...row, kind: category.kind };
 }

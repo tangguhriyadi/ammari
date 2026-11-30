@@ -3,49 +3,17 @@
 import { useEffect, useRef, useState } from "react";
 import { FileText, Loader2 } from "lucide-react";
 import { Button, Label } from "@ammari/ui";
-import { downscaleImageForUpload } from "@/lib/products/client-image-resize";
-import { PRIVATE_UPLOAD_ACCEPT, PRIVATE_UPLOAD_MAX_INPUT_BYTES, PROOF_MESSAGES } from "@/lib/supplier-payments/messages";
+import { clientFileError, formatFileSize, preparePrivateFile, type PreparedFile } from "@/components/attachments/prepare-upload";
+import { PRIVATE_UPLOAD_ACCEPT } from "@/lib/supplier-payments/messages";
 
 // The picker for a private upload: a payment proof or a supplier nota
 // (docs/plans/purchase-payments.md §6, §9). Phone first: no `capture` attribute, so the phone
 // offers the camera AND the gallery, and the accept list makes iOS hand over a HEIC photo as JPEG.
-// A photo is downscaled in the browser first (client-image-resize.ts, 2400 px) so it crosses the
-// network quickly; the server still re-validates and re-encodes everything from the bytes.
+// The checks and the downscale are components/attachments/prepare-upload.ts.
 
-export interface PreparedUpload {
-  file: File;
-  /** sha256 of exactly the bytes that will be uploaded, for the duplicate-proof warning; null
-   * when the browser has no WebCrypto (a plain-http LAN address). */
-  sha256: string | null;
-  isPdf: boolean;
+export interface PreparedUpload extends PreparedFile {
   /** A local blob: URL for the photo thumbnail (null for a PDF); revoked when replaced. */
   previewUrl: string | null;
-}
-
-const ACCEPTED_TYPES = new Set(PRIVATE_UPLOAD_ACCEPT.split(","));
-
-/** Immediate feedback for the common cases. Never the real guard (the server sniffs the bytes). */
-function clientError(file: File): string | null {
-  if (/^image\/hei[cf]/.test(file.type) || /\.hei[cf]$/i.test(file.name)) return PROOF_MESSAGES.heic;
-  if (file.size === 0) return PROOF_MESSAGES.unreadable;
-  if (file.size > PRIVATE_UPLOAD_MAX_INPUT_BYTES) return PROOF_MESSAGES.tooLarge;
-  // An empty type (some Android file managers) is left for the server to decide.
-  if (file.type !== "" && !ACCEPTED_TYPES.has(file.type)) return PROOF_MESSAGES.unsupported;
-  return null;
-}
-
-async function sha256Hex(file: File): Promise<string | null> {
-  if (typeof crypto === "undefined" || !crypto.subtle) return null;
-  try {
-    const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  } catch {
-    return null;
-  }
-}
-
-function formatSize(bytes: number): string {
-  return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 export function PrivateFileField({
@@ -79,7 +47,7 @@ export function PrivateFileField({
   }, [previewUrl]);
 
   async function handleFile(file: File) {
-    const refusal = clientError(file);
+    const refusal = clientFileError(file);
     if (refusal) {
       setLocalError(refusal);
       onChange(null);
@@ -89,9 +57,8 @@ export function PrivateFileField({
     setProcessing(true);
     onProcessingChange?.(true);
     try {
-      const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
-      const prepared = isPdf ? file : (await downscaleImageForUpload(file)).file;
-      onChange({ file: prepared, sha256: await sha256Hex(prepared), isPdf, previewUrl: isPdf ? null : URL.createObjectURL(prepared) });
+      const prepared = await preparePrivateFile(file);
+      onChange({ ...prepared, previewUrl: prepared.isPdf ? null : URL.createObjectURL(prepared.file) });
     } finally {
       setProcessing(false);
       onProcessingChange?.(false);
@@ -136,7 +103,7 @@ export function PrivateFileField({
           )}
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium text-neutral-900">{value.file.name}</p>
-            <p className="text-sm text-neutral-600">{formatSize(value.file.size)}</p>
+            <p className="text-sm text-neutral-600">{formatFileSize(value.file.size)}</p>
           </div>
         </div>
       )}

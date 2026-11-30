@@ -30,7 +30,7 @@ vi.mock("@/lib/expense-categories/queries", async () => {
   return { getSelectableExpenseCategoryAndItem: selectMock };
 });
 
-const { findExpenseProofDuplicatesAction, recordBusinessExpenseAction, voidBusinessExpenseAction } = await import("./actions");
+const { addExpenseAttachmentAction, findExpenseProofDuplicatesAction, recordBusinessExpenseAction, voidBusinessExpenseAction } = await import("./actions");
 
 // docs/plans/growth.md §7: every expense action re-checks ads_expenses.manage + finance.view_profit
 // on the server, and refuses bad input before touching storage. (The write paths are covered
@@ -58,7 +58,20 @@ function recordForm(overrides: Record<string, string | File | null> = {}): FormD
     channelId: "shopee",
     campaign: "",
     note: "",
+    description: "Struk pembayaran",
     proof: new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], "bukti.jpg", { type: "image/jpeg" }),
+    ...overrides,
+  };
+  const formData = new FormData();
+  for (const [key, value] of Object.entries(values)) if (value !== null) formData.set(key, value);
+  return formData;
+}
+
+function addForm(overrides: Record<string, string | File | null> = {}): FormData {
+  const values: Record<string, string | File | null> = {
+    expenseId: "22222222-2222-4222-8222-222222222222",
+    description: "Struk pembayaran",
+    file: new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], "bukti.jpg", { type: "image/jpeg" }),
     ...overrides,
   };
   const formData = new FormData();
@@ -81,6 +94,14 @@ describe("permissions", () => {
     await expect(findExpenseProofDuplicatesAction({ sha256: "a".repeat(64) })).rejects.toThrow();
   });
 
+  test("adding an attachment needs the same two keys", async () => {
+    getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions(["finance.view_profit", "supplier_payments.manage"]));
+    await expect(addExpenseAttachmentAction(addForm())).rejects.toThrow();
+    getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions(["ads_expenses.manage"]));
+    await expect(addExpenseAttachmentAction(addForm())).rejects.toThrow();
+    expect(storePrivateUploadMock).not.toHaveBeenCalled();
+  });
+
   test("an unauthenticated session is rejected", async () => {
     getStaffSessionMock.mockResolvedValueOnce(null);
     await expect(recordBusinessExpenseAction(recordForm())).rejects.toThrow();
@@ -88,12 +109,31 @@ describe("permissions", () => {
 });
 
 describe("input validation, before any storage call", () => {
+  test("each file needs a description of 3-200 characters, refused before storage", async () => {
+    getStaffSessionMock.mockResolvedValue(sessionWithPermissions(EXPENSE_KEYS));
+    const message = "Keterangan lampiran 3 sampai 200 karakter.";
+    for (const description of [null, "  ab  ", "a".repeat(201)]) {
+      expect(await recordBusinessExpenseAction(recordForm({ description }))).toEqual({ ok: false, error: message, fieldErrors: { description: message } });
+      expect(await addExpenseAttachmentAction(addForm({ description }))).toEqual({ ok: false, error: message, fieldErrors: { description: message } });
+    }
+    expect(storePrivateUploadMock).not.toHaveBeenCalled();
+  });
+
+  test("adding an attachment needs a known-looking expense and a file within 10 MB", async () => {
+    getStaffSessionMock.mockResolvedValue(sessionWithPermissions(EXPENSE_KEYS));
+    expect(await addExpenseAttachmentAction(addForm({ expenseId: "bukan-id" }))).toMatchObject({ ok: false, error: "Biaya tidak ditemukan." });
+    expect(await addExpenseAttachmentAction(addForm({ file: null }))).toMatchObject({ ok: false, fieldErrors: { file: "Lampiran wajib diisi, minimal 1 file." } });
+    const big = new File([new Uint8Array(10 * 1024 * 1024 + 1)], "besar.jpg", { type: "image/jpeg" });
+    expect(await addExpenseAttachmentAction(addForm({ file: big }))).toMatchObject({ ok: false, error: "Ukuran file maksimal 10 MB." });
+    expect(storePrivateUploadMock).not.toHaveBeenCalled();
+  });
+
   test("the proof is required, and a file over 10 MB is refused unread", async () => {
     getStaffSessionMock.mockResolvedValue(sessionWithPermissions(EXPENSE_KEYS));
     expect(await recordBusinessExpenseAction(recordForm({ proof: null }))).toEqual({
       ok: false,
-      error: "Bukti bayar wajib diunggah.",
-      fieldErrors: { proof: "Bukti bayar wajib diunggah." },
+      error: "Lampiran wajib diisi, minimal 1 file.",
+      fieldErrors: { proof: "Lampiran wajib diisi, minimal 1 file." },
     });
     const big = new File([new Uint8Array(10 * 1024 * 1024 + 1)], "besar.jpg", { type: "image/jpeg" });
     expect(await recordBusinessExpenseAction(recordForm({ proof: big }))).toMatchObject({ ok: false, error: "Ukuran file maksimal 10 MB." });

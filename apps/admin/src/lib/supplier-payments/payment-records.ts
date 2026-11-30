@@ -252,18 +252,3 @@ export async function listSupplierPayments(target: SQL, db: Database = defaultDb
     proof: { id: fileId, contentType: fileContentType, originalFilename: fileName },
   }));
 }
-
-/** §8 step 4, the soft duplicate-proof warning: the payment numbers whose (non-voided) proof was
- * uploaded with exactly these bytes, on any target. Read-only and advisory; never blocks a
- * payment. */
-export async function findPaymentsWithProofHash(originalSha256: string, db: Database = defaultDb): Promise<string[]> {
-  if (!/^[0-9a-f]{64}$/.test(originalSha256)) return [];
-  const rows = await db
-    .select({ paymentNo: supplierPayments.paymentNo })
-    .from(supplierPayments)
-    .innerJoin(privateFiles, eq(privateFiles.id, supplierPayments.proofFileId))
-    .where(and(eq(privateFiles.originalSha256, originalSha256), isNull(supplierPayments.voidedAt)))
-    .orderBy(asc(supplierPayments.paymentNo))
-    .limit(5);
-  return rows.map((row) => row.paymentNo);
-}

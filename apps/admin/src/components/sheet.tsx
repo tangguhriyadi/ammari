@@ -8,13 +8,15 @@ export interface SheetProps {
   onOpenChange: (open: boolean) => void;
   title: string;
   children: ReactNode;
+  /** While true (a submit in flight) Escape, the backdrop and "Tutup" do nothing. */
+  locked?: boolean;
 }
 
 /** A bottom-anchored sheet built on native `<dialog>` — same focus-trap/Escape/backdrop
  * mechanics as @ammari/ui's Dialog, with bottom-sheet positioning instead of a centered card.
- * Used for "Lainnya" (overflow nav) and the mobile account menu — admin-shell-specific chrome,
- * not a shared design-system primitive. */
-export function Sheet({ open, onOpenChange, title, children }: SheetProps) {
+ * Used for "Lainnya" (overflow nav), the mobile account menu and voiding an attachment —
+ * admin-specific, not a shared design-system primitive. */
+export function Sheet({ open, onOpenChange, title, children, locked = false }: SheetProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -34,9 +36,19 @@ export function Sheet({ open, onOpenChange, title, children }: SheetProps) {
         "pb-[env(safe-area-inset-bottom)] [&::backdrop]:bg-black/40"
       }
       onClose={() => onOpenChange(false)}
-      onCancel={() => onOpenChange(false)}
+      // Escape's "cancel" is cancelable: prevented while locked, so the native dialog never closes
+      // while `open` stays true (the same guard as @ammari/ui's Dialog).
+      onCancel={(event) => {
+        // Not a child's bubbling "cancel" (a dismissed file picker), as in @ammari/ui's Dialog.
+        if (event.target !== event.currentTarget) return;
+        if (locked) {
+          event.preventDefault();
+          return;
+        }
+        onOpenChange(false);
+      }}
       onClick={(event) => {
-        if (event.target === dialogRef.current) onOpenChange(false);
+        if (event.target === dialogRef.current && !locked) onOpenChange(false);
       }}
     >
       {/* Stops a backdrop click's propagation so the handler above doesn't treat content clicks
@@ -49,6 +61,7 @@ export function Sheet({ open, onOpenChange, title, children }: SheetProps) {
           <button
             type="button"
             aria-label="Tutup"
+            disabled={locked}
             onClick={() => onOpenChange(false)}
             className="flex size-11 items-center justify-center rounded-md text-neutral-600 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
           >

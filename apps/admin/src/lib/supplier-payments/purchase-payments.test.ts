@@ -21,7 +21,7 @@ import {
   voidPurchaseAttachment,
   type RecordPurchasePaymentInput,
 } from "./purchase-payments";
-import { findPaymentsWithProofHash, voidSupplierPayment } from "./payment-records";
+import { voidSupplierPayment } from "./payment-records";
 import { changeSupplierPaymentPaidFrom } from "@/lib/paid-from/change";
 import { PAID_FROM_MESSAGES } from "@/lib/paid-from/rules";
 import { purchaseTagihan } from "./status";
@@ -388,20 +388,6 @@ describe("purchase attachments (nota)", () => {
       const { staff, purchase } = await purchaseFixture(tx);
       await expect(attachPurchaseInvoice({ purchaseId: purchase.id }, storedFile("payment_proof"), staff.id, tx)).rejects.toThrow("expected a purchase_invoice");
       await expect(recordPurchasePayment(pay(purchase.id, 1), storedFile("purchase_invoice"), staff.id, tx)).rejects.toThrow("expected a payment_proof");
-    });
-  });
-});
-
-describe("findPaymentsWithProofHash (duplicate-proof warning)", () => {
-  test("names non-voided payments whose proof had the same original bytes", async () => {
-    await withRollback(async (tx) => {
-      const { staff, purchase } = await purchaseFixture(tx);
-      const hash = sha(`same-photo-${randomUUID()}`);
-      const { payment } = await recordPurchasePayment(pay(purchase.id, 100), storedFile("payment_proof", hash), staff.id, tx);
-      expect(await findPaymentsWithProofHash(hash, tx)).toEqual([payment.paymentNo]);
-      await voidSupplierPayment(payment.id, "Dobel", staff.id, tx);
-      expect(await findPaymentsWithProofHash(hash, tx)).toEqual([]);
-      expect(await findPaymentsWithProofHash("not-a-hash", tx)).toEqual([]);
     });
   });
 });

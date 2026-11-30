@@ -56,6 +56,9 @@ export function Dialog({
       // and merely skipping our own onOpenChange call (that would leave the native <dialog>
       // closed while `open` stays true, desyncing the next render's showModal() call).
       onCancel={(event) => {
+        // A file input inside fires its own bubbling "cancel" when its picker is dismissed without a
+        // choice: that must not close the form.
+        if (event.target !== event.currentTarget) return;
         if (loading) {
           event.preventDefault();
           return;

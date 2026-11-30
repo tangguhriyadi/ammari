@@ -1,6 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import sharp from "sharp";
+import { addAttachmentFiles } from "./helpers/attachments";
 import { loginAs } from "./helpers/login";
 import { choosePaidFrom } from "./helpers/paid-from";
 import { createPurchase, createSupplier } from "./helpers/purchase";
@@ -94,8 +95,7 @@ for (const layout of LAYOUTS) {
         await dialog.getByLabel("Jumlah").fill(entry.amount);
         await dialog.getByLabel("Metode").selectOption(entry.method);
         await dialog.getByLabel("Catatan").fill(`${marker} ${index}`);
-        await dialog.locator('input[type="file"]').setInputFiles({ name: `bukti-${index}.jpg`, mimeType: "image/jpeg", buffer: await photo() });
-        await expect(dialog.getByTestId("private-file-selected")).toContainText(`bukti-${index}.jpg`);
+        await addAttachmentFiles(dialog, [{ name: `bukti-${index}.jpg`, mimeType: "image/jpeg", buffer: await photo() }]);
         if (index === 0) {
           // No preselection, and saving without a choice is refused.
           await expect(dialog.getByRole("radio", { checked: true })).toHaveCount(0);

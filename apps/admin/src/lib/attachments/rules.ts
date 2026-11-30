@@ -1,34 +1,17 @@
-import {
-  RECORD_ATTACHMENT_DESCRIPTION_MAX,
-  RECORD_ATTACHMENT_DESCRIPTION_MIN,
-  RECORD_ATTACHMENT_FILE_PURPOSES,
-  RECORD_ATTACHMENT_MAX_ACTIVE,
-  RECORD_ATTACHMENT_VOID_REASON_MAX,
-  RECORD_ATTACHMENT_VOID_REASON_MIN,
-  type RecordAttachmentTargetType,
-} from "@ammari/db/schema";
+import { RECORD_ATTACHMENT_FILE_PURPOSES, RECORD_ATTACHMENT_MAX_ACTIVE, type RecordAttachmentTargetType } from "@ammari/db/schema";
 import type { PermissionKey } from "@ammari/db/rbac";
 import { FieldError } from "@/lib/errors";
+import { ATTACHMENT_MESSAGES, descriptionProblem, voidReasonProblem } from "./form-rules";
+
+export { ATTACHMENT_MESSAGES } from "./form-rules";
 
 // Attachments with descriptions: the pure rules (docs/plans/books-from-october.md §6.2, §8; session S7).
 // The database (migration 0069) is the backstop for every one of them; these give the form its
-// Indonesian message first. No em dash in user-facing text.
+// Indonesian message first. The messages and the text checks live in form-rules.ts, which the
+// uploader shares.
 
-export const ATTACHMENT_MESSAGES = {
-  required: "Lampiran wajib diisi, minimal 1 file.",
-  tooMany: `Maksimal ${RECORD_ATTACHMENT_MAX_ACTIVE} lampiran per catatan.`,
-  description: `Keterangan lampiran ${RECORD_ATTACHMENT_DESCRIPTION_MIN} sampai ${RECORD_ATTACHMENT_DESCRIPTION_MAX} karakter.`,
-  reasonRequired: "Alasan pembatalan wajib diisi.",
-  reasonLength: `Alasan pembatalan ${RECORD_ATTACHMENT_VOID_REASON_MIN} sampai ${RECORD_ATTACHMENT_VOID_REASON_MAX} karakter.`,
-  lastActive: "Lampiran terakhir tidak bisa dibatalkan. Tambahkan lampiran pengganti dulu.",
-  notFound: "Lampiran tidak ditemukan.",
-  recordNotFound: "Catatan tidak ditemukan.",
-  alreadyVoided: "Lampiran ini sudah dibatalkan.",
-  targetNotAllowed: "Catatan ini tidak bisa diberi lampiran.",
-} as const;
-
-/** Attachment #1 of a record created through a form that has no description field yet (S8/S9 add one),
- * and of every proof 0069 backfilled (B10). Editable later. */
+/** Attachment #1 of a record created through a form that has no description field yet (the payment
+ * forms, until S9; the expense forms ask for one since S8), and of every proof 0069 backfilled (B10). Editable later. */
 export const DEFAULT_PROOF_DESCRIPTION = "Bukti bayar";
 /** The 1 Oct in-kind contribution's file (opening-balance.ts) until S9's uploader asks for a description. */
 export const DEFAULT_CONTRIBUTION_DESCRIPTION = "Bukti setoran modal barang";
@@ -67,21 +50,16 @@ export function keepsOneAttachment(type: RecordAttachmentTargetType): boolean {
 
 /** Trimmed, 3-200 characters (B9). */
 export function normalizeAttachmentDescription(description: string, field = "description"): string {
-  const trimmed = description.trim();
-  if (trimmed.length < RECORD_ATTACHMENT_DESCRIPTION_MIN || trimmed.length > RECORD_ATTACHMENT_DESCRIPTION_MAX) {
-    throw new FieldError(field, ATTACHMENT_MESSAGES.description);
-  }
-  return trimmed;
+  const problem = descriptionProblem(description);
+  if (problem) throw new FieldError(field, problem);
+  return description.trim();
 }
 
 /** Trimmed, 3-500 characters. */
 export function normalizeAttachmentVoidReason(reason: string): string {
-  const trimmed = reason.trim();
-  if (trimmed === "") throw new FieldError("reason", ATTACHMENT_MESSAGES.reasonRequired);
-  if (trimmed.length < RECORD_ATTACHMENT_VOID_REASON_MIN || trimmed.length > RECORD_ATTACHMENT_VOID_REASON_MAX) {
-    throw new FieldError("reason", ATTACHMENT_MESSAGES.reasonLength);
-  }
-  return trimmed;
+  const problem = voidReasonProblem(reason);
+  if (problem) throw new FieldError("reason", problem);
+  return reason.trim();
 }
 
 /** How many files a create form may carry: 1-10 for a money-out record, 0-10 for a purchase's notas. */

@@ -108,6 +108,6 @@ describe("input validation, before any database or storage call", () => {
 
   test("a malformed hash finds nothing instead of querying", async () => {
     getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions(PAYMENT_KEYS));
-    expect(await findDuplicateProofAction({ sha256: "zz" })).toEqual({ ok: true, data: { paymentNos: [] } });
+    expect(await findDuplicateProofAction({ sha256: "zz" })).toEqual({ ok: true, data: { documentNos: [] } });
   });
 });

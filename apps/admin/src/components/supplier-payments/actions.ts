@@ -4,7 +4,8 @@ import { z } from "zod";
 import { requireAllPermissions } from "@/lib/auth/require-all-permissions";
 import { runAction, type ActionResult } from "@/lib/action-result";
 import { revalidateAdmin } from "@/lib/admin-revalidate";
-import { findPaymentsWithProofHash, MAX_REASON_LENGTH, PAYMENT_MESSAGES, voidSupplierPayment } from "@/lib/supplier-payments/payment-records";
+import { findAttachmentHashUses } from "@/lib/attachments/duplicates";
+import { MAX_REASON_LENGTH, PAYMENT_MESSAGES, voidSupplierPayment } from "@/lib/supplier-payments/payment-records";
 
 // The supplier-payment actions that do not depend on what the payment settles
 // (docs/plans/purchase-payments.md §7, §8): voiding, and the duplicate-proof lookup. Both need
@@ -32,10 +33,12 @@ export async function voidSupplierPaymentAction(input: z.input<typeof voidSchema
   });
 }
 
-/** §8 step 4: advisory only. The hash is of the exact bytes the browser is about to upload. */
-export async function findDuplicateProofAction(input: { sha256: string }): Promise<ActionResult<{ paymentNos: string[] }>> {
-  await requireAllPermissions(PAYMENT_KEYS);
+/** §8 step 4: advisory only. The hash is of the exact bytes the browser is about to upload. Every
+ * attachment is looked at (books-from-october.md §6.1); a record is named only to a viewer who may
+ * open its files. */
+export async function findDuplicateProofAction(input: { sha256: string }): Promise<ActionResult<{ documentNos: string[] }>> {
+  const session = await requireAllPermissions(PAYMENT_KEYS);
   const parsed = z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/) }).safeParse(input);
-  if (!parsed.success) return { ok: true, data: { paymentNos: [] } };
-  return runAction(async () => ({ paymentNos: await findPaymentsWithProofHash(parsed.data.sha256) }));
+  if (!parsed.success) return { ok: true, data: { documentNos: [] } };
+  return runAction(async () => ({ documentNos: await findAttachmentHashUses(parsed.data.sha256, session.permissionKeys) }));
 }

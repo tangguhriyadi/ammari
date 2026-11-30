@@ -105,6 +105,9 @@ export const E2E_EXPENSES_CS_EMAIL = "expenses-cs@e2e.ammari.test";
 // the "Iklan" menu and the old /ads-expenses URLs, each on the predefined Keuangan role. Fresh
 // emails, clean OTP throttle.
 export const E2E_ADS_EMAIL = "ads@e2e.ammari.test";
+// attachments.spec.ts (docs/plans/books-from-october.md S8): multi-attachments on Biaya and Iklan,
+// one fresh Keuangan email per viewport, clean OTP throttle.
+export const E2E_ATTACHMENTS_EMAILS = { "390": "attachments-390@e2e.ammari.test", "1280": "attachments-1280@e2e.ammari.test" } as const;
 export const E2E_EXPENSE_REDIRECTS_EMAIL = "expense-redirects@e2e.ammari.test";
 // expense-categories.spec.ts (docs/plans/expense-master-data.md session S3): "Kategori Biaya" on
 // the predefined Keuangan role (ads_expenses.manage + finance.view_profit, owner answer D5), and a
@@ -712,6 +715,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   await ensureStaffFixture(E2E_EXPENSE_CATEGORIES_EMAIL, "E2E Kategori Biaya", "finance");
   await ensureStaffFixture(E2E_EXPENSE_CATEGORIES_CS_EMAIL, "E2E CS Kategori Biaya", "customer_service");
   await ensureStaffFixture(E2E_ADS_EMAIL, "E2E Iklan", "finance");
+  await ensureStaffFixture(E2E_ATTACHMENTS_EMAILS["390"], "E2E Lampiran 390", "finance");
+  await ensureStaffFixture(E2E_ATTACHMENTS_EMAILS["1280"], "E2E Lampiran 1280", "finance");
   await ensureStaffFixture(E2E_EXPENSE_REDIRECTS_EMAIL, "E2E Pengalihan Biaya", "finance");
 
   await ensureLimitedRole(E2E_PURCHASES_ROLE_KEY, [
@@ -1999,6 +2004,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
         E2E_EXPENSE_CATEGORIES_EMAIL,
         E2E_EXPENSE_CATEGORIES_CS_EMAIL,
         E2E_ADS_EMAIL,
+        E2E_ATTACHMENTS_EMAILS["390"],
+        E2E_ATTACHMENTS_EMAILS["1280"],
         E2E_EXPENSE_REDIRECTS_EMAIL,
         E2E_IMPORT_EMAIL,
         E2E_IMPORT_NO_FINANCE_EMAIL,

@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 import * as XLSX from "xlsx";
+import { addAttachmentFiles } from "./helpers/attachments";
 import { loginAs } from "./helpers/login";
 import { choosePaidFrom } from "./helpers/paid-from";
 import { E2E_EXPENSES_CS_EMAIL, E2E_EXPENSES_EMAIL, E2E_EXPENSE_SUMMARY_MONTH, E2E_ITEM_CATEGORY } from "./global-setup";
@@ -79,7 +80,7 @@ async function runExpenseFlow(page: Page, layout: Layout): Promise<void> {
   await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan biaya" }).click();
   await expect(dialog.getByText("Pilih kategori.")).toBeVisible();
-  await expect(dialog.getByText("Bukti bayar wajib diunggah.")).toBeVisible();
+  await expect(dialog.getByText("Lampiran wajib diisi, minimal 1 file.")).toBeVisible();
 
   // 2. Packaging: an operating cost, no channel and no campaign.
   await dialog.getByLabel("Kategori").selectOption("packaging");
@@ -88,8 +89,7 @@ async function runExpenseFlow(page: Page, layout: Layout): Promise<void> {
   await dialog.getByLabel("Jumlah").fill("750.000");
   await dialog.getByLabel("Metode").selectOption("cash");
   await dialog.getByLabel("Catatan").fill(`Kardus ${marker}`);
-  await dialog.locator('input[type="file"]').setInputFiles({ name: `kardus-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(1) });
-  await expect(dialog.getByTestId("private-file-selected")).toContainText(`kardus-${marker}.jpg`);
+  await addAttachmentFiles(dialog, [{ name: `kardus-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(1) }]);
   await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan biaya" }).click();
   await expect(page.getByRole("status")).toContainText(/Biaya BYA-\d{6}-\d{3} dicatat\./, { timeout: 15_000 });
@@ -110,7 +110,7 @@ async function runExpenseFlow(page: Page, layout: Layout): Promise<void> {
   await dialog.getByLabel("Kategori").selectOption("other");
   await dialog.getByLabel("Jumlah").fill("120.000");
   await dialog.getByLabel("Metode").selectOption("cash");
-  await dialog.locator('input[type="file"]').setInputFiles({ name: `servis-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(2) });
+  await addAttachmentFiles(dialog, [{ name: `servis-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(2) }]);
   await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan biaya" }).click();
   await expect(dialog.getByText("Untuk kategori Lainnya, tulis di catatan biaya apa ini.")).toBeVisible();
@@ -127,21 +127,19 @@ async function runExpenseFlow(page: Page, layout: Layout): Promise<void> {
   await expect(page.getByText("Belum ada biaya iklan", { exact: true })).toBeVisible();
   await expect(page.locator(layout.row).filter({ hasText: marker })).toHaveCount(0);
 
-  // 5. The proof opens through the permission-checked route only.
+  // 5. The attachment opens from the expense's detail view, through the permission-checked route only.
   await search(page, marker);
-  const packagingRow = page.locator(layout.row).filter({ hasText: expenseNo! });
-  await packagingRow.getByRole("button", { name: /Lihat bukti/ }).click();
-  const viewer = page.getByRole("dialog", { name: `Bukti ${expenseNo}` });
-  const image = viewer.getByRole("img", { name: `Bukti ${expenseNo}` });
-  await expect(image).toBeVisible();
-  const proofSrc = await image.getAttribute("src");
+  await page.locator(layout.row).filter({ hasText: expenseNo! }).getByRole("link", { name: /1 lampiran/ }).click();
+  await expect(page.getByRole("heading", { level: 1, name: expenseNo! })).toBeVisible();
+  const proofSrc = await page.getByTestId("attachment").getByRole("link", { name: /Buka lampiran 1/ }).getAttribute("href");
   expect(proofSrc).toMatch(/^\/api\/private-files\/[0-9a-f-]{36}$/);
   const proofResponse = await page.request.get(proofSrc!);
   expect(proofResponse.status()).toBe(200);
   expect(proofResponse.headers()["content-type"]).toBe("image/jpeg");
-  // The proof is the expense's attachment #1 (record_attachments, books-from-october.md §6.1).
+  // The first file is the expense's attachment #1 (record_attachments, books-from-october.md §6.1).
   expect(proofResponse.headers()["content-disposition"]).toBe(`inline; filename="${expenseNo}-lampiran-1.jpg"`);
-  await viewer.getByRole("button", { name: "Tutup" }).click();
+  await search(page, marker);
+  const packagingRow = page.locator(layout.row).filter({ hasText: expenseNo! });
 
   // 6. Void with a reason: gone from the default list and the total, struck under "Tampilkan yang dibatalkan".
   await packagingRow.getByRole("button", { name: `Batalkan biaya ${expenseNo}` }).click();
@@ -191,8 +189,7 @@ async function runItemFlow(page: Page, layout: Layout): Promise<void> {
   await expect(item.locator("option")).toHaveText(["Pilih item", "Biteship Grow", "Claude"]);
   await expect(dialog.getByRole("link", { name: "Data Master Kategori Biaya (tab baru)" })).toHaveAttribute("href", `/expense-categories/${E2E_ITEM_CATEGORY.code}`);
   await expect(dialog.getByLabel("Jumlah")).toHaveValue("");
-  await dialog.locator('input[type="file"]').setInputFiles({ name: `langganan-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(3) });
-  await expect(dialog.getByTestId("private-file-selected")).toContainText(`langganan-${marker}.jpg`);
+  await addAttachmentFiles(dialog, [{ name: `langganan-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto(3) }]);
   await choosePaidFrom(dialog);
   await dialog.getByRole("button", { name: "Simpan biaya" }).click();
   await expect(dialog.getByText("Pilih item biaya.")).toBeVisible();

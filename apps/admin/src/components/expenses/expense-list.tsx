@@ -2,36 +2,21 @@ import { monthStartOf } from "@ammari/accounting";
 import { Badge, Card, CardList, EmptyState, TableContainer, TableHead, Td, Th, Tr } from "@ammari/ui";
 import { formatDate, formatDateTime, formatRupiah } from "@ammari/ui/lib";
 import type { BusinessExpenseRow } from "@/lib/expenses/records";
-import { expenseCategoryLabel, type ExpenseCategoryInfo } from "@/lib/expense-categories/catalog";
-import { EXPENSE_METHOD_LABELS, MARKETING_CHANNEL_LABELS, type ExpenseCategoryGroup, type MarketingChannelId } from "@/lib/expenses/labels";
+import type { ExpenseCategoryInfo } from "@/lib/expense-categories/catalog";
+import { EXPENSE_METHOD_LABELS, type ExpenseCategoryGroup } from "@/lib/expenses/labels";
+import { expenseMenuPath } from "@/lib/expenses/search-params";
+import { AttachmentCountLink } from "@/components/attachments/attachment-count-link";
 import { PaidFromValue } from "@/components/paid-from/paid-from-value";
-import { PrivateFileLink } from "@/components/supplier-payments/private-file-link";
 import { Struck, voidedLine } from "@/components/supplier-payments/payment-history";
 import { VoidRecordButton } from "@/components/supplier-payments/void-record-button";
 import { voidBusinessExpenseAction } from "./actions";
+import { categoryAndItem, marketingLine } from "./expense-labels";
 
 // The expense list of "Iklan" and "Biaya" (docs/plans/growth.md §6; expense-master-data.md §3.8): a card per expense on phones, a table on
 // tablet/desktop. Voided rows (shown only on request) stay struck through with "Dibatalkan" and
-// the reason. The page is gated by ads_expenses.manage + finance.view_profit, which is also what
-// opening a proof and voiding need, so every row gets both.
-
-function channelLabel(row: BusinessExpenseRow): string | null {
-  if (row.channelId === null) return null;
-  return MARKETING_CHANNEL_LABELS[row.channelId as MarketingChannelId] ?? row.channelId;
-}
-
-/** "Shopee · Promo 11.11", or null for an operating cost. */
-function marketingLine(row: BusinessExpenseRow): string | null {
-  const parts = [channelLabel(row), row.campaign].filter((part): part is string => Boolean(part));
-  return parts.length > 0 ? parts.join(" · ") : null;
-}
-
-/** "Langganan · Biteship Grow"; just the category for an expense without an item (every one
- * recorded before items existed, expense-master-data.md S4). Both are CURRENT names (D6). */
-function categoryAndItem(categories: readonly Pick<ExpenseCategoryInfo, "code" | "name">[], row: BusinessExpenseRow): string {
-  const category = expenseCategoryLabel(categories, row.category);
-  return row.itemName ? `${category} · ${row.itemName}` : category;
-}
+// the reason. Each row shows its attachment count, which opens its detail view (books-from-october.md
+// §7.2). The page is gated by ads_expenses.manage + finance.view_profit, which is also what opening an
+// attachment and voiding need.
 
 /** `categories` is the whole catalog (inactive included), so a past expense keeps its category's
  * current name. */
@@ -72,7 +57,9 @@ export function ExpenseList({
       showLabel={showLabel}
     />
   );
-  const proofCell = (row: BusinessExpenseRow) => <PrivateFileLink file={row.proof} label="Lihat bukti" title={`Bukti ${row.expenseNo}`} />;
+  const attachmentCell = (row: BusinessExpenseRow) => (
+    <AttachmentCountLink count={row.attachmentCount} href={`${expenseMenuPath(scope)}/${row.id}`} recordLabel={row.expenseNo} />
+  );
   const voidButton = (row: BusinessExpenseRow) =>
     row.voidedAt === null ? <VoidRecordButton kind="expense" id={row.id} label={row.expenseNo} voidAction={voidBusinessExpenseAction} /> : null;
 
@@ -110,7 +97,7 @@ export function ExpenseList({
                 </p>
                 {voided && <p className="text-sm text-neutral-700">{voidedLine(row)}</p>}
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  {proofCell(row)}
+                  {attachmentCell(row)}
                   {voidButton(row)}
                 </div>
               </Card>
@@ -128,7 +115,7 @@ export function ExpenseList({
           <Th>Metode</Th>
           <Th>Dibayar dari</Th>
           <Th>Dicatat oleh</Th>
-          <Th>Bukti</Th>
+          <Th>Lampiran</Th>
           <Th>Catatan</Th>
           <Th>Aksi</Th>
         </TableHead>
@@ -155,7 +142,7 @@ export function ExpenseList({
                   {row.recordedByName ?? "-"}
                   <span className="block text-sm text-neutral-600">{formatDateTime(row.createdAt)}</span>
                 </Td>
-                <Td>{proofCell(row)}</Td>
+                <Td>{attachmentCell(row)}</Td>
                 <Td className="max-w-64 text-neutral-700">
                   {row.note ?? (voided ? null : "-")}
                   {voided && <span className="block text-sm text-neutral-700">{voidedLine(row)}</span>}

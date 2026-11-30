@@ -3,7 +3,7 @@
 Status: **plan, 29 Nov 2026; S1 (release A) built 29 Nov 2026, not yet deployed; S2-S4 built; S5 (release B
 core, 0068) built 29 Nov 2026, not yet deployed; S6 (Saldo awal, review panel, templates; no migration)
 built 30 Nov 2026, not yet deployed; S7 (attachments, 0069, database and app layer) built 30 Nov 2026, not yet
-deployed.** Owner decisions
+deployed; S8 (uploader, Biaya and Iklan; no migration) built 30 Nov 2026, not yet deployed.** Owner decisions
 A1-A6 and B7-B11 were given on 29 Nov 2026. All questions in §14 were answered by the owner on 29 Nov
 2026, and **all are final**: on 29 Nov 2026 the owner decided Q-1 to Q-9 (and the husband's-name bank
 account note) as final; the accountant will not sign off separately, so nothing in this plan waits on
@@ -609,6 +609,17 @@ uploader and description rules [Q-15].
 - Applied to: expense and ad forms/detail (S8); PO payments, batch payments, legacy purchase detail,
   manual journal form/detail, and the PO's nota section on `/purchases/[id]` (S9, replacing today's
   single-file nota upload, [Q-15]).
+- **As built (S8, 30 Nov 2026):** `apps/admin/src/components/attachments/`: `AttachmentDraftList` (the
+  uploader; `maxFiles={1}` for "Tambah lampiran"), `AttachmentList` (the detail section),
+  `AttachmentCountLink` (the lists' paperclip). There was no expense detail view, so S8 added
+  `/expenses/[id]` and `/ads/[id]` (a record opened under the other menu redirects); the count links
+  there and replaces the lists' "Bukti" column, since attachment #1 may now be voided. With one active
+  attachment left, "Batalkan" is not offered and the reason is shown instead. Describe and void are one
+  pair of actions (`components/attachments/actions.ts`) that take only the attachment id and check the
+  keys of the stored row's record type; each record type has its own add action that fixes the type
+  (`addExpenseAttachmentAction`; S9 adds the rest with `lib/attachments/add-upload.ts`). The
+  duplicate-proof warning (`lib/attachments/duplicates.ts`) reads every active attachment of a record
+  not voided, for expense and payment forms, and names only records whose files the viewer may open.
 
 ### 7.3 Tutup buku: October and November review (S6)
 

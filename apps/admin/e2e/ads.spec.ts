@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
+import { addAttachmentFiles } from "./helpers/attachments";
 import { loginAs } from "./helpers/login";
 import { E2E_ADS_EMAIL, E2E_EXPENSE_SUMMARY_MONTH } from "./global-setup";
 
@@ -85,8 +86,7 @@ for (const layout of LAYOUTS) {
       await expect(dialog.getByLabel("Metode")).toHaveValue("platform_balance");
       await dialog.getByLabel("Jumlah").fill("750.000");
       await dialog.getByLabel("Kampanye").fill(marker);
-      await dialog.locator('input[type="file"]').setInputFiles({ name: `iklan-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto() });
-      await expect(dialog.getByTestId("private-file-selected")).toContainText(`iklan-${marker}.jpg`);
+      await addAttachmentFiles(dialog, [{ name: `iklan-${marker}.jpg`, mimeType: "image/jpeg", buffer: await receiptPhoto() }]);
       await dialog.getByRole("button", { name: "Simpan iklan" }).click();
       await expect(page.getByRole("status")).toContainText(/Biaya BYA-\d{6}-\d{3} dicatat\./, { timeout: 15_000 });
       await expect(dialog).toBeHidden();

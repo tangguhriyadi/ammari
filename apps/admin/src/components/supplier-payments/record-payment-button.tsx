@@ -101,7 +101,7 @@ export function RecordPaymentButton({
     // Advisory only (§8 step 4): a lookup failure just means no warning.
     void findDuplicateProofAction({ sha256 })
       .then((result) => {
-        if (result.ok && latestSha.current === sha256) setDuplicateOf(result.data.paymentNos);
+        if (result.ok && latestSha.current === sha256) setDuplicateOf(result.data.documentNos);
       })
       .catch(() => undefined);
   }
@@ -274,7 +274,7 @@ export function RecordPaymentButton({
           />
           {duplicateOf.length > 0 && (
             <p className="rounded-md bg-warning-50 p-2 text-sm text-warning-700" data-testid="duplicate-proof-warning">
-              Bukti ini sudah dipakai untuk pembayaran {duplicateOf.join(", ")}. Pastikan ini bukan pembayaran yang sama.
+              Bukti ini sudah dipakai untuk {duplicateOf.join(", ")}. Pastikan ini bukan pembayaran yang sama.
             </p>
           )}
           <div className="flex flex-col gap-1.5">
