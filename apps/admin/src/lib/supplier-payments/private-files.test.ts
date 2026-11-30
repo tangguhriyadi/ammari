@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { describe, expect, test } from "vitest";
 import { withRollback, type TestTx } from "@ammari/db/test-utils";
 import { insertStaffUser } from "@ammari/db/test-fixtures";
-import { businessExpenses, privateFiles, purchaseAttachments, purchases, supplierPayments, suppliers, type PrivateFilePurpose } from "@ammari/db/schema";
+import { businessExpenses, fabrics, fabricStockMovements, privateFiles, purchaseAttachments, purchases, recordAttachments, supplierPayments, suppliers, type PrivateFilePurpose } from "@ammari/db/schema";
 import { buildPrivateFileKey, findServablePrivateFile, PRIVATE_FILE_VIEW_PERMISSIONS } from "./private-files";
 
 const HEX = "a".repeat(64);
@@ -58,6 +58,10 @@ describe("PRIVATE_FILE_VIEW_PERMISSIONS", () => {
 
   test("an expense proof needs ads_expenses.manage + finance.view_profit (docs/plans/growth.md §5)", () => {
     expect(PRIVATE_FILE_VIEW_PERMISSIONS.expense_proof).toEqual(["ads_expenses.manage", "finance.view_profit"]);
+  });
+
+  test("a legacy purchase's proof needs inventory.view + finance.view_profit (books-from-october.md §8)", () => {
+    expect(PRIVATE_FILE_VIEW_PERMISSIONS.legacy_purchase_proof).toEqual(["inventory.view", "finance.view_profit"]);
   });
 });
 
@@ -117,7 +121,7 @@ describe("findServablePrivateFile", () => {
     });
   });
 
-  test("a nota attached to a purchase is served as <purchase_no>-nota.pdf", async () => {
+  test("a nota attached to a purchase (purchase_attachments, mirrored into record_attachments by 0069) is served as <purchase_no>-lampiran-1.pdf", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
       const { purchase } = await insertPurchase(tx);
@@ -125,7 +129,7 @@ describe("findServablePrivateFile", () => {
       await tx.insert(purchaseAttachments).values({ purchaseId: purchase.id, kind: "invoice", fileId: file.id, createdByStaffUserId: staff.id });
 
       const servable = await findServablePrivateFile(tx, file.id);
-      expect(servable).toMatchObject({ purpose: "purchase_invoice", contentType: "application/pdf", downloadName: `${purchase.purchaseNo}-nota.pdf` });
+      expect(servable).toMatchObject({ purpose: "purchase_invoice", contentType: "application/pdf", downloadName: `${purchase.purchaseNo}-lampiran-1.pdf` });
     });
   });
 
@@ -143,6 +147,72 @@ describe("findServablePrivateFile", () => {
         .set({ voidedAt: new Date(), voidedByStaffUserId: staff.id, voidReason: "salah input" })
         .where(eq(businessExpenses.id, expense!.id));
       expect((await findServablePrivateFile(tx, file.id))?.downloadName).toBe("BYA-202610-901.jpg");
+    });
+  });
+
+  // books-from-october.md §6.1 (S7): every record_attachments row is servable, named <record no>-lampiran-<n>.
+  async function attach(tx: TestTx, staffUserId: string, values: Partial<typeof recordAttachments.$inferInsert> & Pick<typeof recordAttachments.$inferInsert, "targetType" | "filePurpose">) {
+    const file = await insertFile(tx, staffUserId, values.filePurpose, "image/jpeg");
+    const [row] = await tx.insert(recordAttachments).values({ description: "Bukti tambahan", createdByStaffUserId: staffUserId, ...values, fileId: file.id }).returning();
+    return { file, attachment: row! };
+  }
+
+  test("an expense's attachments are served as <expense_no>-lampiran-<n>, a voided one too", async () => {
+    await withRollback(async (tx) => {
+      const staff = await insertStaffUser(tx);
+      const proof = await insertFile(tx, staff.id, "expense_proof");
+      const [expense] = await tx
+        .insert(businessExpenses)
+        .values({ expenseNo: "BYA-202610-902", expenseDate: "2026-10-05", category: "packaging", amount: 250_000, method: "cash", paidFrom: "owner_personal", paidFromSetAt: new Date(), proofFileId: proof.id, recordedByStaffUserId: staff.id })
+        .returning();
+      await tx.insert(recordAttachments).values({
+        targetType: "business_expense",
+        businessExpenseId: expense!.id,
+        fileId: proof.id,
+        filePurpose: "expense_proof",
+        description: "Bukti bayar",
+        createdByStaffUserId: staff.id,
+        createdAt: new Date("2026-10-05T03:00:00Z"),
+      });
+      const second = await attach(tx, staff.id, { targetType: "business_expense", businessExpenseId: expense!.id, filePurpose: "expense_proof", createdAt: new Date("2026-10-06T03:00:00Z") });
+
+      expect(await findServablePrivateFile(tx, proof.id)).toMatchObject({ purpose: "expense_proof", downloadName: "BYA-202610-902-lampiran-1.jpg" });
+      expect(await findServablePrivateFile(tx, second.file.id)).toMatchObject({ purpose: "expense_proof", downloadName: "BYA-202610-902-lampiran-2.jpg" });
+
+      await tx.update(recordAttachments).set({ voidedAt: new Date(), voidedByStaffUserId: staff.id, voidReason: "Salah file" }).where(eq(recordAttachments.id, second.attachment.id));
+      expect((await findServablePrivateFile(tx, second.file.id))?.downloadName).toBe("BYA-202610-902-lampiran-2.jpg");
+    });
+  });
+
+  test("a legacy purchase's attachment is served with its own purpose, named by the purchase date", async () => {
+    await withRollback(async (tx) => {
+      const staff = await insertStaffUser(tx);
+      const [fabric] = await tx.insert(fabrics).values({ name: `Kain ${randomUUID().slice(0, 8)}` }).returning();
+      const [legacy] = await tx
+        .insert(fabricStockMovements)
+        .values({ fabricId: fabric!.id, qty: 10, valueAmount: 1_000_000, type: "purchase", refType: "manual", purchasedAt: "2026-10-03", createdByStaffUserId: staff.id })
+        .returning();
+      const { file } = await attach(tx, staff.id, { targetType: "legacy_purchase_fabric", fabricStockMovementId: legacy!.id, filePurpose: "legacy_purchase_proof" });
+      expect(await findServablePrivateFile(tx, file.id)).toMatchObject({ purpose: "legacy_purchase_proof", downloadName: "pembelian-lama-2026-10-03-lampiran-1.jpg" });
+    });
+  });
+
+  test("a PO nota added through record_attachments is served as <purchase_no>-lampiran-<n>", async () => {
+    await withRollback(async (tx) => {
+      const staff = await insertStaffUser(tx);
+      const { purchase } = await insertPurchase(tx);
+      const { file } = await attach(tx, staff.id, { targetType: "purchase", purchaseId: purchase.id, filePurpose: "purchase_invoice" });
+      expect(await findServablePrivateFile(tx, file.id)).toMatchObject({ purpose: "purchase_invoice", downloadName: `${purchase.purchaseNo}-lampiran-1.jpg` });
+    });
+  });
+
+  test("an orphan of every purpose is never served (stored, but no record and no attachment names it)", async () => {
+    await withRollback(async (tx) => {
+      const staff = await insertStaffUser(tx);
+      for (const purpose of ["payment_proof", "purchase_invoice", "expense_proof", "journal_attachment", "legacy_purchase_proof"] as const) {
+        const file = await insertFile(tx, staff.id, purpose);
+        expect(await findServablePrivateFile(tx, file.id)).toBeNull();
+      }
     });
   });
 });

@@ -173,7 +173,7 @@ describe("period close and reopen (plan §7, D-22, D-23; from October 2026, S5)"
       expect(closed).toMatchObject({ status: "closed", closedByStaffUserId: staff.id, closeOverrideReason: null });
       expect((await auditActions(tx, "fiscal_period", "2026-10-01")).map((row) => row.action)).toEqual(["close"]);
 
-      const error = await rejection(postManualJournal({ ...OCTOBER_TOPUP, entryDate: "2026-10-31" }, null, staff.id, tx, IN_DECEMBER));
+      const error = await rejection(postManualJournal({ ...OCTOBER_TOPUP, entryDate: "2026-10-31" }, fakeAttachment(), staff.id, tx, IN_DECEMBER));
       expect(error.message).toBe(MANUAL_JOURNAL_MESSAGES.closedMonth);
       // The database refuses too, whatever the app checks (0049 period lock).
       const direct = await rejection(insertStaffJournal(tx, { kind: "manual", entryDate: "2026-10-20", description: "Langsung", lines: [{ accountCode: "1-1603", debit: 1, credit: 0 }, { accountCode: "1-1201", debit: 0, credit: 1 }], file: null, actorStaffUserId: staff.id }));
@@ -234,7 +234,7 @@ describe("period close and reopen (plan §7, D-22, D-23; from October 2026, S5)"
       const audits = await auditActions(tx, "fiscal_period", "2026-10-01");
       expect(audits.map((row) => row.action)).toEqual(["close", "reopen"]);
       // Open again: a journal into October posts.
-      await postManualJournal({ ...OCTOBER_TOPUP, entryDate: "2026-10-31" }, null, staff.id, tx, IN_DECEMBER);
+      await postManualJournal({ ...OCTOBER_TOPUP, entryDate: "2026-10-31" }, fakeAttachment(), staff.id, tx, IN_DECEMBER);
     });
   });
 
@@ -387,12 +387,12 @@ describe("opening balances (D-22, plan §5.4; the 1 Oct in-kind contribution sin
       const proposals = contributionItems(await proposeOpeningBalances(tx));
       const input = { proposals: confirmAll(proposals), lines: [BANK_LINE], note: NOTE };
 
-      expect((await rejection(postOpeningBalance(input, null, staff.id, tx, new Date("2026-09-30T10:00:00Z")))).message).toBe(OPENING_BALANCE_MESSAGES.tooEarly);
+      expect((await rejection(postOpeningBalance(input, fakeAttachment(), staff.id, tx, new Date("2026-09-30T10:00:00Z")))).message).toBe(OPENING_BALANCE_MESSAGES.tooEarly);
       if (proposals.length > 0) {
-        const unconfirmed = await rejection(postOpeningBalance({ ...input, proposals: input.proposals.map((answer, index) => (index === 0 ? { ...answer, confirmed: false } : answer)) }, null, staff.id, tx, IN_OCTOBER));
+        const unconfirmed = await rejection(postOpeningBalance({ ...input, proposals: input.proposals.map((answer, index) => (index === 0 ? { ...answer, confirmed: false } : answer)) }, fakeAttachment(), staff.id, tx, IN_OCTOBER));
         expect(unconfirmed.message).toBe(OPENING_BALANCE_MESSAGES.unconfirmed);
       }
-      const stale = await rejection(postOpeningBalance({ ...input, proposals: [...input.proposals, { key: "inventory.unknown", confirmed: true, amount: "1", proposedAmount: 1 }] }, null, staff.id, tx, IN_OCTOBER));
+      const stale = await rejection(postOpeningBalance({ ...input, proposals: [...input.proposals, { key: "inventory.unknown", confirmed: true, amount: "1", proposedAmount: 1 }] }, fakeAttachment(), staff.id, tx, IN_OCTOBER));
       expect(stale.message).toBe(OPENING_BALANCE_MESSAGES.proposalChanged);
 
       const entry = await postOpeningBalance(input, fakeAttachment(), staff.id, tx, IN_OCTOBER);
@@ -405,7 +405,7 @@ describe("opening balances (D-22, plan §5.4; the 1 Oct in-kind contribution sin
       expect((await getActiveOpening(tx))?.id).toBe(entry.id);
       expect((await auditActions(tx, "journal_entry", entry.id)).map((row) => row.action)).toEqual(["create_opening"]);
 
-      expect((await rejection(postOpeningBalance(input, null, staff.id, tx, IN_OCTOBER))).message).toBe(OPENING_BALANCE_MESSAGES.alreadyPosted);
+      expect((await rejection(postOpeningBalance(input, fakeAttachment(), staff.id, tx, IN_OCTOBER))).message).toBe(OPENING_BALANCE_MESSAGES.alreadyPosted);
     });
   });
 
@@ -413,14 +413,14 @@ describe("opening balances (D-22, plan §5.4; the 1 Oct in-kind contribution sin
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
       const input = { proposals: confirmAll(await proposeOpeningBalances(tx)), lines: [BANK_LINE], note: NOTE };
-      const first = await postOpeningBalance(input, null, staff.id, tx, IN_OCTOBER);
+      const first = await postOpeningBalance(input, fakeAttachment(), staff.id, tx, IN_OCTOBER);
       await closeDirectly(tx, "2026-10-01", staff.id);
       expect((await rejection(reverseStaffJournal(first.id, "Saldo kas salah", staff.id, tx))).message).toBe(OPENING_MESSAGES.firstMonthClosed("Oktober 2026"));
       await tx.update(fiscalPeriods).set({ status: "open", reopenedAt: new Date(), reopenedByStaffUserId: staff.id, reopenedReason: "Koreksi saldo awal" }).where(eq(fiscalPeriods.month, "2026-10-01"));
 
       const reversal = await reverseStaffJournal(first.id, "Saldo kas salah", staff.id, tx);
       expect(reversal.entryDate).toBe("2026-10-01");
-      const second = await postOpeningBalance({ ...input, lines: [{ ...BANK_LINE, debit: "24.500.000" }] }, null, staff.id, tx, IN_OCTOBER);
+      const second = await postOpeningBalance({ ...input, lines: [{ ...BANK_LINE, debit: "24.500.000" }] }, fakeAttachment(), staff.id, tx, IN_OCTOBER);
       await checkDeferred(tx);
       expect((await getActiveOpening(tx))?.id).toBe(second.id);
     });
@@ -434,7 +434,7 @@ describe("opening balances (D-22, plan §5.4; the 1 Oct in-kind contribution sin
       const shown = confirmAll(await proposeOpeningBalances(tx));
       // A (back-dated) stock movement lands between opening the page and pressing "Bukukan".
       await tx.insert(accessoryMovements).values({ accessoryId: accessory.id, qty: 5, valueAmount: 20_000, type: "adjustment", refType: "manual", reason: "recount", createdAt: IN_SEPTEMBER });
-      const error = await rejection(postOpeningBalance({ proposals: shown, lines: [BANK_LINE], note: NOTE }, null, staff.id, tx, IN_OCTOBER));
+      const error = await rejection(postOpeningBalance({ proposals: shown, lines: [BANK_LINE], note: NOTE }, fakeAttachment(), staff.id, tx, IN_OCTOBER));
       expect(error.message).toBe(OPENING_BALANCE_MESSAGES.proposalChanged);
     });
   });

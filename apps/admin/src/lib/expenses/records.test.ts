@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { describe, expect, test } from "vitest";
-import { testDb, withRollback, withTriggerDisabled } from "@ammari/db/test-utils";
+import { deleteRecordAttachmentsForTest, testDb, withRollback, withTriggerDisabled } from "@ammari/db/test-utils";
 import { insertStaffUser } from "@ammari/db/test-fixtures";
 import { auditLog, businessExpenses, privateFiles, purchases, staffUsers, supplierPayments, suppliers, type PrivateFilePurpose } from "@ammari/db/schema";
 import { ActionError, FieldError } from "@/lib/errors";
@@ -198,6 +198,7 @@ describe("voidBusinessExpense", () => {
       // Disposable fixtures only: the rows are append-only, so the triggers are disabled by name.
       if (expenseId) {
         await testDb.delete(auditLog).where(eq(auditLog.entityId, expenseId));
+        await deleteRecordAttachmentsForTest(testDb, sql`business_expense_id = ${expenseId}`);
         await withTriggerDisabled(testDb, "business_expenses", "prevent_business_expense_mutation", () =>
           testDb.delete(businessExpenses).where(eq(businessExpenses.id, expenseId!)),
         );

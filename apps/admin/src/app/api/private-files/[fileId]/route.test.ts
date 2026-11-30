@@ -220,3 +220,42 @@ describe("GET /api/private-files/[fileId]: serving", () => {
     expect(await response.text()).toBe("Penyimpanan bukti belum dikonfigurasi.");
   });
 });
+
+describe("GET /api/private-files/[fileId]: attachments (books-from-october.md §6.1, §8, S7)", () => {
+  test("an attachment is served under its own download name", async () => {
+    findServablePrivateFile.mockResolvedValue(proof({ purpose: "expense_proof", downloadName: "BYA-202610-001-lampiran-3.jpg" }));
+    getStaffSession.mockResolvedValue(session(["ads_expenses.manage", "finance.view_profit"]));
+    const response = await get();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-disposition")).toBe('inline; filename="BYA-202610-001-lampiran-3.jpg"');
+  });
+
+  test("a legacy purchase's proof needs inventory.view + finance.view_profit: 403 without inventory.view, 200 with both", async () => {
+    findServablePrivateFile.mockResolvedValue(proof({ purpose: "legacy_purchase_proof", downloadName: "pembelian-lama-2026-10-03-lampiran-1.jpg" }));
+    getStaffSession.mockResolvedValue(session(["finance.view_profit", "supplier_payments.manage"]));
+    expect((await get()).status).toBe(403);
+    getStaffSession.mockResolvedValue(session(["inventory.view", "finance.view_profit"]));
+    expect((await get()).status).toBe(200);
+  });
+
+  test("403 per purpose: each purpose refuses a session missing one of its keys", async () => {
+    const cases = [
+      { purpose: "payment_proof", granted: ["finance.view_profit"] },
+      { purpose: "purchase_invoice", granted: ["finance.view_profit"] },
+      { purpose: "expense_proof", granted: ["finance.view_profit", "supplier_payments.manage"] },
+      { purpose: "journal_attachment", granted: ["finance.view_profit"] },
+      { purpose: "legacy_purchase_proof", granted: ["finance.view_profit", "accounting.view"] },
+    ] as const;
+    for (const { purpose, granted } of cases) {
+      findServablePrivateFile.mockResolvedValue(proof({ purpose }));
+      getStaffSession.mockResolvedValue(session([...granted]));
+      expect((await get()).status, purpose).toBe(403);
+    }
+  });
+
+  test("404 for an orphan attachment file (the lookup finds no record)", async () => {
+    findServablePrivateFile.mockResolvedValue(null);
+    getStaffSession.mockResolvedValue(session(["inventory.view", "finance.view_profit"]));
+    expect((await get()).status).toBe(404);
+  });
+});

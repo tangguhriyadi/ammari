@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { describe, expect, test } from "vitest";
-import { testDb, withRollback, withTriggerDisabled, type TestDatabase } from "@ammari/db/test-utils";
+import { deleteRecordAttachmentsForTest, testDb, withRollback, withTriggerDisabled, type TestDatabase } from "@ammari/db/test-utils";
 import { insertStaffUser } from "@ammari/db/test-fixtures";
 import { auditLog, fabrics, privateFiles, purchaseAttachments, purchaseItems, purchases, staffUsers, supplierPayments, suppliers } from "@ammari/db/schema";
 import { ActionError, FieldError } from "@/lib/errors";
@@ -413,6 +413,8 @@ async function cleanup(purchaseId: string, extra: { supplierId: string; fabricId
   const payments = await testDb.select().from(supplierPayments).where(eq(supplierPayments.purchaseId, purchaseId));
   const fileIds = payments.map((row) => row.proofFileId);
   await testDb.delete(auditLog).where(inArray(auditLog.entityId, [purchaseId, ...payments.map((row) => row.id)]));
+  // The payments' attachment rows (0069), and any PO nota mirrored from purchase_attachments.
+  await deleteRecordAttachmentsForTest(testDb, sql`purchase_id = ${purchaseId} or supplier_payment_id in (select id from supplier_payments where purchase_id = ${purchaseId})`);
   await withTriggerDisabled(testDb, "supplier_payments", "prevent_supplier_payment_mutation", () =>
     testDb.delete(supplierPayments).where(eq(supplierPayments.purchaseId, purchaseId)),
   );

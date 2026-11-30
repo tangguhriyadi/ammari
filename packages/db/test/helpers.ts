@@ -1,6 +1,6 @@
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 function testDatabaseUrl(): string {
   const raw = process.env.DATABASE_URL;
@@ -44,6 +44,17 @@ export async function withTriggerDisabled(
   } finally {
     await db.execute(sql.raw(`ALTER TABLE "${tableName}" ENABLE TRIGGER "${triggerName}"`));
   }
+}
+
+/** Test-only cleanup of disposable fixtures that COMMITTED (concurrency tests): removes the
+ * record_attachments rows (append-only in production, migration 0069) and their audit entries matching `where` (a condition on
+ * the record_attachments columns, e.g. `business_expense_id = <id>`), before the records and private
+ * files they point at (FK RESTRICT). Every committed expense and payment has at least one: its proof's
+ * attachment #1. */
+export async function deleteRecordAttachmentsForTest(db: TestDatabase, where: SQL): Promise<void> {
+  // Their `record_attachment` audit entries first (they name the fixture's staff user).
+  await db.execute(sql`delete from audit_log where entity_type = 'record_attachment' and entity_id in (select id::text from record_attachments where ${where})`);
+  await withTriggerDisabled(db, "record_attachments", "record_attachments_guard_mutation", () => db.execute(sql`delete from record_attachments where ${where}`));
 }
 
 /** Runs `fn` inside a transaction that always rolls back, so writes from one test never leak

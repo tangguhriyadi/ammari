@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { describe, expect, test } from "vitest";
-import { testDb, withRollback, withTriggerDisabled, type TestDatabase } from "@ammari/db/test-utils";
+import { deleteRecordAttachmentsForTest, testDb, withRollback, withTriggerDisabled, type TestDatabase } from "@ammari/db/test-utils";
 import { insertProductVariant, insertStaffUser } from "@ammari/db/test-fixtures";
 import {
   auditLog,
@@ -283,6 +283,8 @@ async function cleanup(fixture: Awaited<ReturnType<typeof batchFixture>>) {
   const payments = await testDb.select().from(supplierPayments).where(eq(supplierPayments.productionBatchId, batch.id));
   const fileIds = payments.map((row) => row.proofFileId);
   await testDb.delete(auditLog).where(inArray(auditLog.entityId, [batch.id, ...payments.map((row) => row.id)]));
+  // The payments' attachment rows (0069).
+  await deleteRecordAttachmentsForTest(testDb, sql`supplier_payment_id in (select id from supplier_payments where production_batch_id = ${batch.id})`);
   await withTriggerDisabled(testDb, "supplier_payments", "prevent_supplier_payment_mutation", () =>
     testDb.delete(supplierPayments).where(eq(supplierPayments.productionBatchId, batch.id)),
   );

@@ -14,7 +14,8 @@ import { postOpeningBalanceAction } from "../actions";
 // corrected). Step 2: typed lines with a description (tools, Kas, Saldo Biteship and marketplace
 // balances), debit only. The total is credited to Modal pemilik, shown live, with a required note.
 // The server recomputes the proposal and refuses if it changed since this page was opened.
-// TODO(S7): replace the single optional file with the multi-attachment uploader (at least one).
+// One attachment is required (S7, books-from-october.md §5 step 4); the server refuses a post without it.
+// TODO(S9): replace the single file with the multi-attachment uploader (descriptions, up to 10).
 
 export interface ContributionItemView {
   key: string;
@@ -300,7 +301,7 @@ export function OpeningBalanceForm({
       </div>
 
       <div className="flex max-w-xl flex-col gap-1.5">
-        <Label htmlFor={`${formId}-attachment`}>Lampiran (foto hitung stok, nota, daftar pemilik)</Label>
+        <Label htmlFor={`${formId}-attachment`}>Lampiran (wajib: foto hitung stok, nota, daftar pemilik)</Label>
         <input
           id={`${formId}-attachment`}
           type="file"

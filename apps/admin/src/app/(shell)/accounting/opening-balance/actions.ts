@@ -2,6 +2,8 @@
 
 import { z } from "zod";
 import { runAction, type ActionResult } from "@/lib/action-result";
+import { ATTACHMENT_MESSAGES } from "@/lib/attachments/rules";
+import { FieldError } from "@/lib/errors";
 import { revalidateAdmin } from "@/lib/admin-revalidate";
 import { requireAllPermissions } from "@/lib/auth/require-all-permissions";
 import { jsonField, lineRows, optionalAttachment, storeJournalAttachment } from "@/lib/accounting/journal-form-data";
@@ -26,11 +28,15 @@ export async function postOpeningBalanceAction(formData: FormData): Promise<Acti
   if (proposals === null || lines === null || typeof note !== "string" || note.length > 2000) return { ok: false, error: INVALID };
   const attachment = optionalAttachment(formData);
   if ("error" in attachment) return { ok: false, error: attachment.error, fieldErrors: { attachment: attachment.error } };
+  const file = attachment.file;
 
   return runAction(async () => {
     // Every rule before the attachment is stored (postOpeningBalance checks again).
     await prevalidateOpeningBalance({ proposals, lines, note });
-    const stored = await storeJournalAttachment(attachment.file);
+    // At least one attachment (books-from-october.md §5 step 4, S7): refused before anything is stored.
+    if (file === null) throw new FieldError("attachment", ATTACHMENT_MESSAGES.required);
+    const stored = await storeJournalAttachment(file);
+    if (!stored) throw new Error("the contribution's attachment was not stored");
     const entry = await postOpeningBalance({ proposals, lines, note }, stored, session.staffUser.id);
     revalidateAdmin("/accounting");
     return { entryNo: entry.entryNo };

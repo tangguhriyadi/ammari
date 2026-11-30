@@ -2,7 +2,8 @@
 
 Status: **plan, 29 Nov 2026; S1 (release A) built 29 Nov 2026, not yet deployed; S2-S4 built; S5 (release B
 core, 0068) built 29 Nov 2026, not yet deployed; S6 (Saldo awal, review panel, templates; no migration)
-built 30 Nov 2026, not yet deployed.** Owner decisions
+built 30 Nov 2026, not yet deployed; S7 (attachments, 0069, database and app layer) built 30 Nov 2026, not yet
+deployed.** Owner decisions
 A1-A6 and B7-B11 were given on 29 Nov 2026. All questions in §14 were answered by the owner on 29 Nov
 2026, and **all are final**: on 29 Nov 2026 the owner decided Q-1 to Q-9 (and the husband's-name bank
 account note) as final; the accountant will not sign off separately, so nothing in this plan waits on
@@ -318,6 +319,22 @@ DML grants through R1's default privileges; add them to `PROTECTED_TABLES`
 - Backward compatible: the older release never reads the table; the deferred trigger covers its
   expense and payment inserts, and the same ensure trigger on `journal_entries` (AFTER INSERT, when
   `attachment_file_id` is set) covers its single-file manual journals.
+- **As built (S7, 30 Nov 2026):**
+  - The four source tables are locked SHARE ROW EXCLUSIVE first; the backfill runs before the triggers
+    exist, so a PO that already had more than 10 active notas keeps them (and takes no new one until it
+    is under 10).
+  - The description is stored trimmed (`description = btrim(description)`, 3-200). The DB refuses only a
+    blank void reason (and > 500); the 3-500 minimum is app-side, so a mirrored `purchase_attachments`
+    void (whose reason only had to be non-blank) is never refused.
+  - The mirror runs **both ways**: a nota added or voided through `record_attachments` is also written to
+    `purchase_attachments`, so a rolled-back release lists the same notas. A description edit is not
+    mirrored (`purchase_attachments` is append-only).
+  - `record_attachments_guard_count` returns early when the file already has a row (a BEFORE INSERT
+    trigger fires even for `ON CONFLICT DO NOTHING`, which the mirror echo and `ensure_first` use), and
+    refuses any isolation level but READ COMMITTED (0067 idiom). `ensure_first` on `journal_entries` is
+    deferred too, so the new release's own attachment #1 (with its description) wins.
+  - New journals with a file still set `attachment_file_id` to attachment #1's file (like `proof_file_id`),
+    instead of leaving it NULL: a rollback then still shows it.
 
 ---
 
@@ -527,6 +544,18 @@ assets, plug 3-9001, posting from 1 Jan 2027; a manual-journal template closed 3
 - Duplicate warning: the existing `original_sha256` lookup also checks `record_attachments`.
 - `findServablePrivateFile` joins `record_attachments` (any target) so every attachment is servable;
   the download name becomes `<record no>-lampiran-<n>.<ext>`.
+- **As built (S7, 30 Nov 2026):** `apps/admin/src/lib/attachments/` = `rules.ts` (messages, description and
+  reason rules, 1-10 / 0-10 count, `ATTACHMENT_MANAGE_PERMISSIONS` per target) and `records.ts`
+  (`insertRecordAttachment(tx, ...)` for the create paths; `addAttachment`, `updateAttachmentDescription`,
+  `voidAttachment` each in their own transaction, audited as `record_attachment` add / update_description
+  / void; the void locks the record before the attachment, the same order as the trigger and the old nota
+  void). Until S8/S9 add a description field, attachment #1 of a new expense or payment is "Bukti bayar",
+  a manual journal's file "Lampiran jurnal", the 1 Oct contribution's file "Bukti setoran modal barang"
+  (now required, S6's TODO). `n` in the download name counts the record's attachments, voided ones
+  included, in the order added; a legacy purchase is named `pembelian-lama-<purchased_at>-lampiran-<n>`.
+  A file not yet carrying its attachment row (inside the record's own transaction) is still found
+  through the old single-file columns. The duplicate-proof warning over `record_attachments` is left to
+  S8 (attachment #1 is the proof file, which the existing lookup already covers).
 
 ### 6.2 Validation (pure, TDD): 1-10 files at create; description `btrim` 3-200; reason 3-500; file
 types/size as today. Messages (Indonesian, no em dash): "Lampiran wajib diisi, minimal 1 file.",

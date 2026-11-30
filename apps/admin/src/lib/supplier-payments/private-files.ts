@@ -1,6 +1,20 @@
 import "server-only";
-import { eq } from "drizzle-orm";
-import { businessExpenses, journalEntries, privateFiles, purchaseAttachments, purchases, supplierPayments, type PrivateFileContentType, type PrivateFilePurpose } from "@ammari/db/schema";
+import { eq, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import {
+  accessoryMovements,
+  businessExpenses,
+  fabricStockMovements,
+  journalEntries,
+  privateFiles,
+  purchaseAttachments,
+  purchases,
+  recordAttachments,
+  supplierPayments,
+  type PrivateFileContentType,
+  type PrivateFilePurpose,
+  type RecordAttachmentTargetType,
+} from "@ammari/db/schema";
 import type { PermissionKey } from "@ammari/db/rbac";
 import type { Database } from "@/lib/db";
 
@@ -17,6 +31,8 @@ export const PRIVATE_FILE_VIEW_PERMISSIONS: Record<PrivateFilePurpose, readonly 
   // the books, read with accounting.view (never finance.view_profit, which gates the management
   // figures: plan §7).
   journal_attachment: ["accounting.view"],
+  // books-from-october.md §8 (S7): a legacy purchase's nota or proof, viewed like a PO nota.
+  legacy_purchase_proof: ["inventory.view", "finance.view_profit"],
 };
 
 /** Every purpose's keys include one of these, so a session holding neither is refused before the
@@ -47,7 +63,8 @@ export interface ServablePrivateFile {
   contentType: PrivateFileContentType;
   byteSize: number;
   sha256: string;
-  /** The name the browser gets: `<payment_no>.jpg`, `<purchase_no>-nota.pdf` or `<expense_no>.jpg`. */
+  /** The name the browser gets: `<record no>-lampiran-<n>.<ext>` for an attachment (S7); for a record not
+   * yet carrying its attachment row, `<payment_no>.jpg`, `<purchase_no>-nota.pdf` or `<expense_no>.jpg`. */
   downloadName: string;
 }
 
@@ -58,9 +75,55 @@ function safeDownloadName(stem: string, extension: string): string {
   return `${cleaned === "" ? "file" : cleaned}.${extension}`;
 }
 
-/** The file, only when a payment (proof), a purchase attachment (nota), a business expense
- * (proof) or a manual/opening journal (attachment) references it; an orphan row or object is never served. Voided records still count:
- * they stay in the history with their proof. `null` for a malformed id, an unknown id, or an orphan. */
+/** The 1-based position of an attachment among its record's attachments (voided ones included), in the
+ * order they were added: the `<n>` of `<record no>-lampiran-<n>`. */
+const ATTACHMENT_ORDINAL = sql<number>`(
+  select count(*)::int from record_attachments other
+  where other.target_type = ${recordAttachments.targetType}
+    and coalesce(other.business_expense_id, other.supplier_payment_id, other.fabric_stock_movement_id, other.accessory_movement_id, other.journal_entry_id, other.purchase_id)
+      = coalesce(${recordAttachments.businessExpenseId}, ${recordAttachments.supplierPaymentId}, ${recordAttachments.fabricStockMovementId}, ${recordAttachments.accessoryMovementId}, ${recordAttachments.journalEntryId}, ${recordAttachments.purchaseId})
+    and (other.created_at, other.id) <= (${recordAttachments.createdAt}, ${recordAttachments.id})
+)`;
+
+const attachedExpense = alias(businessExpenses, "attached_expense");
+const attachedPayment = alias(supplierPayments, "attached_payment");
+const attachedPurchase = alias(purchases, "attached_purchase");
+const attachedJournal = alias(journalEntries, "attached_journal");
+
+/** The record number a file's attachment row names, or null. A legacy purchase has no number: its
+ * purchase date stands in. */
+function attachmentStem(row: {
+  targetType: RecordAttachmentTargetType | null;
+  expenseNo: string | null;
+  paymentNo: string | null;
+  purchaseNo: string | null;
+  journalEntryNo: string | null;
+  legacyPurchasedAt: string | null;
+}): string | null {
+  switch (row.targetType) {
+    case "business_expense":
+      return row.expenseNo;
+    case "supplier_payment":
+      return row.paymentNo;
+    case "purchase":
+      return row.purchaseNo;
+    case "journal_entry":
+      return row.journalEntryNo;
+    case "legacy_purchase_fabric":
+    case "legacy_purchase_accessory":
+      return row.legacyPurchasedAt ? `pembelian-lama-${row.legacyPurchasedAt}` : "pembelian-lama";
+    default:
+      return null;
+  }
+}
+
+/** The file, only when a record references it: an attachment row (record_attachments, any target, S7)
+ * or, for a record written in a transaction that has not committed its attachment row yet, one of the
+ * single-file columns (a payment's or expense's proof_file_id, a purchase_attachments nota, a journal's
+ * attachment_file_id). An orphan row or object is never served. Voided records and voided attachments
+ * still count: they stay in the history with their files. `null` for a malformed id, an unknown id, or
+ * an orphan. Which permissions apply is decided by the file's own purpose (PRIVATE_FILE_VIEW_PERMISSIONS),
+ * which the composite FKs pin to the target. */
 export async function findServablePrivateFile(db: Database, fileId: string): Promise<ServablePrivateFile | null> {
   if (!UUID_PATTERN.test(fileId)) return null;
   const [row] = await db
@@ -71,12 +134,26 @@ export async function findServablePrivateFile(db: Database, fileId: string): Pro
       contentType: privateFiles.contentType,
       byteSize: privateFiles.byteSize,
       sha256: privateFiles.sha256,
+      attachmentTargetType: recordAttachments.targetType,
+      attachmentOrdinal: ATTACHMENT_ORDINAL,
+      attachedExpenseNo: attachedExpense.expenseNo,
+      attachedPaymentNo: attachedPayment.paymentNo,
+      attachedPurchaseNo: attachedPurchase.purchaseNo,
+      attachedJournalEntryNo: attachedJournal.entryNo,
+      legacyPurchasedAt: sql<string | null>`coalesce(${fabricStockMovements.purchasedAt}, ${accessoryMovements.purchasedAt})::text`,
       paymentNo: supplierPayments.paymentNo,
       purchaseNo: purchases.purchaseNo,
       expenseNo: businessExpenses.expenseNo,
       journalEntryNo: journalEntries.entryNo,
     })
     .from(privateFiles)
+    .leftJoin(recordAttachments, eq(recordAttachments.fileId, privateFiles.id))
+    .leftJoin(attachedExpense, eq(attachedExpense.id, recordAttachments.businessExpenseId))
+    .leftJoin(attachedPayment, eq(attachedPayment.id, recordAttachments.supplierPaymentId))
+    .leftJoin(attachedPurchase, eq(attachedPurchase.id, recordAttachments.purchaseId))
+    .leftJoin(attachedJournal, eq(attachedJournal.id, recordAttachments.journalEntryId))
+    .leftJoin(fabricStockMovements, eq(fabricStockMovements.id, recordAttachments.fabricStockMovementId))
+    .leftJoin(accessoryMovements, eq(accessoryMovements.id, recordAttachments.accessoryMovementId))
     .leftJoin(supplierPayments, eq(supplierPayments.proofFileId, privateFiles.id))
     .leftJoin(purchaseAttachments, eq(purchaseAttachments.fileId, privateFiles.id))
     .leftJoin(purchases, eq(purchases.id, purchaseAttachments.purchaseId))
@@ -87,8 +164,17 @@ export async function findServablePrivateFile(db: Database, fileId: string): Pro
   if (!row) return null;
 
   const extension = row.contentType === "application/pdf" ? "pdf" : "jpg";
+  const stem = attachmentStem({
+    targetType: row.attachmentTargetType,
+    expenseNo: row.attachedExpenseNo,
+    paymentNo: row.attachedPaymentNo,
+    purchaseNo: row.attachedPurchaseNo,
+    journalEntryNo: row.attachedJournalEntryNo,
+    legacyPurchasedAt: row.legacyPurchasedAt,
+  });
   let downloadName: string;
-  if (row.purpose === "payment_proof" && row.paymentNo) downloadName = safeDownloadName(row.paymentNo, extension);
+  if (stem !== null) downloadName = safeDownloadName(`${stem}-lampiran-${row.attachmentOrdinal}`, extension);
+  else if (row.purpose === "payment_proof" && row.paymentNo) downloadName = safeDownloadName(row.paymentNo, extension);
   else if (row.purpose === "purchase_invoice" && row.purchaseNo) downloadName = safeDownloadName(`${row.purchaseNo}-nota`, extension);
   else if (row.purpose === "expense_proof" && row.expenseNo) downloadName = safeDownloadName(row.expenseNo, extension);
   else if (row.purpose === "journal_attachment" && row.journalEntryNo) downloadName = safeDownloadName(`${row.journalEntryNo}-lampiran`, extension);

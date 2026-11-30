@@ -16,6 +16,9 @@ import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { lockProductionBatchForUpdate } from "@/lib/production/db";
 import { lockPurchaseForUpdate } from "@/lib/purchases/queries";
 import { paidFromProblem } from "@/lib/paid-from/rules";
+import { insertRecordAttachment } from "@/lib/attachments/records";
+import { DEFAULT_PROOF_DESCRIPTION } from "@/lib/attachments/rules";
+import { privateFileValues } from "./private-file-values";
 import { paymentAmountError, type PaymentSummary } from "./status";
 import type { StoredPrivateFile } from "./store-upload";
 
@@ -87,21 +90,9 @@ export function assertAmountAllowed(amount: number, summary: PaymentSummary): vo
 
 // ---------- Writes ----------
 
-export function privateFileValues(file: StoredPrivateFile, actorStaffUserId: string) {
-  return {
-    id: file.id,
-    purpose: file.purpose,
-    storageKey: file.storageKey,
-    contentType: file.processed.contentType,
-    byteSize: file.processed.byteSize,
-    sha256: file.processed.sha256,
-    originalFilename: file.processed.originalFilename,
-    originalContentType: file.processed.originalContentType,
-    originalByteSize: file.processed.originalByteSize,
-    originalSha256: file.processed.originalSha256,
-    uploadedByStaffUserId: actorStaffUserId,
-  };
-}
+// The private_files row values live in ./private-file-values (shared with lib/attachments without an
+// import cycle); re-exported for the existing call sites.
+export { privateFileValues } from "./private-file-values";
 
 export interface SupplierPaymentInsert {
   target: { type: "purchase"; purchaseId: string } | { type: "production_batch"; productionBatchId: string };
@@ -115,9 +106,16 @@ export interface SupplierPaymentInsert {
 }
 
 /** The inserts of §8 step 3, AFTER the caller locked the parent row and checked the cap: payment
- * number (advisory lock), private_files row, supplier_payments row, audit entry `record`. Viewing
- * a proof is never audited (A10). */
-export async function insertSupplierPayment(tx: Tx, values: SupplierPaymentInsert, file: StoredPrivateFile, actorStaffUserId: string) {
+ * number (advisory lock), private_files row, supplier_payments row, its attachment #1
+ * (record_attachments, books-from-october.md §6.1: the same file as proof_file_id), audit entry
+ * `record`. Viewing a proof is never audited (A10). */
+export async function insertSupplierPayment(
+  tx: Tx,
+  values: SupplierPaymentInsert,
+  file: StoredPrivateFile,
+  actorStaffUserId: string,
+  firstAttachmentDescription: string = DEFAULT_PROOF_DESCRIPTION,
+) {
   if (file.purpose !== "payment_proof") throw new Error(`expected a payment_proof file, got ${file.purpose}`);
   const paymentNo = await nextDocumentNumber(tx, "BYR", supplierPayments.paymentNo);
   const [fileRow] = await tx.insert(privateFiles).values(privateFileValues(file, actorStaffUserId)).returning();
@@ -143,6 +141,7 @@ export async function insertSupplierPayment(tx: Tx, values: SupplierPaymentInser
     })
     .returning();
   if (!payment) throw new Error("failed to insert supplier payment");
+  await insertRecordAttachment(tx, { target: { type: "supplier_payment", id: payment.id }, fileId: fileRow.id, description: firstAttachmentDescription, actorStaffUserId });
 
   await writeAuditLog(tx, {
     actorStaffUserId,

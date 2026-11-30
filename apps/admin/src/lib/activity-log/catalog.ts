@@ -449,6 +449,16 @@ export const AUDIT_CATALOG: Record<string, EntityTypeEntry> = {
       void: { label: "Lampiran pembelian dibatalkan" },
     },
   },
+  // books-from-october.md §6.1 (S7): the attachments of every money-out record and of a PO's notas.
+  record_attachment: {
+    label: "Lampiran",
+    area: "payments",
+    actions: {
+      add: { label: "Lampiran ditambahkan" },
+      update_description: { label: "Keterangan lampiran diubah" },
+      void: { label: "Lampiran dibatalkan" },
+    },
+  },
   import_batch: {
     label: "Impor",
     area: "import",

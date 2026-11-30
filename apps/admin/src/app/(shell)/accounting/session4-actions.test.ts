@@ -54,6 +54,8 @@ function openingForm(): FormData {
   form.set("proposals", JSON.stringify([{ key: "inventory.fabric", confirmed: true, amount: "1000", proposedAmount: 1000 }]));
   form.set("lines", JSON.stringify([]));
   form.set("note", "Hitung stok 30 September");
+  // At least one attachment (books-from-october.md §5 step 4, S7).
+  form.set("attachment", new File([new Uint8Array([0xff, 0xd8, 0xff])], "hitung-stok.jpg", { type: "image/jpeg" }));
   return form;
 }
 
@@ -70,7 +72,8 @@ beforeEach(() => {
   mocks.postManualJournal.mockResolvedValue({ entryNo: "JU-202701-0001" });
   mocks.reverseStaffJournal.mockResolvedValue({ entryNo: "JU-202701-0002" });
   mocks.postOpeningBalance.mockResolvedValue({ entryNo: "JU-202701-0003" });
-  mocks.storeJournalAttachment.mockResolvedValue(null);
+  // Stored when a file came with the form (the opening's is required), as storeJournalAttachment does.
+  mocks.storeJournalAttachment.mockImplementation(async (file: File | null) => (file ? { id: "stored-file", purpose: "journal_attachment" } : null));
 });
 
 describe("Session 4 actions: permission gate", () => {
@@ -90,6 +93,17 @@ describe("Session 4 actions: permission gate", () => {
       expect(await calls[name]()).toMatchObject({ ok: true });
     });
   }
+
+  test("postOpeningBalance without an attachment is refused before anything is stored (S7)", async () => {
+    mocks.getStaffSession.mockResolvedValue(session(["accounting.view", "accounting.manage"]));
+    const form = openingForm();
+    form.delete("attachment");
+    expect(await postOpeningBalanceAction(form)).toMatchObject({ ok: false, error: "Lampiran wajib diisi, minimal 1 file.", fieldErrors: { attachment: "Lampiran wajib diisi, minimal 1 file." } });
+    // The read-only checks ran first (a note or proposal problem is shown before the missing file).
+    expect(mocks.prevalidateOpeningBalance).toHaveBeenCalledTimes(1);
+    expect(mocks.storeJournalAttachment).not.toHaveBeenCalled();
+    expect(mocks.postOpeningBalance).not.toHaveBeenCalled();
+  });
 
   for (const name of closeCalls) {
     test(`${name}: refused for view-only and for manage (close is its own key); allowed with view + close`, async () => {

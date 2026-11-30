@@ -95,11 +95,13 @@ async function reviewMonth(db: Database, month: string, booksStart: string, now:
         (select count(*) from production_batches pb where pb.status = 'posted' and pb.posted_at >= ${start} and pb.posted_at < ${end}
           and exists (select 1 from production_batch_costs c where c.production_batch_id = pb.id and c.total > 0)
           and not exists (select 1 from supplier_payments sp where sp.production_batch_id = pb.id and sp.voided_at is null))::int as unpaid_batches,
-        -- TODO(S7, books-from-october.md §6.3): leave out legacy purchases with an active record_attachments row.
+        -- Active legacy purchases without an active attachment (books-from-october.md §6.3, Q-11: a warning only).
         ((select count(*) from fabric_stock_movements m where m.type = 'purchase' and m.ref_type <> 'goods_receipt' and m.purchased_at between ${from}::date and ${to}::date
-            and not exists (select 1 from fabric_stock_movements v where v.voids_movement_id = m.id))
+            and not exists (select 1 from fabric_stock_movements v where v.voids_movement_id = m.id)
+            and not exists (select 1 from record_attachments ra where ra.fabric_stock_movement_id = m.id and ra.voided_at is null))
           + (select count(*) from accessory_movements m where m.type = 'purchase' and m.ref_type <> 'goods_receipt' and m.purchased_at between ${from}::date and ${to}::date
-            and not exists (select 1 from accessory_movements v where v.voids_movement_id = m.id)))::int as legacy_active,
+            and not exists (select 1 from accessory_movements v where v.voids_movement_id = m.id)
+            and not exists (select 1 from record_attachments ra where ra.accessory_movement_id = m.id and ra.voided_at is null)))::int as legacy_active,
         (select count(*) from business_expenses where voided_at is null and paid_from is not null and paid_from_set_by_staff_user_id is null
           and expense_date between ${from}::date and ${to}::date)::int as unreviewed_expenses,
         (select count(*) from supplier_payments where voided_at is null and paid_from is not null and paid_from_set_by_staff_user_id is null

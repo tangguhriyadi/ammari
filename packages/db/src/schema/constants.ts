@@ -408,7 +408,9 @@ export const CUTTING_RATIO: Record<CuttingSize, number> = {
  * never be filed as a payment proof or the other way round. */
 /** `journal_attachment` (migration 0052, docs/plans/accounting.md §5): the optional attachment of a
  * manual or opening journal (bank statement, platform screenshot). */
-export const PRIVATE_FILE_PURPOSES = ["payment_proof", "purchase_invoice", "expense_proof", "journal_attachment"] as const;
+/** `legacy_purchase_proof` (migration 0069, docs/plans/books-from-october.md §3.4): a nota, struk or
+ * transfer proof of a legacy (pre-PO) purchase, added later through record_attachments. */
+export const PRIVATE_FILE_PURPOSES = ["payment_proof", "purchase_invoice", "expense_proof", "journal_attachment", "legacy_purchase_proof"] as const;
 export type PrivateFilePurpose = (typeof PRIVATE_FILE_PURPOSES)[number];
 
 /** The only stored formats (§6): photos are re-encoded to JPEG, PDFs stored as-is. */
@@ -426,6 +428,39 @@ export type SupplierPaymentMethod = (typeof SUPPLIER_PAYMENT_METHODS)[number];
 /** Kinds of file attached to a purchase document (§4.3). Only the supplier's invoice/nota today. */
 export const PURCHASE_ATTACHMENT_KINDS = ["invoice"] as const;
 export type PurchaseAttachmentKind = (typeof PURCHASE_ATTACHMENT_KINDS)[number];
+
+// ---------- Attachments with descriptions (docs/plans/books-from-october.md §3.4, §6, migration 0069) ----------
+
+/** What a record_attachments row belongs to: every money-out record (an expense or ad, a PO or production
+ * payment, a legacy purchase of fabric or accessories, a manual or opening journal) and a purchase
+ * document's notas (Q-15). */
+export const RECORD_ATTACHMENT_TARGET_TYPES = [
+  "business_expense",
+  "supplier_payment",
+  "legacy_purchase_fabric",
+  "legacy_purchase_accessory",
+  "journal_entry",
+  "purchase",
+] as const;
+export type RecordAttachmentTargetType = (typeof RECORD_ATTACHMENT_TARGET_TYPES)[number];
+
+/** The one private_files purpose each target's files are stored under (record_attachments_file_purpose_check). */
+export const RECORD_ATTACHMENT_FILE_PURPOSES = {
+  business_expense: "expense_proof",
+  supplier_payment: "payment_proof",
+  legacy_purchase_fabric: "legacy_purchase_proof",
+  legacy_purchase_accessory: "legacy_purchase_proof",
+  journal_entry: "journal_attachment",
+  purchase: "purchase_invoice",
+} as const satisfies Record<RecordAttachmentTargetType, PrivateFilePurpose>;
+
+/** At most this many active (not voided) attachments per record (B8; record_attachments_guard_count). */
+export const RECORD_ATTACHMENT_MAX_ACTIVE = 10;
+/** A description, after trimming, is 3-200 characters (B9); a void reason 3-500 (app) and never blank (DB). */
+export const RECORD_ATTACHMENT_DESCRIPTION_MIN = 3;
+export const RECORD_ATTACHMENT_DESCRIPTION_MAX = 200;
+export const RECORD_ATTACHMENT_VOID_REASON_MIN = 3;
+export const RECORD_ATTACHMENT_VOID_REASON_MAX = 500;
 
 // ---------- Iklan & Biaya (docs/plans/growth.md §3, migration 0042) ----------
 

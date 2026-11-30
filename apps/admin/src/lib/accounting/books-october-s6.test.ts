@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { fabrics, journalEntries, journalLines } from "@ammari/db/schema";
+import { fabrics, journalEntries, journalLines, recordAttachments } from "@ammari/db/schema";
+import { ATTACHMENT_MESSAGES, DEFAULT_CONTRIBUTION_DESCRIPTION } from "@/lib/attachments/rules";
+import type { StoredPrivateFile } from "@/lib/supplier-payments/store-upload";
 import { insertStaffUser } from "@ammari/db/test-fixtures";
 import { dropScratchDatabase, openMigratedScratchDatabase, recreateScratchDatabase } from "@ammari/db/test-scratch";
 import { withRollback, type TestTx } from "@ammari/db/test-utils";
@@ -20,6 +22,7 @@ import {
   type OpeningProposal,
 } from "./opening-balance";
 import { PERIOD_MESSAGES } from "./period-rules";
+import { contributionFileForTest } from "./testing/pre-october";
 import { closePeriod, listPeriods } from "./periods";
 
 // docs/plans/books-from-october.md §5, §7.3, session S6, against ammari_test: the Saldo awal page's
@@ -89,7 +92,7 @@ describe("the pre-October contribution proposal (Q-3)", () => {
     const october = (await listPeriods(db, IN_DECEMBER)).find((row) => row.month === "2026-10-01");
     expect(october?.closeRefusal).toBeNull();
     // With nothing before 1 Oct and no typed line there is nothing to post (refused before any write).
-    const nothing = await rejection(postOpeningBalance({ proposals: [], lines: [], note: NOTE }, null, randomUUID(), db, IN_DECEMBER));
+    const nothing = await rejection(postOpeningBalance({ proposals: [], lines: [], note: NOTE }, contributionFileForTest(), randomUUID(), db, IN_DECEMBER));
     expect(nothing.message).toBe(OPENING_BALANCE_MESSAGES.nothingToPost);
     expect(await getActiveOpening(db)).toBeNull();
   });
@@ -115,6 +118,30 @@ describe("the pre-October contribution proposal (Q-3)", () => {
 });
 
 describe("posting the contribution (kind = 'opening', 1 Oct 2026, Cr 3-1001)", () => {
+  test("needs at least one attachment (S7): refused without a file; the file is the journal's attachment #1", async () => {
+    await withRollback(async (tx) => {
+      const staff = await insertStaffUser(tx);
+      await legacyFabric(tx, staff.id, "2026-09-15", 300_000);
+      const items = contributionItems(await proposeOpeningBalances(tx));
+      const input = { proposals: confirmAll(items), lines: [], note: NOTE };
+
+      const missing = await rejection(postOpeningBalance(input, null as unknown as StoredPrivateFile, staff.id, tx, IN_DECEMBER));
+      expect(missing).toBeInstanceOf(FieldError);
+      expect(missing.message).toBe(ATTACHMENT_MESSAGES.required);
+      expect(await getActiveOpening(tx)).toBeNull();
+
+      const file = contributionFileForTest();
+      const entry = await postOpeningBalance(input, file, staff.id, tx, IN_DECEMBER);
+      await checkDeferred(tx);
+      const attachments = await tx.select().from(recordAttachments).where(eq(recordAttachments.journalEntryId, entry.id));
+      expect(attachments.map((row) => ({ fileId: row.fileId, targetType: row.targetType, description: row.description }))).toEqual([
+        { fileId: file.id, targetType: "journal_entry", description: DEFAULT_CONTRIBUTION_DESCRIPTION },
+      ]);
+      // Also the old column, so a rolled-back release still shows the file.
+      expect(entry.attachmentFileId).toBe(file.id);
+    });
+  });
+
   test("balances, debits each item and typed line, and credits only 3-1001 Modal pemilik", async () => {
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
@@ -122,16 +149,16 @@ describe("posting the contribution (kind = 'opening', 1 Oct 2026, Cr 3-1001)", (
       const items = contributionItems(await proposeOpeningBalances(tx));
       const typed = [{ accountCode: "1-1101", debit: "500.000", credit: "", memo: "Uang tunai 30 September" }];
 
-      expect((await rejection(postOpeningBalance({ proposals: confirmAll(items), lines: typed, note: " " }, null, staff.id, tx, IN_DECEMBER))).message).toBe(OPENING_BALANCE_MESSAGES.noteRequired);
-      const bank = await rejection(postOpeningBalance({ proposals: confirmAll(items), lines: [{ accountCode: "1-1201", debit: "1", credit: "", memo: "Saldo bank" }], note: NOTE }, null, staff.id, tx, IN_DECEMBER));
+      expect((await rejection(postOpeningBalance({ proposals: confirmAll(items), lines: typed, note: " " }, contributionFileForTest(), staff.id, tx, IN_DECEMBER))).message).toBe(OPENING_BALANCE_MESSAGES.noteRequired);
+      const bank = await rejection(postOpeningBalance({ proposals: confirmAll(items), lines: [{ accountCode: "1-1201", debit: "1", credit: "", memo: "Saldo bank" }], note: NOTE }, contributionFileForTest(), staff.id, tx, IN_DECEMBER));
       expect(bank).toBeInstanceOf(FieldError);
       expect(bank.message).toBe(OPENING_BALANCE_MESSAGES.typedAccountNotAllowed);
-      const creditLine = await rejection(postOpeningBalance({ proposals: confirmAll(items), lines: [{ accountCode: "1-1101", debit: "", credit: "1.000", memo: "Kas" }], note: NOTE }, null, staff.id, tx, IN_DECEMBER));
+      const creditLine = await rejection(postOpeningBalance({ proposals: confirmAll(items), lines: [{ accountCode: "1-1101", debit: "", credit: "1.000", memo: "Kas" }], note: NOTE }, contributionFileForTest(), staff.id, tx, IN_DECEMBER));
       expect(creditLine.message).toBe(OPENING_BALANCE_MESSAGES.typedDebitOnly);
-      const noMemo = await rejection(postOpeningBalance({ proposals: confirmAll(items), lines: [{ accountCode: "1-1101", debit: "1.000", credit: "", memo: "" }], note: NOTE }, null, staff.id, tx, IN_DECEMBER));
+      const noMemo = await rejection(postOpeningBalance({ proposals: confirmAll(items), lines: [{ accountCode: "1-1101", debit: "1.000", credit: "", memo: "" }], note: NOTE }, contributionFileForTest(), staff.id, tx, IN_DECEMBER));
       expect(noMemo.message).toBe(OPENING_BALANCE_MESSAGES.typedMemoRequired);
 
-      const entry = await postOpeningBalance({ proposals: confirmAll(items), lines: typed, note: NOTE }, null, staff.id, tx, IN_DECEMBER);
+      const entry = await postOpeningBalance({ proposals: confirmAll(items), lines: typed, note: NOTE }, contributionFileForTest(), staff.id, tx, IN_DECEMBER);
       await checkDeferred(tx);
       expect(entry).toMatchObject({ kind: "opening", entryDate: "2026-10-01", description: "Setoran modal barang 1 Oktober 2026" });
       const lines = await tx.select().from(journalLines).where(eq(journalLines.entryId, entry.id));
@@ -152,8 +179,8 @@ describe("posting the contribution (kind = 'opening', 1 Oct 2026, Cr 3-1001)", (
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
       const typed = [{ accountCode: "1-1101", debit: "250.000", credit: "", memo: "Uang tunai 30 September" }];
-      const first = await postOpeningBalance({ proposals: confirmAll(contributionItems(await proposeOpeningBalances(tx))), lines: typed, note: NOTE }, null, staff.id, tx, IN_DECEMBER);
-      const again = await rejection(postOpeningBalance({ proposals: confirmAll(contributionItems(await proposeOpeningBalances(tx))), lines: typed, note: NOTE }, null, staff.id, tx, IN_DECEMBER));
+      const first = await postOpeningBalance({ proposals: confirmAll(contributionItems(await proposeOpeningBalances(tx))), lines: typed, note: NOTE }, contributionFileForTest(), staff.id, tx, IN_DECEMBER);
+      const again = await rejection(postOpeningBalance({ proposals: confirmAll(contributionItems(await proposeOpeningBalances(tx))), lines: typed, note: NOTE }, contributionFileForTest(), staff.id, tx, IN_DECEMBER));
       expect(again).toBeInstanceOf(ActionError);
       expect(again.message).toBe(OPENING_BALANCE_MESSAGES.alreadyPosted);
 
@@ -192,7 +219,7 @@ describe("October's close waits for the contribution (§5 step 4, §7.3)", () =>
       expect(refused).toBeInstanceOf(ActionError);
       expect(refused.message).toBe(PERIOD_MESSAGES.contributionPending);
 
-      await postOpeningBalance({ proposals: confirmAll(contributionItems(await proposeOpeningBalances(tx))), lines: [], note: NOTE }, null, staff.id, tx, IN_DECEMBER);
+      await postOpeningBalance({ proposals: confirmAll(contributionItems(await proposeOpeningBalances(tx))), lines: [], note: NOTE }, contributionFileForTest(), staff.id, tx, IN_DECEMBER);
       await checkDeferred(tx);
       expect((await listPeriods(tx, IN_DECEMBER)).find((row) => row.month === "2026-10-01")?.closeRefusal).toBeNull();
       const closed = await closePeriod("2026-10-01", null, staff.id, tx, IN_DECEMBER);
@@ -204,7 +231,7 @@ describe("October's close waits for the contribution (§5 step 4, §7.3)", () =>
     await withRollback(async (tx) => {
       const staff = await insertStaffUser(tx);
       await legacyFabric(tx, staff.id, "2026-09-15", 300_000);
-      const entry = await postOpeningBalance({ proposals: confirmAll(contributionItems(await proposeOpeningBalances(tx))), lines: [], note: NOTE }, null, staff.id, tx, IN_DECEMBER);
+      const entry = await postOpeningBalance({ proposals: confirmAll(contributionItems(await proposeOpeningBalances(tx))), lines: [], note: NOTE }, contributionFileForTest(), staff.id, tx, IN_DECEMBER);
       expect(await isContributionPending(tx)).toBe(false);
       await reverseStaffJournal(entry.id, "Nilai stok salah", staff.id, tx);
       await checkDeferred(tx);
@@ -249,7 +276,7 @@ describe("the October/November review panel (§7.3, warnings only)", () => {
       const staff = await insertStaffUser(tx);
       // Whatever ammari_test holds before 1 Oct, plus a Kas line so there is always something to post.
       const typed = [{ accountCode: "1-1101", debit: "100.000", credit: "", memo: "Uang tunai 30 September" }];
-      await postOpeningBalance({ proposals: confirmAll(contributionItems(await proposeOpeningBalances(tx))), lines: typed, note: NOTE }, null, staff.id, tx, IN_DECEMBER);
+      await postOpeningBalance({ proposals: confirmAll(contributionItems(await proposeOpeningBalances(tx))), lines: typed, note: NOTE }, contributionFileForTest(), staff.id, tx, IN_DECEMBER);
       await checkDeferred(tx);
       await closePeriod("2026-10-01", null, staff.id, tx, IN_DECEMBER);
       expect((await getMonthReviews(tx, IN_DECEMBER)).map((review) => review.month)).toEqual(["2026-11-01"]);

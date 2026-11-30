@@ -14,3 +14,4 @@ export * from "./supplier-payments";
 export * from "./expenses";
 export * from "./accounting";
 export * from "./tiktok";
+export * from "./record-attachments";

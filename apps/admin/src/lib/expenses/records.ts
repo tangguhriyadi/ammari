@@ -21,6 +21,8 @@ import { nextDocumentNumber } from "@/lib/documents/document-number";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { mapPaidFromWriteError } from "@/lib/paid-from/db-errors";
 import { paidFromProblem, type PaidFromFilter } from "@/lib/paid-from/rules";
+import { insertRecordAttachment } from "@/lib/attachments/records";
+import { DEFAULT_PROOF_DESCRIPTION } from "@/lib/attachments/rules";
 import { privateFileValues, type PrivateFileRef } from "@/lib/supplier-payments/payment-records";
 import type { StoredPrivateFile } from "@/lib/supplier-payments/store-upload";
 import type { ExpenseCategoryRule } from "@/lib/expense-categories/catalog";
@@ -124,13 +126,20 @@ export function normalizeVoidReason(reason: string): string {
 
 // ---------- Writes ----------
 
-/** Plan §5 step 3: number (advisory lock), private_files row, expense row, audit `record`, in one
- * transaction. The file must already be in private storage (storePrivateUpload). The category and
+/** Plan §5 step 3: number (advisory lock), private_files row, expense row, its attachment #1
+ * (record_attachments, books-from-october.md §6.1: the same file as proof_file_id, with
+ * `firstAttachmentDescription`), audit `record`, in one transaction. The file must already be in private storage (storePrivateUpload). The category and
  * the item are locked FOR SHARE and must be active, the item must belong to the category, and a
  * category with active items needs one (expense-master-data.md §3.5, S4): an inactive one is
  * refused for a NEW expense, while its past expenses stay as they are. The audit entry names the
  * item (id and its name at record time), since the list shows the item's CURRENT name (D6). */
-export async function recordBusinessExpense(input: BusinessExpenseInput, file: StoredPrivateFile, actorStaffUserId: string, db: Database = defaultDb) {
+export async function recordBusinessExpense(
+  input: BusinessExpenseInput,
+  file: StoredPrivateFile,
+  actorStaffUserId: string,
+  db: Database = defaultDb,
+  firstAttachmentDescription: string = DEFAULT_PROOF_DESCRIPTION,
+) {
   if (file.purpose !== "expense_proof") throw new Error(`expected an expense_proof file, got ${file.purpose}`);
 
   const write = db.transaction(async (tx) => {
@@ -151,6 +160,7 @@ export async function recordBusinessExpense(input: BusinessExpenseInput, file: S
       })
       .returning();
     if (!row) throw new Error("failed to insert business expense");
+    await insertRecordAttachment(tx, { target: { type: "business_expense", id: row.id }, fileId: fileRow.id, description: firstAttachmentDescription, actorStaffUserId });
 
     await writeAuditLog(tx, { actorStaffUserId, action: "record", entityType: "business_expense", entityId: row.id, after: { expense: row, file: fileRow, item } });
     return row;

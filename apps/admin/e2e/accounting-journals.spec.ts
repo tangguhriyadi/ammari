@@ -243,14 +243,17 @@ test("Saldo awal: the 30 Sep 2026 statement is zero; the 1 Oct contribution prop
       const account = form.getByLabel("Akun baris 1");
       await expect(account.locator("option", { hasText: "1-1101 Kas tunai" })).toHaveCount(1);
       await expect(account.locator("option", { hasText: "1-1201" })).toHaveCount(0);
-      // Posting needs every item checked and a note (TODO S7: at least one attachment). A refused
-      // submit goes through the real action and writes nothing.
+      // Posting needs every item checked, a note and at least one attachment (S7). A refused submit
+      // goes through the real action and writes nothing.
       const post = form.getByRole("button", { name: "Bukukan setoran modal barang" });
       await expect(post).toBeDisabled();
       await items.first().getByRole("checkbox").check();
       await expect(post).toBeEnabled();
       await post.click();
       await expect(form.getByText("Catatan wajib diisi, 3 sampai 500 karakter", { exact: false })).toBeVisible();
+      await form.getByLabel("Catatan (wajib)").fill("Hitung stok 30 September oleh pemilik");
+      await post.click();
+      await expect(form.getByText("Lampiran wajib diisi, minimal 1 file.")).toBeVisible();
       await expect(page.getByTestId("active-opening")).toHaveCount(0);
     });
   }

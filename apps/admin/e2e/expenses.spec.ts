@@ -139,7 +139,8 @@ async function runExpenseFlow(page: Page, layout: Layout): Promise<void> {
   const proofResponse = await page.request.get(proofSrc!);
   expect(proofResponse.status()).toBe(200);
   expect(proofResponse.headers()["content-type"]).toBe("image/jpeg");
-  expect(proofResponse.headers()["content-disposition"]).toBe(`inline; filename="${expenseNo}.jpg"`);
+  // The proof is the expense's attachment #1 (record_attachments, books-from-october.md §6.1).
+  expect(proofResponse.headers()["content-disposition"]).toBe(`inline; filename="${expenseNo}-lampiran-1.jpg"`);
   await viewer.getByRole("button", { name: "Tutup" }).click();
 
   // 6. Void with a reason: gone from the default list and the total, struck under "Tampilkan yang dibatalkan".

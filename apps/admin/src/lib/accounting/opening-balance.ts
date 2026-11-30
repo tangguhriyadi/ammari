@@ -3,6 +3,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { inReadCommitted } from "@ammari/accounting/ledger-write";
 import { journalLinesProblems, type JournalLineDraft } from "@ammari/accounting";
 import { ACCOUNTING_BOOKS_START, accounts, journalEntries, MARKETPLACE_CHANNEL_IDS, type AccountNormalBalance, type AccountType } from "@ammari/db/schema";
+import { ATTACHMENT_MESSAGES, DEFAULT_CONTRIBUTION_DESCRIPTION } from "@/lib/attachments/rules";
 import { ActionError, FieldError } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
@@ -39,8 +40,9 @@ import { insertStaffJournal, mapJournalWriteError, OPENING_MESSAGES } from "./ma
 // bought on credit or sold before 1 Oct). Payments voided at any time are left out.
 // Typed lines (each with a description): tools and equipment, Kas, Saldo Biteship and marketplace
 // balances held on 30 Sep, debit only. Never a bank account (Bank Ammari opened 9 Oct, Q-12).
-// TODO(S7, books-from-october.md §3.4/§6): require at least one attachment (record_attachments) once it
-// exists; until then the post requires a written note, and the single optional journal attachment stays.
+// Evidence (books-from-october.md §5 step 4, §6; S7): the post needs at least one attachment (the stock
+// count photo, notas, the owner's list): the form's one file is the journal's attachment #1 in
+// record_attachments (more are added later through "Tambah lampiran", S9). The written note stays.
 
 /** The contribution journal's date, fixed by journal_entries_opening_date_check (0068): the books start. */
 const OPENING_DATE = ACCOUNTING_BOOKS_START;
@@ -512,7 +514,7 @@ export interface OpeningBalanceInput {
   proposals: { key: string; confirmed: boolean; amount: string; proposedAmount: number }[];
   /** Typed lines (debit only, a description each): tools, Kas, platform balances on 30 Sep. */
   lines: ManualJournalLineInput[];
-  /** What the values are based on (until S7's attachments are required). */
+  /** What the values are based on (also the 3-1001 line's memo). */
   note: string;
 }
 
@@ -588,19 +590,29 @@ export async function prevalidateOpeningBalance(input: OpeningBalanceInput, db: 
  * an open October (the period-lock trigger). The proposals are recomputed inside the transaction. */
 export async function postOpeningBalance(
   input: OpeningBalanceInput,
-  file: StoredPrivateFile | null,
+  file: StoredPrivateFile,
   actorStaffUserId: string,
   db: Database = defaultDb,
   now: Date = new Date(),
 ) {
   if (todayInJakarta(now) < OPENING_DATE) throw new ActionError(OPENING_BALANCE_MESSAGES.tooEarly);
+  // At least one attachment (§5 step 4); the action refuses a missing file before storing anything.
+  if (!file) throw new FieldError("attachment", ATTACHMENT_MESSAGES.required);
   try {
     return await inReadCommitted(db, async (tx) => {
       // Serialises two concurrent "Bukukan" clicks before either computes anything.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext('ammari.opening_balance'))`);
       if (await getActiveOpening(tx)) throw new ActionError(OPENING_BALANCE_MESSAGES.alreadyPosted);
       const { items, notIncluded, lines, contributionTotal, note } = await buildFromDatabase(input, tx);
-      const { entry, fileRow } = await insertStaffJournal(tx, { kind: "opening", entryDate: OPENING_DATE, description: OPENING_DESCRIPTION, lines, file, actorStaffUserId });
+      const { entry, fileRow, attachment } = await insertStaffJournal(tx, {
+        kind: "opening",
+        entryDate: OPENING_DATE,
+        description: OPENING_DESCRIPTION,
+        lines,
+        file,
+        fileDescription: DEFAULT_CONTRIBUTION_DESCRIPTION,
+        actorStaffUserId,
+      });
       await writeAuditLog(tx, {
         actorStaffUserId,
         action: "create_opening",
@@ -614,6 +626,7 @@ export async function postOpeningBalance(
           contributionTotal,
           note,
           file: fileRow,
+          attachment,
         },
       });
       return entry;

@@ -7,7 +7,9 @@ import { getBooksStart } from "@ammari/accounting/runner";
 import { ActionError, FieldError, isPostgresErrorCode } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database, type Tx } from "@/lib/db";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
-import { privateFileValues } from "@/lib/supplier-payments/payment-records";
+import { insertRecordAttachment } from "@/lib/attachments/records";
+import { DEFAULT_JOURNAL_DESCRIPTION } from "@/lib/attachments/rules";
+import { privateFileValues } from "@/lib/supplier-payments/private-file-values";
 import type { StoredPrivateFile } from "@/lib/supplier-payments/store-upload";
 import {
   MANUAL_JOURNAL_MESSAGES,
@@ -89,10 +91,14 @@ interface InsertJournalInput {
   description: string;
   lines: ValidatedManualJournal["lines"];
   file: StoredPrivateFile | null;
+  /** The file's description (record_attachments, 3-200 characters). */
+  fileDescription?: string;
   actorStaffUserId: string;
 }
 
-/** The entry, its lines and the attachment row, in `tx`. */
+/** The entry, its lines and the attachment, in `tx`. The file is the journal's attachment #1 in
+ * record_attachments (books-from-october.md §3.4, S7) and also its attachment_file_id, so a rolled-back
+ * release (which reads only that column) still shows it. */
 export async function insertStaffJournal(tx: Tx, input: InsertJournalInput) {
   if (input.file && input.file.purpose !== "journal_attachment") throw new Error(`expected a journal_attachment file, got ${input.file.purpose}`);
   const fileRow = input.file ? (await tx.insert(privateFiles).values(privateFileValues(input.file, input.actorStaffUserId)).returning())[0] : null;
@@ -111,7 +117,15 @@ export async function insertStaffJournal(tx: Tx, input: InsertJournalInput) {
     .returning();
   if (!entry) throw new Error("failed to insert the journal entry");
   await insertLines(tx, entry.id, input.lines);
-  return { entry, fileRow };
+  const attachment = fileRow
+    ? await insertRecordAttachment(tx, {
+        target: { type: "journal_entry", id: entry.id },
+        fileId: fileRow.id,
+        description: input.fileDescription ?? DEFAULT_JOURNAL_DESCRIPTION,
+        actorStaffUserId: input.actorStaffUserId,
+      })
+    : null;
+  return { entry, fileRow, attachment };
 }
 
 /** "Catat jurnal manual" (plan §5). Re-validated inside the transaction against the accounts and
