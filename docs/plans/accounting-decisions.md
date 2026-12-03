@@ -3,10 +3,12 @@
 Untuk: Ibu (akuntan Ammari)
 Dari: tim aplikasi Ammari
 
-**Status: semua 27 keputusan sudah DIPUTUSKAN.** Keputusan 1 sampai 25 diputuskan oleh pemilik dan
+**Status: semua keputusan sudah DIPUTUSKAN** (1 sampai 27, dan 29; nomor 28 tidak dipakai). Keputusan 1 sampai 25 diputuskan oleh pemilik dan
 akuntan pada 26 November 2026. Pada **29 November 2026** pemilik mengubah Keputusan 22, menambah
 Keputusan 23, memberi catatan pada Keputusan 17 dan 20, dan menetapkan Keputusan 26 dan 27. Semua
-perubahan 29 November bersifat **final** dari pemilik; tidak ada persetujuan terpisah dari akuntan.
+perubahan 29 November bersifat **final** dari pemilik; tidak ada persetujuan terpisah dari akuntan. Pada
+**3 Desember 2026** pemilik menetapkan Keputusan 29 (tombol "Ubah" untuk jurnal manual dan lampiran) dan
+mengubah Keputusan 27 karenanya.
 Rincian teknisnya ada di [books-from-october.md](books-from-october.md) (tanda "Q-n" di bawah
 menunjuk ke pertanyaan di §14 dokumen itu).
 
@@ -25,7 +27,8 @@ bulan yang sudah ditutup tidak diubah.
 
 Catatan umum:
 - Jurnal **tidak pernah diedit atau dihapus**. Kesalahan dibetulkan dengan jurnal pembalik, lalu
-  jurnal yang benar.
+  jurnal yang benar. Tombol "Ubah" pada jurnal manual (Keputusan 29) melakukan persis itu secara
+  otomatis; tidak ada jurnal yang ditimpa.
 - Bulan yang sudah **ditutup** dikunci. Koreksi yang datang belakangan masuk ke bulan pertama yang
   masih terbuka (Keputusan 23).
 - Daftar akun (bagan akun) bisa Ibu ubah sendiri: tambah sub-akun, ganti nama, nonaktifkan.
@@ -413,11 +416,14 @@ pindahkan; mencatat dana pribadi sebagai *Pinjaman dari pemilik*.
   cara lama, jurnal manual) punya **1 sampai 10 lampiran**: foto atau PDF.
 - **Nota pada PO** boleh **0 sampai 10**, karena PO bisa ada sebelum notanya datang.
 - Setiap lampiran **wajib punya keterangan** (3 sampai 200 karakter). Keterangan bisa diubah selama
-  lampirannya belum dibatalkan.
+  lampirannya belum dihapus **dan bulan catatannya belum ditutup** (diubah 3 Desember 2026, Keputusan
+  29); setiap perubahan tercatat (nilai lama, nilai baru, siapa, kapan).
 - Lampiran bisa ditambah kapan saja, termasuk pada bulan yang sudah ditutup, karena tidak mengubah
   jurnal.
-- Lampiran **tidak pernah dihapus**; yang salah **dibatalkan dengan alasan tertulis**. Lampiran
-  aktif terakhir pada catatan uang keluar tidak bisa dibatalkan: tambahkan penggantinya dulu.
+- Lampiran **tidak pernah dihapus dari penyimpanan**. "Hapus" dan "Ganti file" (Keputusan 29) hanya
+  **membatalkan** lampiran lama dengan alasan tertulis (siapa, kapan); filenya tetap disimpan dan
+  terlihat di "Riwayat lampiran". Lampiran aktif terakhir pada catatan uang keluar tidak bisa dihapus:
+  ganti filenya, atau tambahkan lampiran lain dulu.
 - Bukti lama yang hanya satu menjadi lampiran pertama dengan keterangan "Bukti bayar".
 - **Pembelian bahan cara lama** dan **jurnal manual lama** yang memang tidak punya file dibiarkan
   tanpa lampiran. Pembelian lama tanpa lampiran hanya **diperingatkan saat tutup bulan, tidak pernah
@@ -426,6 +432,47 @@ pindahkan; mencatat dana pribadi sebagai *Pinjaman dari pemilik*.
 **Tidak dipilih:** satu bukti per catatan; menghapus lampiran yang salah.
 
 Keputusan ini adalah aturan dokumentasi: tidak mengubah jurnal.
+
+### 29. Tombol "Ubah" untuk jurnal manual dan lampiran — DIPUTUSKAN (3 Desember 2026)
+
+**Aturan:** "Ubah" **tidak pernah menimpa** jurnal yang sudah dibukukan dan **tidak pernah
+menghilangkan** lampiran. Tombol ini hanya cara yang lebih mudah untuk memakai jalur yang sudah aman
+(jurnal pembalik, pembatalan lampiran), dan hanya **selama bulan catatannya belum ditutup**.
+
+*Jurnal manual:*
+- "Ubah" muncul di daftar dan halaman jurnal hanya untuk jurnal manual yang masih aktif (belum dibalik,
+  bukan jurnal pembalik), bulannya belum ditutup, dan bagi pengguna dengan izin kelola akuntansi.
+- Formulir jurnal manual terbuka dengan isi lama (tanggal, keterangan, baris, lampiran). Saat disimpan,
+  **dalam satu transaksi**: jurnal lama **dibalik** (alasan otomatis "Diubah menjadi JU-…", ditambah
+  catatan pengguna bila ada) dan jurnal baru **dicatat**. Keduanya saling tertaut: jurnal baru
+  "menggantikan JU-…", jurnal lama "diganti oleh JU-…".
+- Lampiran ikut ke jurnal baru (file yang sama, tanpa unggah ulang); aturan lampiran tetap berlaku.
+  Jurnal lama yang belum punya lampiran harus diberi lampiran dulu.
+- Ditolak bila tanggal baru jatuh di bulan yang sudah ditutup, dan bila jurnalnya sudah berubah sejak
+  formulir dibuka (dibalik, diubah orang lain, atau lampirannya berubah).
+- **Jurnal otomatis tidak bisa diubah langsung.** Tombolnya "Ubah di sumber", menuju catatan asalnya
+  (biaya, pembayaran, pembelian, batch, pesanan, dan sebagainya); mengubah catatan itu membukukan ulang
+  jurnalnya otomatis. Baris jurnal otomatis tidak pernah diubah tangan.
+- **Jurnal Umum** secara bawaan menyembunyikan pasangan yang sudah digantikan (jurnal lama yang diubah
+  dan pembaliknya) dan hanya menampilkan versi terbaru dengan tanda "diubah" yang menuju riwayatnya.
+  Pilihan "Tampilkan riwayat perubahan" menampilkan semuanya. Baris total memakai aturan yang sama
+  persis dengan daftarnya. Pembalikan manual biasa ("Balik") tetap tampil seperti sebelumnya.
+- **Laporan** (Neraca saldo, Buku besar, Laba rugi, dan lainnya) tidak berubah: selalu menghitung
+  semua jurnal, sehingga hasilnya tetap benar (pasangan jurnal lama dan pembaliknya saling menghapus).
+
+*Lampiran* pada biaya, iklan, pembayaran pemasok dan penjahit, pembelian bahan cara lama, dan jurnal
+manual:
+- Selama bulan catatannya belum ditutup: **"Ganti file"**, **"Ubah keterangan"** (3 sampai 200 karakter),
+  dan **"Hapus"** (dengan alasan singkat). Jumlah minimal lampiran tetap berlaku (catatan uang keluar
+  minimal 1; nota PO 0 sampai 10).
+- "Hapus" dan "Ganti file" tidak pernah menghapus file: lampiran lama dibatalkan (siapa, kapan, alasan),
+  filenya tetap disimpan, disembunyikan dari tampilan biasa dan terlihat di **"Riwayat lampiran"**.
+- Setelah bulan ditutup hanya **"Tambah lampiran"** yang boleh (seperti sebelumnya); ganti, ubah
+  keterangan, dan hapus ditolak oleh aplikasi dan oleh database. Nota PO tidak terikat bulan.
+- "Tambah lampiran" kini bisa memilih beberapa file sekaligus; setiap file tetap wajib berketerangan.
+
+**Tidak dipilih:** mengedit jurnal yang sudah dibukukan di tempat; menghapus file lampiran; mengubah
+baris jurnal otomatis dari Jurnal Umum.
 
 ---
 
@@ -463,4 +510,5 @@ tambahan 29 November 2026 diputuskan pemilik (final). Nomornya sama dengan nomor
 | 24 | Menjadi PT | Tutup buku, buka PT dengan saldo awal sendiri |
 | 25 | Pemetaan kategori biaya | Satu akun per kategori; kategori baru wajib dipetakan |
 | 26 | Sumber dana ("Dibayar dari") | Bank Ammari / Kas / Dana pribadi pemilik (setoran modal); uang diterima ke rekening pribadi = Prive; biaya dari saldo marketplace tanpa pilihan |
-| 27 | Bukti transaksi | 1 sampai 10 lampiran per catatan uang keluar (nota PO 0 sampai 10), wajib berketerangan, hanya bisa dibatalkan |
+| 27 | Bukti transaksi | 1 sampai 10 lampiran per catatan uang keluar (nota PO 0 sampai 10), wajib berketerangan, hanya bisa dibatalkan (ganti, ubah keterangan, hapus hanya selama bulan terbuka: Keputusan 29) |
+| 29 | Tombol "Ubah" | Jurnal manual diubah = dibalik + dicatat ulang dalam satu transaksi, selama bulan terbuka; jurnal otomatis diubah di sumbernya; lampiran diganti/dihapus = dibatalkan, file tetap ada |

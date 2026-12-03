@@ -202,6 +202,11 @@ export const journalEntries = pgTable(
     reversesEntryId: uuid("reverses_entry_id").unique(),
     // Stamped once, when this entry's reversal is inserted (the only UPDATE journals ever get).
     reversedByEntryId: uuid("reversed_by_entry_id").unique(),
+    // Migration 0070 (D-29, "Ubah jurnal"): on a manual journal posted by an edit, the manual journal it
+    // replaces. The edit reverses that original (in its own, open month) and posts this one in the same
+    // transaction (0070's deferred trigger checks it at commit). Unique: an original is replaced once.
+    // The original's "diganti oleh" is read through this column, so the original is never updated for it.
+    replacesEntryId: uuid("replaces_entry_id").unique(),
     description: text("description").notNull(),
     // NULL for the posting runner; the staff member for manual/opening entries.
     postedByStaffUserId: uuid("posted_by_staff_user_id").references(() => staffUsers.id, { onDelete: "restrict" }),
@@ -221,6 +226,9 @@ export const journalEntries = pgTable(
       .onDelete("restrict")
       .onUpdate("restrict"),
     foreignKey({ columns: [table.reversedByEntryId], foreignColumns: [table.id], name: "journal_entries_reversed_by_entry_id_fk" })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
+    foreignKey({ columns: [table.replacesEntryId], foreignColumns: [table.id], name: "journal_entries_replaces_entry_id_fk" })
       .onDelete("restrict")
       .onUpdate("restrict"),
     foreignKey({
@@ -266,6 +274,11 @@ export const journalEntries = pgTable(
     check(
       "journal_entries_not_self_check",
       sql`${table.reversesEntryId} is distinct from ${table.id} and ${table.reversedByEntryId} is distinct from ${table.id}`,
+    ),
+    // D-29: only a manual journal replaces another, and never itself.
+    check(
+      "journal_entries_replaces_check",
+      sql`${table.replacesEntryId} is null or (${table.kind} = 'manual' and ${table.replacesEntryId} <> ${table.id})`,
     ),
     // Manual and opening journals are always someone's.
     check("journal_entries_manual_actor_check", sql`${table.kind} not in ('manual', 'opening') or ${table.postedByStaffUserId} is not null`),

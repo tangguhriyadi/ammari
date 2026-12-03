@@ -6,6 +6,7 @@ import { formatDate, formatDateTime, formatRupiah } from "@ammari/ui/lib";
 import { AttachmentList } from "@/components/attachments/attachment-list";
 import { PaidFromValue } from "@/components/paid-from/paid-from-value";
 import { requireAllPermissions } from "@/lib/auth/require-all-permissions";
+import { lockedMonthLabel } from "@/lib/attachments/period";
 import { listRecordAttachments } from "@/lib/attachments/queries";
 import { ATTACHMENT_MANAGE_PERMISSIONS, keepsOneAttachment } from "@/lib/attachments/rules";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
@@ -99,6 +100,7 @@ export async function PaymentDetail({ id, documentType }: { id: string; document
           keepOne={keepsOneAttachment("supplier_payment")}
           addTarget={{ paymentId: payment.id }}
           addAction={addSupplierPaymentAttachmentAction}
+          lockedMonth={lockedMonthLabel(payment.paidAt, closedMonths)}
           findDuplicates={findDuplicateProofAction}
         />
       </div>

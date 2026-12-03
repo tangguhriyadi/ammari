@@ -1,7 +1,17 @@
 import "server-only";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, count, eq, isNull } from "drizzle-orm";
 import { isPostgresConstraintViolation } from "@ammari/commerce/errors";
-import { accessoryMovements, businessExpenses, fabricStockMovements, journalEntries, privateFiles, purchases, recordAttachments, supplierPayments } from "@ammari/db/schema";
+import {
+  accessoryMovements,
+  businessExpenses,
+  fabricStockMovements,
+  journalEntries,
+  privateFiles,
+  purchases,
+  RECORD_ATTACHMENT_MAX_ACTIVE,
+  recordAttachments,
+  supplierPayments,
+} from "@ammari/db/schema";
 import { ActionError, FieldError } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database, type Tx } from "@/lib/db";
 import { privateFileValues } from "@/lib/supplier-payments/private-file-values";
@@ -13,6 +23,7 @@ import {
   normalizeAttachmentVoidReason,
   type AttachmentTarget,
 } from "./rules";
+import { assertAttachmentMonthOpen, ATTACHMENT_PERIOD_MESSAGES } from "./period";
 
 // Attachments with descriptions: the write paths (docs/plans/books-from-october.md §6.1; session S7).
 // Callers (server actions, S8/S9) check ATTACHMENT_MANAGE_PERMISSIONS for the target first. Like every
@@ -21,8 +32,9 @@ import {
 // as `record_attachment` add / update_description / void, with the target and the description, never the
 // file's bytes. The 1-10 rule, the last-active rule and the append-only rules are enforced by
 // migration 0069's triggers under the parent row's lock (never a check-then-write here); their refusals
-// become the Indonesian messages below. Attachments change no journal, so none of this looks at closed
-// months: an attachment is added any time, also to a voided record (B11).
+// become the Indonesian messages below. An attachment is added any time, also to a voided record or in a
+// closed month (B11); since D-29 "Ganti file", "Ubah keterangan" and "Hapus" (a void) only while the
+// record's month is open (period.ts, checked under the record's lock; 0070's trigger is the backstop).
 
 type RecordAttachmentRow = typeof recordAttachments.$inferSelect;
 
@@ -98,6 +110,7 @@ export function mapAttachmentWriteError(error: unknown): never {
   if (isPostgresConstraintViolation(error, CHECK_VIOLATION, ["record_attachments_max"])) throw new FieldError("attachments", ATTACHMENT_MESSAGES.tooMany);
   if (isPostgresConstraintViolation(error, CHECK_VIOLATION, ["record_attachments_last"])) throw new ActionError(ATTACHMENT_MESSAGES.lastActive);
   if (isPostgresConstraintViolation(error, CHECK_VIOLATION, ["record_attachments_target"])) throw new ActionError(ATTACHMENT_MESSAGES.targetNotAllowed);
+  if (isPostgresConstraintViolation(error, CHECK_VIOLATION, ["record_attachments_period_open"])) throw new ActionError(ATTACHMENT_PERIOD_MESSAGES.closedNow);
   if (isPostgresConstraintViolation(error, CHECK_VIOLATION, ["record_attachments_description_check"])) throw new FieldError("description", ATTACHMENT_MESSAGES.description);
   // An unknown (or vanished) record: a target FK. Any other FK (staff, file) is a bug and stays raw.
   if (isPostgresConstraintViolation(error, "23503", TARGET_FKS)) throw new ActionError(ATTACHMENT_MESSAGES.recordNotFound);
@@ -168,6 +181,11 @@ export async function updateAttachmentDescription(
   const trimmed = normalizeAttachmentDescription(description);
   try {
     return await db.transaction(async (tx) => {
+      const [target] = await tx.select().from(recordAttachments).where(eq(recordAttachments.id, attachmentId));
+      if (!target) throw new ActionError(ATTACHMENT_MESSAGES.notFound);
+      // The record first (the void path's order), then its month, then the attachment.
+      await lockAttachmentRecord(tx, target);
+      await assertAttachmentMonthOpen(attachmentTargetOf(target), tx);
       const [before] = await tx.select().from(recordAttachments).where(eq(recordAttachments.id, attachmentId)).for("update");
       if (!before) throw new ActionError(ATTACHMENT_MESSAGES.notFound);
       if (before.voidedAt !== null) throw new ActionError(ATTACHMENT_MESSAGES.alreadyVoided);
@@ -210,6 +228,7 @@ export async function voidAttachment(
       if (!target) throw new ActionError(ATTACHMENT_MESSAGES.notFound);
       // The record first, then the attachment (the target never changes, so the unlocked read names it).
       await lockAttachmentRecord(tx, target);
+      await assertAttachmentMonthOpen(attachmentTargetOf(target), tx);
       const [before] = await tx.select().from(recordAttachments).where(eq(recordAttachments.id, attachmentId)).for("update");
       if (!before) throw new ActionError(ATTACHMENT_MESSAGES.notFound);
       const [row] = await tx
@@ -227,6 +246,90 @@ export async function voidAttachment(
         after: { attachment: row },
       });
       return row;
+    });
+  } catch (error) {
+    if (error instanceof ActionError || error instanceof FieldError) throw error;
+    mapAttachmentWriteError(error);
+  }
+}
+
+const TARGET_ID_COLUMN = {
+  business_expense: recordAttachments.businessExpenseId,
+  supplier_payment: recordAttachments.supplierPaymentId,
+  legacy_purchase_fabric: recordAttachments.fabricStockMovementId,
+  legacy_purchase_accessory: recordAttachments.accessoryMovementId,
+  journal_entry: recordAttachments.journalEntryId,
+  purchase: recordAttachments.purchaseId,
+} as const;
+
+/** The reason a replaced attachment is voided with when the user gives none. */
+export const DEFAULT_REPLACE_REASON = "Diganti dengan file baru";
+
+/** "Ganti file" (D-29): a new stored file takes the old one's place in ONE transaction: the new attachment
+ * row is inserted and the old one voided (never deleted; its file stays and it shows under "Riwayat
+ * lampiran"). Only while the record's month is open. At the 10-file cap the old one is voided first, else
+ * the new one is inserted first, so neither the cap nor the last-active rule refuses a swap. Validate the
+ * description and reason BEFORE storing the file. */
+export async function replaceAttachment(
+  attachmentId: string,
+  file: StoredPrivateFile,
+  description: string,
+  reason: string | null,
+  actorStaffUserId: string,
+  db: Database = defaultDb,
+): Promise<RecordAttachmentRow> {
+  const trimmed = normalizeAttachmentDescription(description);
+  const voidReason = reason && reason.trim() !== "" ? normalizeAttachmentVoidReason(reason) : DEFAULT_REPLACE_REASON;
+  try {
+    return await db.transaction(async (tx) => {
+      const [current] = await tx.select().from(recordAttachments).where(eq(recordAttachments.id, attachmentId));
+      if (!current) throw new ActionError(ATTACHMENT_MESSAGES.notFound);
+      const target = attachmentTargetOf(current);
+      const purpose = attachmentFilePurpose(target.type);
+      if (file.purpose !== purpose) throw new Error(`expected a ${purpose} file for a ${target.type} attachment, got ${file.purpose}`);
+      await lockAttachmentRecord(tx, current);
+      await assertAttachmentMonthOpen(target, tx);
+      const [before] = await tx.select().from(recordAttachments).where(eq(recordAttachments.id, attachmentId)).for("update");
+      if (!before) throw new ActionError(ATTACHMENT_MESSAGES.notFound);
+      if (before.voidedAt !== null) throw new ActionError(ATTACHMENT_MESSAGES.alreadyVoided);
+
+      const [{ active } = { active: 0 }] = await tx
+        .select({ active: count() })
+        .from(recordAttachments)
+        .where(and(eq(TARGET_ID_COLUMN[target.type], target.id), isNull(recordAttachments.voidedAt)));
+
+      const voidOld = async () => {
+        const [row] = await tx
+          .update(recordAttachments)
+          .set({ voidedAt: new Date(), voidedByStaffUserId: actorStaffUserId, voidReason })
+          .where(and(eq(recordAttachments.id, attachmentId), isNull(recordAttachments.voidedAt)))
+          .returning();
+        if (!row) throw new ActionError(ATTACHMENT_MESSAGES.alreadyVoided);
+        return row;
+      };
+      const addNew = async () => {
+        const [fileRow] = await tx.insert(privateFiles).values(privateFileValues(file, actorStaffUserId)).returning();
+        if (!fileRow) throw new Error("failed to insert private file");
+        return insertRecordAttachment(tx, { target, fileId: fileRow.id, description: trimmed, actorStaffUserId });
+      };
+      let voided: RecordAttachmentRow;
+      let added: RecordAttachmentRow;
+      if (active >= RECORD_ATTACHMENT_MAX_ACTIVE) {
+        voided = await voidOld();
+        added = await addNew();
+      } else {
+        added = await addNew();
+        voided = await voidOld();
+      }
+      await writeAuditLog(tx, {
+        actorStaffUserId,
+        action: "replace",
+        entityType: "record_attachment",
+        entityId: attachmentId,
+        before: { attachment: before },
+        after: { attachment: voided, replacement: added },
+      });
+      return added;
     });
   } catch (error) {
     if (error instanceof ActionError || error instanceof FieldError) throw error;

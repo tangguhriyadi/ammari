@@ -9,15 +9,17 @@ import { isMonthStart } from "@/lib/accounting/period-rules";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
 import { parseJournalFilters, toSearchParams, type RawJournalParams } from "@/lib/accounting/filters";
 import { JOURNAL_KIND_LABELS, JOURNAL_SOURCE_TYPE_LABELS } from "@/lib/accounting/labels";
-import { getPostingStatus, listJournalEntries, listOpenPostingIssues, listPostableAccounts } from "@/lib/accounting/queries";
+import { getJournalTotals, getPostingStatus, listJournalEntries, listOpenPostingIssues, listPostableAccounts } from "@/lib/accounting/queries";
 import { JournalList } from "../_components/journal-list";
 import { PostingIssues } from "../_components/posting-issues";
 import { PostingStatusNotice } from "../_components/posting-status-notice";
 import { RunPostingButton } from "../_components/run-posting-button";
 
 // Jurnal umum (docs/plans/accounting.md §6, Session 2): every journal in a date range, newest
-// first, filterable by source, kind and account. Read-only: journals are never edited (a wrong one
-// is reversed by the engine). Filters live in the URL (a plain GET form).
+// first, filterable by source, kind and account. A manual journal's "Ubah" reverses and reposts it (D-29);
+// by default the superseded pairs (an edited original and its automatic reversal) are hidden, in the list
+// and in its totals alike, and "Tampilkan riwayat perubahan" shows them. Filters live in the URL (a
+// plain GET form).
 
 export default async function JournalPage({ searchParams }: { searchParams: Promise<RawJournalParams & { page?: string; perPage?: string; issueMonth?: string | string[] }> }) {
   const session = await requirePermission("accounting.view");
@@ -30,10 +32,11 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
   const issueMonth = rawIssueMonth && isMonthStart(rawIssueMonth) ? rawIssueMonth : null;
   const defaults = parseJournalFilters({}, today);
   const isDefault =
-    filters.from === defaults.from && filters.to === defaults.to && !filters.sourceType && !filters.kind && !filters.accountCode;
+    filters.from === defaults.from && filters.to === defaults.to && !filters.sourceType && !filters.kind && !filters.accountCode && !filters.showHistory;
 
-  const [{ rows, pagination }, issues, accountOptions, postingStatus] = await Promise.all([
+  const [{ rows, pagination }, totals, issues, accountOptions, postingStatus] = await Promise.all([
     listJournalEntries(filters, raw.page, raw.perPage),
+    getJournalTotals(filters),
     listOpenPostingIssues(20, defaultDb, issueMonth ? { month: issueMonth } : {}),
     listPostableAccounts(),
     getPostingStatus(),
@@ -96,6 +99,10 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
           <Label htmlFor="journal-account">Akun</Label>
           <AccountCombobox key={filters.accountCode ?? ""} id="journal-account" name="account" defaultValue={filters.accountCode ?? ""} accounts={accountOptions} emptyLabel="Semua" />
         </div>
+        <label className="flex min-h-11 items-center gap-3 text-base text-neutral-900 lg:col-span-2">
+          <input type="checkbox" name="history" value="1" defaultChecked={filters.showHistory} className="size-5 shrink-0 accent-brand" />
+          Tampilkan riwayat perubahan
+        </label>
         <div className="flex items-center gap-3">
           <Button type="submit">Terapkan</Button>
           {!isDefault && (
@@ -105,12 +112,12 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
           )}
         </div>
       </form>
-      <JournalList rows={rows} filtered={!isDefault} canManage={canManage} />
+      <JournalList rows={rows} filtered={!isDefault} canManage={canManage} totals={{ ...totals, accountCode: filters.accountCode }} />
       <Pagination
         pagination={pagination}
         basePath="/accounting/journal"
         searchParams={{
-          ...toSearchParams({ from: filters.from, to: filters.to, source: filters.sourceType, kind: filters.kind, account: filters.accountCode }),
+          ...toSearchParams({ from: filters.from, to: filters.to, source: filters.sourceType, kind: filters.kind, account: filters.accountCode, history: filters.showHistory ? "1" : null }),
           perPage: raw.perPage,
         }}
         itemLabel="jurnal"

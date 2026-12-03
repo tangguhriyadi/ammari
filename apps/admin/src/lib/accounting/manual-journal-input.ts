@@ -16,6 +16,8 @@ export const MAX_LINE_MEMO_LENGTH = 500;
 /** Rp1 triliun per line: far above any real entry, and keeps every total a safe integer. */
 export const MAX_LINE_AMOUNT = 1_000_000_000_000;
 export const MAX_REVERSAL_REASON_LENGTH = 300;
+/** "Catatan perubahan" of an edit (D-29), appended to the reversal's "Diubah menjadi JU-…". */
+export const MAX_EDIT_NOTE_LENGTH = 200;
 
 export const MANUAL_JOURNAL_MESSAGES = {
   invalidDate: "Tanggal jurnal tidak valid.",

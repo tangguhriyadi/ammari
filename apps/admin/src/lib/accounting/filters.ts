@@ -33,6 +33,9 @@ export interface JournalFilters extends DateRange {
   sourceType: JournalSourceType | null;
   kind: JournalEntryKind | null;
   accountCode: string | null;
+  /** "Tampilkan riwayat perubahan" (D-29): also the edited originals and their automatic reversals.
+   * Off (undefined) by default. */
+  showHistory?: boolean;
 }
 
 export interface RawJournalParams {
@@ -41,6 +44,7 @@ export interface RawJournalParams {
   source?: string | string[];
   kind?: string | string[];
   account?: string | string[];
+  history?: string | string[];
 }
 
 export function parseJournalFilters(raw: RawJournalParams, today: string): JournalFilters {
@@ -52,6 +56,7 @@ export function parseJournalFilters(raw: RawJournalParams, today: string): Journ
     sourceType: source && source in JOURNAL_SOURCE_TYPE_LABELS ? (source as JournalSourceType) : null,
     kind: kind && (JOURNAL_ENTRY_KINDS as readonly string[]).includes(kind) ? (kind as JournalEntryKind) : null,
     accountCode: account && ACCOUNT_CODE.test(account) ? account : null,
+    showHistory: first(raw.history) === "1",
   };
 }
 

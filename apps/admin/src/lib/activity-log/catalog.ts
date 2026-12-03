@@ -369,6 +369,7 @@ export const AUDIT_CATALOG: Record<string, EntityTypeEntry> = {
       create_manual: { label: "Jurnal manual dicatat" },
       create_opening: { label: "Saldo awal dibukukan" },
       reverse: { label: "Jurnal dibalik" },
+      edit: { label: "Jurnal manual diubah (dibalik dan dicatat ulang)" },
       post_pph_final: { label: "PPh final bulanan dibukukan saat tutup buku" },
       post_year_close: { label: "Jurnal penutup tahun dibukukan" },
       reverse_close_posting: { label: "Jurnal tutup buku dibalik untuk dihitung ulang" },
@@ -456,7 +457,8 @@ export const AUDIT_CATALOG: Record<string, EntityTypeEntry> = {
     actions: {
       add: { label: "Lampiran ditambahkan" },
       update_description: { label: "Keterangan lampiran diubah" },
-      void: { label: "Lampiran dibatalkan" },
+      void: { label: "Lampiran dihapus" },
+      replace: { label: "File lampiran diganti" },
     },
   },
   import_batch: {

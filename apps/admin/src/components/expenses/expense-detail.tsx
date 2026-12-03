@@ -3,6 +3,7 @@ import { monthStartOf } from "@ammari/accounting";
 import { Badge, Breadcrumb, Card, PageHeader } from "@ammari/ui";
 import { formatDate, formatDateTime, formatRupiah } from "@ammari/ui/lib";
 import { requireAllPermissions } from "@/lib/auth/require-all-permissions";
+import { lockedMonthLabel } from "@/lib/attachments/period";
 import { listRecordAttachments } from "@/lib/attachments/queries";
 import { ATTACHMENT_MANAGE_PERMISSIONS, keepsOneAttachment } from "@/lib/attachments/rules";
 import { expenseGroupOfKind } from "@/lib/expense-categories/catalog";
@@ -100,6 +101,7 @@ export async function ExpenseDetail({ id, scope }: { id: string; scope: ExpenseC
           keepOne={keepsOneAttachment("business_expense")}
           addTarget={{ expenseId: row.id }}
           addAction={addExpenseAttachmentAction}
+          lockedMonth={lockedMonthLabel(row.expenseDate, closedMonths)}
           findDuplicates={findExpenseProofDuplicatesAction}
         />
       </div>

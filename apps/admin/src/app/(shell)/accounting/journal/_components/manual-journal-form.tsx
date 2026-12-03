@@ -7,11 +7,11 @@ import { AccountCombobox } from "@/components/accounting/account-combobox";
 import { Button, Dialog, Input, Label, Textarea, useToast } from "@ammari/ui";
 import { formatRupiah } from "@ammari/ui/lib";
 import { parseRupiah } from "@/lib/products/money";
-import type { ResolvedTemplate, ResolvedTemplateOption } from "@/lib/accounting/manual-journal-input";
+import { MAX_EDIT_NOTE_LENGTH, type ResolvedTemplate, type ResolvedTemplateOption } from "@/lib/accounting/manual-journal-input";
 import type { AttachmentDraft } from "@/components/attachments/attachment-draft-list";
 import { RecordAttachmentDrafts, SavedRecordNotice } from "@/components/attachments/record-attachment-drafts";
 import { useAttachmentUploads, type FirstSaveResult } from "@/components/attachments/use-attachment-uploads";
-import { addJournalAttachmentAction, findJournalAttachmentDuplicatesAction, postManualJournalAction } from "../actions";
+import { addJournalAttachmentAction, editManualJournalAction, findJournalAttachmentDuplicatesAction, postManualJournalAction } from "../actions";
 
 // "Catat jurnal manual" (docs/plans/accounting.md §5, Session 4): date, description, two or more
 // lines (account, debit OR credit, memo), 1-10 attachments each with a description (S9, saved one
@@ -21,6 +21,21 @@ import { addJournalAttachmentAction, findJournalAttachmentDuplicatesAction, post
 // §5 step 6) leaves the lines that depend on it blank until an option is picked; an option not yet
 // available on the journal's date (Bank Ammari before 9 Oct 2026) is disabled with its reason. The
 // totals are shown live; the server validates everything again (lib/accounting/manual-journal-input.ts).
+
+/** "Ubah jurnal" (D-29): the journal being replaced. Its attachments carry over (copied by the server);
+ * more are added on the new journal's page afterwards. */
+export interface JournalEditTarget {
+  entryId: string;
+  entryNo: string;
+  version: string;
+  attachments: { id: string; description: string; originalFilename: string }[];
+}
+
+export interface JournalInitialValues {
+  entryDate: string;
+  description: string;
+  lines: { accountCode: string; debit: number; credit: number; memo: string | null }[];
+}
 
 export interface AccountChoice {
   code: string;
@@ -50,7 +65,19 @@ function amountOf(raw: string): number {
   return raw.trim() === "" ? 0 : (parseRupiah(raw) ?? 0);
 }
 
-export function ManualJournalForm({ accounts, templates, defaultDate }: { accounts: AccountChoice[]; templates: ResolvedTemplate[]; defaultDate: string }) {
+export function ManualJournalForm({
+  accounts,
+  templates,
+  defaultDate,
+  edit,
+  initial,
+}: {
+  accounts: AccountChoice[];
+  templates: ResolvedTemplate[];
+  defaultDate: string;
+  edit?: JournalEditTarget;
+  initial?: JournalInitialValues;
+}) {
   const router = useRouter();
   const toast = useToast();
   const formId = useId();
@@ -61,13 +88,25 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
       mounted.current = false;
     };
   }, []);
-  const [entryDate, setEntryDate] = useState(defaultDate);
-  const [description, setDescription] = useState("");
+  const [entryDate, setEntryDate] = useState(initial?.entryDate ?? defaultDate);
+  const [description, setDescription] = useState(initial?.description ?? "");
+  const [note, setNote] = useState("");
+  const [editPending, setEditPending] = useState(false);
   // Deterministic ids (0, 1, ...) so the server render and hydration agree; keys only.
-  const nextId = useRef(2);
+  const nextId = useRef(Math.max(2, initial?.lines.length ?? 0));
   // Ids are taken outside any state updater (an updater may run twice in StrictMode).
   const takeIds = (count: number) => Array.from({ length: count }, () => nextId.current++);
-  const [lines, setLines] = useState<LineState[]>(() => [blankLine(0), blankLine(1)]);
+  const [lines, setLines] = useState<LineState[]>(() =>
+    initial && initial.lines.length > 0
+      ? initial.lines.map((line, index) => ({
+          id: index,
+          accountCode: line.accountCode,
+          debit: line.debit > 0 ? String(line.debit) : "",
+          credit: line.credit > 0 ? String(line.credit) : "",
+          memo: line.memo ?? "",
+        }))
+      : [blankLine(0), blankLine(1)],
+  );
   const [templateHint, setTemplateHint] = useState<string | null>(null);
   // A template replaces the lines and the description: confirmed first when something was typed.
   const [pendingTemplate, setPendingTemplate] = useState<ResolvedTemplate | null>(null);
@@ -91,7 +130,7 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
   });
   const { saved } = uploads;
   // The whole form is fixed while saving and once the journal exists.
-  const saving = uploads.pending || saved !== null;
+  const saving = uploads.pending || saved !== null || editPending;
 
   const debitTotal = lines.reduce((total, line) => total + amountOf(line.debit), 0);
   const creditTotal = lines.reduce((total, line) => total + amountOf(line.credit), 0);
@@ -182,7 +221,41 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
     }
   }
 
+  async function submitEdit(target: JournalEditTarget) {
+    const formData = new FormData();
+    formData.set("entryId", target.entryId);
+    formData.set("version", target.version);
+    formData.set("entryDate", entryDate);
+    formData.set("description", description);
+    formData.set("note", note);
+    formData.set("lines", JSON.stringify(lines.map(({ accountCode, debit, credit, memo }) => ({ accountCode, debit, credit, memo }))));
+    setEditPending(true);
+    try {
+      const result = await editManualJournalAction(formData);
+      if (!result.ok) {
+        setError(result.error);
+        setFieldErrors(result.fieldErrors ?? {});
+        if (mounted.current) setEditPending(false);
+        return;
+      }
+      // Stays pending (form fixed) until the navigation lands: a second click would only send a stale version.
+      toast.success(`${target.entryNo} diubah menjadi ${result.data.entryNo}`);
+      if (mounted.current) router.push(`/accounting/journal/${result.data.entryId}`);
+    } catch {
+      // The server may have saved it before the connection dropped.
+      setError(`Gagal menyimpan perubahan. Periksa koneksi, buka ${target.entryNo} untuk melihat apakah sudah diubah, lalu coba lagi.`);
+      if (mounted.current) setEditPending(false);
+    }
+  }
+
   function handleSubmit() {
+    if (edit) {
+      if (editPending) return;
+      setError(null);
+      setFieldErrors({});
+      void submitEdit(edit);
+      return;
+    }
     if (saving || uploads.processing || uploads.isSending()) return;
     if (activeChoice && activeChoice.value === null && activeChoice.dependent.length > 0) {
       setChoiceError(`Pilih ${activeChoice.template.choice?.label ?? "pilihan"} dulu.`);
@@ -207,7 +280,7 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
         handleSubmit();
       }}
     >
-      {templates.length > 0 && (
+      {!edit && templates.length > 0 && (
         <section className="flex flex-col gap-2" aria-label="Contoh jurnal">
           <p className="text-sm font-medium text-neutral-700">Isi cepat</p>
           <div className="flex flex-wrap gap-2">
@@ -369,6 +442,37 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
         )}
       </section>
 
+      {edit ? (
+        <section className="flex max-w-xl flex-col gap-3" aria-label="Lampiran dan catatan perubahan">
+          <div className="flex flex-col gap-1">
+            <h2 className="text-base font-semibold text-neutral-900">Lampiran ({edit.attachments.length})</h2>
+            <p className="text-sm text-neutral-600">File yang sama dibawa ke jurnal baru, tanpa unggah ulang. Tambah atau ganti lampiran di halaman jurnal baru.</p>
+            <ul className="flex flex-col gap-1" data-testid="carried-attachments">
+              {edit.attachments.map((attachment, index) => (
+                <li key={attachment.id} className="text-base break-words text-neutral-900">
+                  {index + 1}. {attachment.description} <span className="text-sm text-neutral-600">({attachment.originalFilename})</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${formId}-note`}>Catatan perubahan (opsional)</Label>
+            <Textarea
+              id={`${formId}-note`}
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              maxLength={MAX_EDIT_NOTE_LENGTH}
+              rows={2}
+              error={fieldErrors.note}
+              disabled={saving}
+              aria-describedby={`${formId}-note-hint`}
+            />
+            <p id={`${formId}-note-hint`} className="text-sm text-neutral-600">
+              {edit.entryNo} dibalik otomatis dengan alasan &quot;Diubah menjadi JU-…&quot;; catatan ini ditambahkan ke alasan itu.
+            </p>
+          </div>
+        </section>
+      ) : (
       <div className="flex max-w-xl flex-col gap-3">
         <RecordAttachmentDrafts id={`${formId}-attachments`} uploads={uploads} findDuplicates={findJournalAttachmentDuplicatesAction} />
         {saved && (
@@ -384,6 +488,7 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
           />
         )}
       </div>
+      )}
 
       {error && (
         <p role="alert" className="text-sm text-danger-700">
@@ -401,7 +506,11 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
         onConfirm={() => pendingTemplate && applyTemplate(pendingTemplate)}
       />
       <div className="flex flex-wrap items-center gap-3">
-        {saved ? (
+        {edit ? (
+          <Button type="submit" loading={editPending}>
+            Simpan perubahan
+          </Button>
+        ) : saved ? (
           !uploads.pending && (
             <Button type="button" onClick={uploads.finish}>
               Selesai
@@ -413,9 +522,9 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
           </Button>
         )}
         {/* Hidden while uploading: leaving would drop the remaining files. */}
-        {!uploads.pending && (
-          <Link href="/accounting/journal" className="text-base font-medium text-brand hover:underline">
-            Kembali ke Jurnal Umum
+        {!uploads.pending && !editPending && (
+          <Link href={edit ? `/accounting/journal/${edit.entryId}` : "/accounting/journal"} className="text-base font-medium text-brand hover:underline">
+            {edit ? `Batal, kembali ke ${edit.entryNo}` : "Kembali ke Jurnal Umum"}
           </Link>
         )}
       </div>

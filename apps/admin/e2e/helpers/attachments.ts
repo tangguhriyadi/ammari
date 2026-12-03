@@ -40,18 +40,30 @@ export async function describeOnDetail(page: Page, number: number, description: 
   await expect(page.getByTestId("attachment").filter({ hasText: `${number}. ${description}` })).toHaveCount(1);
 }
 
-/** "Batalkan" attachment `number` in the in-page sheet: the reason is required. */
+/** "Hapus" attachment `number` in the in-page sheet: the reason is required (D-29: a void, the file kept). */
 export async function voidOnDetail(page: Page, number: number, reason: string): Promise<void> {
-  await page.getByRole("button", { name: `Batalkan lampiran ${number}` }).click();
-  const sheet = page.getByRole("dialog", { name: `Batalkan lampiran ${number}?` });
-  await sheet.getByRole("button", { name: "Batalkan lampiran" }).click();
-  await expect(sheet.getByText("Alasan pembatalan wajib diisi.")).toBeVisible();
-  await sheet.getByLabel("Alasan pembatalan").fill(reason);
-  await sheet.getByRole("button", { name: "Batalkan lampiran" }).click();
+  await page.getByRole("button", { name: `Hapus lampiran ${number}` }).click();
+  const sheet = page.getByRole("dialog", { name: `Hapus lampiran ${number}?` });
+  await sheet.getByRole("button", { name: "Hapus lampiran" }).click();
+  await expect(sheet.getByText("Alasan wajib diisi.")).toBeVisible();
+  await sheet.getByRole("textbox", { name: /^Alasan/ }).fill(reason);
+  await sheet.getByRole("button", { name: "Hapus lampiran" }).click();
   await expect(sheet).toBeHidden({ timeout: 15_000 });
 }
 
-export const LAST_ATTACHMENT_REFUSED = "Lampiran terakhir tidak bisa dibatalkan. Tambahkan lampiran pengganti dulu.";
+/** "Ganti file" of attachment `number` (D-29): a new file, its description (starting from the old one). */
+export async function replaceOnDetail(page: Page, number: number, file: PickedFile, description: string): Promise<void> {
+  await page.getByRole("button", { name: `Ganti file lampiran ${number}` }).click();
+  const dialog = page.getByRole("dialog", { name: `Ganti file lampiran ${number}` });
+  await dialog.locator('input[type="file"]').setInputFiles({ name: file.name, mimeType: file.mimeType, buffer: file.buffer });
+  const row = dialog.getByTestId("attachment-draft");
+  await expect(row).toContainText(file.name);
+  await row.getByLabel("Keterangan lampiran 1").fill(description);
+  await dialog.getByRole("button", { name: "Simpan file baru" }).click();
+  await expect(dialog).toBeHidden({ timeout: 15_000 });
+}
+
+export const LAST_ATTACHMENT_REFUSED = "Lampiran terakhir tidak bisa dihapus. Pakai Ganti file, atau tambahkan lampiran lain dulu.";
 
 export async function expectNoHorizontalScroll(page: Page): Promise<void> {
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);

@@ -19,6 +19,7 @@ import {
 import { qualifiedColumn } from "@ammari/db/sql-helpers";
 import { monthEndOf, resolveReportRange, type ReportRange } from "@ammari/accounting";
 import { getBooksStart } from "@ammari/accounting/runner";
+import { loadClosedMonths } from "@ammari/accounting/ledger-write";
 import { resolvePagination, type Pagination } from "@ammari/ui/lib";
 import { activeAttachmentCount } from "@/lib/attachments/queries";
 import { defaultDb, type Database } from "@/lib/db";
@@ -57,13 +58,51 @@ export interface JournalEntryRow {
   source: SourceRef | null;
   reversesEntryNo: string | null;
   reversedByEntryNo: string | null;
+  /** D-29: the manual journal this one replaced through "Ubah" ("menggantikan JU-…"). */
+  replacesEntryNo: string | null;
+  /** D-29: the journal that replaced this one ("diganti oleh JU-…"), with its id for the link. */
+  replacedByEntryNo: string | null;
+  replacedById: string | null;
+  /** This is the automatic reversal of an edited original (hidden with it by default). */
+  isEditReversal: boolean;
   lines: JournalLineRow[];
   debitTotal: number;
   /** A manual or opening journal not yet reversed: staff may reverse it (plan §7). */
   canReverse: boolean;
+  /** "Ubah" (D-29): an active manual journal whose month is open. The page also needs accounting.manage. */
+  canEdit: boolean;
+  /** "Ubah di sumber" (D-29): the page of the record an active automatic journal comes from, where an
+   * edit reposts it. Null for a manual journal or a source without a page. */
+  editSourceHref: string | null;
   /** Active attachments (record_attachments); only manual and opening journals have any. */
   attachmentCount: number;
   postedByName: string | null;
+}
+
+/** "Ubah di sumber" (D-29): the admin page of the record an automatic journal comes from, by its posting
+ * key, as SQL (one expression, no extra round trip). Unknown and period-close sources give null. */
+function sourceEditPath(): SQL<string | null> {
+  const sourceType = qualifiedColumn(journalEntries, journalEntries.sourceType);
+  const sourceId = qualifiedColumn(journalEntries, journalEntries.sourceId);
+  // Compared as uuid (never id::text), so each lookup uses the source table's primary key; a source id
+  // that is not a uuid finds nothing instead of failing the cast.
+  const sourceUuid = sql`(case when ${sourceId} ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then ${sourceId}::uuid end)`;
+  return sql<string | null>`case ${sourceType}
+    when 'business_expense' then '/expenses/' || ${sourceId}
+    when 'supplier_payment' then (select case when sp.purchase_id is not null then '/purchases/payments/' || sp.id when sp.production_batch_id is not null then '/production/payments/' || sp.id end from supplier_payments sp where sp.id = ${sourceUuid})
+    when 'purchase' then '/purchases/' || ${sourceId}
+    when 'production_batch' then '/production/' || ${sourceId}
+    when 'goods_receipt_item' then (select coalesce('/purchases/' || gr.purchase_id, '/production/' || gr.production_batch_id) from goods_receipt_items gri join goods_receipts gr on gr.id = gri.goods_receipt_id where gri.id = ${sourceUuid})
+    when 'defect_movement' then '/stock/defects'
+    when 'fabric_stock_movement' then (select '/purchases/' || m.id from fabric_stock_movements m where m.id = ${sourceUuid} and m.type = 'purchase' and m.ref_type <> 'goods_receipt')
+    when 'accessory_movement' then (select '/purchases/' || m.id from accessory_movements m where m.id = ${sourceUuid} and m.type = 'purchase' and m.ref_type <> 'goods_receipt')
+    when 'stock_movement' then (select '/stock/' || m.sku from stock_movements m where m.id = ${sourceUuid})
+    when 'order' then '/orders/' || ${sourceId}
+    when 'payment' then (select '/orders/' || p.order_id from payments p where p.id = ${sourceUuid})
+    when 'shipment' then (select '/orders/' || s.order_id from shipments s where s.id = ${sourceUuid})
+    when 'order_channel_fee' then (select '/orders/' || f.order_id from order_channel_fees f where f.id = ${sourceUuid})
+    when 'order_settlement' then (select '/orders/' || o.order_id from order_settlements o where o.id = ${sourceUuid})
+  end`;
 }
 
 /** The document a journal came from, with a link to its page when one exists. */
@@ -83,8 +122,15 @@ function sourceRef(row: {
   return null;
 }
 
+/** D-29: hides the superseded pairs, an edited original (some journal replaces it) and its automatic
+ * reversal. The list and its totals both use exactly this; reports never do (they count every journal). */
+export function notSupersededCondition(): SQL {
+  return sql`not exists (select 1 from ${journalEntries} as "superseding" where "superseding"."replaces_entry_id" = (case when ${qualifiedColumn(journalEntries, journalEntries.kind)} = 'reversal' then ${qualifiedColumn(journalEntries, journalEntries.reversesEntryId)} else ${qualifiedColumn(journalEntries, journalEntries.id)} end))`;
+}
+
 function journalWhere(filters: JournalFilters): SQL | undefined {
   const conditions: (SQL | undefined)[] = [gte(journalEntries.entryDate, filters.from), lte(journalEntries.entryDate, filters.to)];
+  if (!filters.showHistory) conditions.push(notSupersededCondition());
   if (filters.sourceType) conditions.push(eq(journalEntries.sourceType, filters.sourceType));
   if (filters.kind) conditions.push(eq(journalEntries.kind, filters.kind));
   if (filters.accountCode) {
@@ -109,6 +155,25 @@ export async function listJournalEntries(
   return { rows: await selectJournalRows(db, where, pagination), pagination };
 }
 
+export interface JournalTotals {
+  debit: number;
+  credit: number;
+}
+
+/** Debit and credit summed over every journal matching the list's filters, across all pages. With an
+ * account filter only that account's lines count, so the two sides need not be equal. */
+export async function getJournalTotals(filters: JournalFilters, db: Database = defaultDb): Promise<JournalTotals> {
+  const [row] = await db
+    .select({
+      debit: sql<number>`coalesce(sum(${journalLines.debit}), 0)::bigint`.mapWith(Number),
+      credit: sql<number>`coalesce(sum(${journalLines.credit}), 0)::bigint`.mapWith(Number),
+    })
+    .from(journalLines)
+    .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
+    .where(and(journalWhere(filters), filters.accountCode ? eq(journalLines.accountCode, filters.accountCode) : undefined));
+  return { debit: row?.debit ?? 0, credit: row?.credit ?? 0 };
+}
+
 /** One manual or opening journal for its detail page (its attachments, books-from-october.md §7.2),
  * or null for a malformed or unknown id and for every other kind. */
 export async function getStaffJournalEntry(entryId: string, db: Database = defaultDb): Promise<JournalEntryRow | null> {
@@ -117,9 +182,31 @@ export async function getStaffJournalEntry(entryId: string, db: Database = defau
   return row ?? null;
 }
 
+/** "Riwayat perubahan" of a journal (D-29): every earlier version it replaced through "Ubah" (walking
+ * replaces_entry_id back) with each one's automatic reversal, newest first. Empty for a journal that
+ * was never edited. */
+export async function getJournalEditHistory(entryId: string, db: Database = defaultDb): Promise<JournalEntryRow[]> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entryId)) return [];
+  const rows = await db.execute<{ id: string }>(sql`
+    with recursive chain(id, replaces_entry_id, depth) as (
+      select j.id, j.replaces_entry_id, 0 from journal_entries j where j.id = ${entryId}
+      union all
+      select p.id, p.replaces_entry_id, chain.depth + 1 from journal_entries p join chain on p.id = chain.replaces_entry_id where chain.depth < 200
+    )
+    select c.id from chain c where c.depth > 0
+    union
+    select r.id from journal_entries r join chain c on r.reverses_entry_id = c.id where c.depth > 0`);
+  const ids = [...rows].map((row) => row.id);
+  if (ids.length === 0) return [];
+  return selectJournalRows(db, inArray(journalEntries.id, ids), { limit: ids.length, offset: 0 });
+}
+
 async function selectJournalRows(db: Database, where: SQL | undefined, page: { limit: number; offset: number }): Promise<JournalEntryRow[]> {
   const reverses = alias(journalEntries, "reverses");
   const reversedBy = alias(journalEntries, "reversed_by");
+  const replaces = alias(journalEntries, "replaces");
+  const replacedBy = alias(journalEntries, "replaced_by");
+  const reversedOriginalReplacement = alias(journalEntries, "reversal_target_replaced_by");
   const entries = await db
     .select({
       id: journalEntries.id,
@@ -132,6 +219,11 @@ async function selectJournalRows(db: Database, where: SQL | undefined, page: { l
       sourceEvent: journalEntries.sourceEvent,
       reversesEntryNo: reverses.entryNo,
       reversedByEntryNo: reversedBy.entryNo,
+      replacesEntryNo: replaces.entryNo,
+      replacedByEntryNo: replacedBy.entryNo,
+      replacedById: replacedBy.id,
+      reversalTargetReplacedId: reversedOriginalReplacement.id,
+      editSourcePath: sourceEditPath(),
       attachmentCount: activeAttachmentCount("journal_entry", sql`"journal_entries"."id"`),
       postedByName: staffUsers.name,
       expenseNo: businessExpenses.expenseNo,
@@ -142,6 +234,9 @@ async function selectJournalRows(db: Database, where: SQL | undefined, page: { l
     .from(journalEntries)
     .leftJoin(reverses, eq(reverses.id, journalEntries.reversesEntryId))
     .leftJoin(reversedBy, eq(reversedBy.id, journalEntries.reversedByEntryId))
+    .leftJoin(replaces, eq(replaces.id, journalEntries.replacesEntryId))
+    .leftJoin(replacedBy, eq(replacedBy.replacesEntryId, journalEntries.id))
+    .leftJoin(reversedOriginalReplacement, and(eq(journalEntries.kind, "reversal"), eq(reversedOriginalReplacement.replacesEntryId, journalEntries.reversesEntryId)))
     .leftJoin(staffUsers, eq(staffUsers.id, journalEntries.postedByStaffUserId))
     .leftJoin(businessExpenses, and(eq(journalEntries.sourceType, "business_expense"), sql`${businessExpenses.id}::text = ${journalEntries.sourceId}`))
     .leftJoin(supplierPayments, and(eq(journalEntries.sourceType, "supplier_payment"), sql`${supplierPayments.id}::text = ${journalEntries.sourceId}`))
@@ -168,13 +263,19 @@ async function selectJournalRows(db: Database, where: SQL | undefined, page: { l
           .where(inArray(journalLines.entryId, entries.map((entry) => entry.id)))
           .orderBy(asc(journalLines.entryId), asc(journalLines.lineNo));
 
+  const closedMonths = entries.length === 0 ? new Set<string>() : await loadClosedMonths(db);
   const linesByEntry = new Map<string, JournalLineRow[]>();
   for (const { entryId, ...line } of lineRows) linesByEntry.set(entryId, [...(linesByEntry.get(entryId) ?? []), line]);
 
-  return entries.map(({ expenseNo, paymentNo, purchaseId, productionBatchId, ...entry }) => {
+  return entries.map(({ expenseNo, paymentNo, purchaseId, productionBatchId, reversalTargetReplacedId, editSourcePath, ...entry }) => {
     const lines = linesByEntry.get(entry.id) ?? [];
+    const active = entry.reversedByEntryNo === null;
     return {
       ...entry,
+      isEditReversal: reversalTargetReplacedId !== null,
+      // An old journal without files must get one first (every new manual journal has one): no dead-end button.
+      canEdit: entry.kind === "manual" && active && entry.attachmentCount > 0 && !closedMonths.has(`${entry.entryDate.slice(0, 7)}-01`),
+      editSourceHref: entry.kind === "system" && active && editSourcePath ? editSourcePath.split("/").map(encodeURIComponent).join("/") : null,
       source: sourceRef({ sourceType: entry.sourceType, expenseNo, paymentNo, purchaseId, productionBatchId }),
       lines,
       debitTotal: lines.reduce((total, line) => total + line.debit, 0),
