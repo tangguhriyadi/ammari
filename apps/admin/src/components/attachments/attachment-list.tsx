@@ -10,15 +10,17 @@ import { ATTACHMENT_LIMITS, ATTACHMENT_MESSAGES, attachmentSlotsLeft, descriptio
 import type { RecordAttachmentView } from "@/lib/attachments/queries";
 import { updateAttachmentDescriptionAction, voidAttachmentAction } from "./actions";
 import { AddAttachmentButton, type AddAttachmentTarget } from "./add-attachment-button";
+import { ReplaceAttachmentButton } from "./replace-attachment-button";
 import type { DuplicateLookup } from "./attachment-draft-list";
 import { formatFileSize } from "./prepare-upload";
 
-// "Lampiran (n)" on a record's detail view (docs/plans/books-from-october.md §7.2, B11; session S8):
+// "Lampiran (n)" on a record's detail view (docs/plans/books-from-october.md §7.2, B11; session S8; D-29):
 // each active attachment with its number, description, file, date and uploader, "Buka" (a new tab,
-// through the permission-checked /api/private-files route), "Ubah keterangan" and "Batalkan" (an
-// in-page sheet asking for the reason). Nothing is deleted: voided ones stay, collapsed under
-// "Dibatalkan (n)" with the reason, who and when. The page has already checked the record's keys;
-// every action checks them again.
+// through the permission-checked /api/private-files route), and while the record's month is open "Ganti
+// file", "Ubah keterangan" and "Hapus" (an in-page sheet asking for the reason). "Hapus" and "Ganti" never
+// delete: the old attachment is voided and stays, with its file, under "Riwayat lampiran (n)" with the
+// reason, who and when. After the month is closed only "Tambah lampiran" remains. The page has already
+// checked the record's keys; every action checks them again, and the month.
 
 const linkClass = "inline-flex min-h-11 items-center text-base font-medium text-brand hover:underline";
 
@@ -145,10 +147,10 @@ function VoidAttachmentButton({ attachment }: { attachment: RecordAttachmentView
           return;
         }
         setOpen(false);
-        toast.success(`Lampiran ${attachment.number} dibatalkan.`);
+        toast.success(`Lampiran ${attachment.number} dihapus.`);
         router.refresh();
       } catch {
-        setError("Gagal membatalkan. Periksa koneksi lalu coba lagi.");
+        setError("Gagal menghapus. Periksa koneksi lalu coba lagi.");
       } finally {
         saving.current = false;
       }
@@ -160,23 +162,23 @@ function VoidAttachmentButton({ attachment }: { attachment: RecordAttachmentView
       <Button
         type="button"
         variant="secondary"
-        aria-label={`Batalkan lampiran ${attachment.number}`}
+        aria-label={`Hapus lampiran ${attachment.number}`}
         onClick={() => {
           setReason("");
           setError(null);
           setOpen(true);
         }}
       >
-        Batalkan
+        Hapus
       </Button>
-      <Sheet open={open} onOpenChange={setOpen} title={`Batalkan lampiran ${attachment.number}?`} locked={pending}>
+      <Sheet open={open} onOpenChange={setOpen} title={`Hapus lampiran ${attachment.number}?`} locked={pending}>
         <div className="mx-auto flex w-full max-w-md flex-col gap-3">
           <p className="text-base text-neutral-600">
-            &quot;{attachment.description}&quot; tetap tersimpan di bagian Dibatalkan bersama alasannya. Tidak bisa diulang.
+            &quot;{attachment.description}&quot; disembunyikan dari daftar, tetapi filenya tetap tersimpan di Riwayat lampiran bersama alasannya. Tidak bisa diulang.
           </p>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={reasonId} required>
-              Alasan pembatalan
+              Alasan
             </Label>
             <Textarea
               id={reasonId}
@@ -200,7 +202,7 @@ function VoidAttachmentButton({ attachment }: { attachment: RecordAttachmentView
               Kembali
             </Button>
             <Button type="button" variant="danger" loading={pending} onClick={handleConfirm}>
-              Batalkan lampiran
+              Hapus lampiran
             </Button>
           </div>
         </div>
@@ -218,6 +220,7 @@ export function AttachmentList({
   canManage = true,
   title = "Lampiran",
   emptyText = "Tanpa lampiran.",
+  lockedMonth = null,
 }: {
   attachments: RecordAttachmentView[];
   /** A money-out record keeps at least one active attachment; a purchase's notas may go to 0. */
@@ -232,11 +235,14 @@ export function AttachmentList({
   /** The section's heading, before the count. */
   title?: string;
   emptyText?: string;
+  /** The record's closed month ("Oktober 2026"): only "Tambah lampiran" then (D-29). */
+  lockedMonth?: string | null;
 }) {
   const headingId = useId();
   const active = attachments.filter((attachment) => attachment.voidedAt === null);
   const voided = attachments.filter((attachment) => attachment.voidedAt !== null);
-  const lastOne = canManage && keepOne && active.length === 1;
+  const editable = canManage && lockedMonth === null;
+  const lastOne = editable && keepOne && active.length === 1;
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-3">
@@ -246,11 +252,16 @@ export function AttachmentList({
         </h2>
         {canManage &&
           (attachmentSlotsLeft(active.length) > 0 ? (
-            <AddAttachmentButton addTarget={addTarget} addAction={addAction} findDuplicates={findDuplicates} />
+            <AddAttachmentButton addTarget={addTarget} addAction={addAction} findDuplicates={findDuplicates} maxFiles={attachmentSlotsLeft(active.length)} />
           ) : (
             <p className="text-sm text-neutral-600">{ATTACHMENT_MESSAGES.tooMany}</p>
           ))}
       </div>
+      {canManage && lockedMonth !== null && (
+        <p className="text-sm text-neutral-600" data-testid="attachments-locked">
+          {lockedMonth} sudah ditutup: lampiran hanya bisa ditambah. Ganti file, ubah keterangan, dan hapus tidak bisa lagi.
+        </p>
+      )}
       {active.length === 0 && <p className="text-base text-neutral-600">{emptyText}</p>}
       <ul className="flex flex-col gap-3">
         {active.map((attachment) => (
@@ -262,8 +273,9 @@ export function AttachmentList({
               <FileLine attachment={attachment} />
               <div className="flex flex-wrap items-center gap-3">
                 <OpenLink attachment={attachment} />
-                {canManage && <EditDescriptionButton attachment={attachment} />}
-                {canManage && !lastOne && <VoidAttachmentButton attachment={attachment} />}
+                {editable && <ReplaceAttachmentButton attachment={attachment} findDuplicates={findDuplicates} />}
+                {editable && <EditDescriptionButton attachment={attachment} />}
+                {editable && !lastOne && <VoidAttachmentButton attachment={attachment} />}
               </div>
               {lastOne && <p className="text-sm text-neutral-600">{ATTACHMENT_MESSAGES.lastActive}</p>}
             </Card>
@@ -272,7 +284,7 @@ export function AttachmentList({
       </ul>
       {voided.length > 0 && (
         <details className="rounded-md border border-neutral-200 bg-white px-3" data-testid="voided-attachments">
-          <summary className="flex min-h-11 cursor-pointer items-center text-base font-medium text-neutral-800">Dibatalkan ({voided.length})</summary>
+          <summary className="flex min-h-11 cursor-pointer items-center text-base font-medium text-neutral-800">Riwayat lampiran ({voided.length})</summary>
           <ul className="flex flex-col divide-y divide-neutral-200">
             {voided.map((attachment) => (
               <li key={attachment.id} className="flex flex-col gap-1 py-3" data-testid="voided-attachment">
@@ -281,7 +293,7 @@ export function AttachmentList({
                 </p>
                 <FileLine attachment={attachment} />
                 <p className="text-sm break-words text-neutral-700">
-                  Dibatalkan {attachment.voidedAt ? formatDateTime(attachment.voidedAt) : ""}
+                  Dihapus atau diganti {attachment.voidedAt ? formatDateTime(attachment.voidedAt) : ""}
                   {attachment.voidedByName ? ` oleh ${attachment.voidedByName}` : ""}: {attachment.voidReason}
                 </p>
                 <OpenLink attachment={attachment} />

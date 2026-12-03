@@ -23,12 +23,12 @@ export const ATTACHMENT_MESSAGES = {
   required: "Lampiran wajib diisi, minimal 1 file.",
   tooMany: `Maksimal ${RECORD_ATTACHMENT_MAX_ACTIVE} lampiran per catatan.`,
   description: `Keterangan lampiran ${RECORD_ATTACHMENT_DESCRIPTION_MIN} sampai ${RECORD_ATTACHMENT_DESCRIPTION_MAX} karakter.`,
-  reasonRequired: "Alasan pembatalan wajib diisi.",
-  reasonLength: `Alasan pembatalan ${RECORD_ATTACHMENT_VOID_REASON_MIN} sampai ${RECORD_ATTACHMENT_VOID_REASON_MAX} karakter.`,
-  lastActive: "Lampiran terakhir tidak bisa dibatalkan. Tambahkan lampiran pengganti dulu.",
+  reasonRequired: "Alasan wajib diisi.",
+  reasonLength: `Alasan ${RECORD_ATTACHMENT_VOID_REASON_MIN} sampai ${RECORD_ATTACHMENT_VOID_REASON_MAX} karakter.`,
+  lastActive: "Lampiran terakhir tidak bisa dihapus. Pakai Ganti file, atau tambahkan lampiran lain dulu.",
   notFound: "Lampiran tidak ditemukan.",
   recordNotFound: "Catatan tidak ditemukan.",
-  alreadyVoided: "Lampiran ini sudah dibatalkan.",
+  alreadyVoided: "Lampiran ini sudah dihapus atau diganti.",
   targetNotAllowed: "Catatan ini tidak bisa diberi lampiran.",
 } as const;
 

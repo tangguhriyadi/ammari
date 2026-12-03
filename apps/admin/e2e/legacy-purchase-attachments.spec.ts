@@ -44,12 +44,12 @@ for (const layout of LAYOUTS) {
       await addOnDetail(page, await photo(seed, "nota-lama.jpg"), "Nota toko lama");
       await expect(page.getByRole("heading", { name: "Lampiran (1)" })).toBeVisible();
       await expect(page.getByText(LAST_ATTACHMENT_REFUSED)).toBeVisible();
-      await expect(page.getByRole("button", { name: "Batalkan lampiran 1" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Hapus lampiran 1" })).toHaveCount(0);
       await addOnDetail(page, await photo(seed + 1, "transfer.jpg"), "Screenshot transfer");
       await describeOnDetail(page, 2, "Screenshot transfer ke toko");
       await voidOnDetail(page, 1, "Nota milik toko lain");
       await expect(page.getByRole("heading", { name: "Lampiran (1)" })).toBeVisible();
-      await expect(page.getByTestId("voided-attachments").locator("summary")).toHaveText("Dibatalkan (1)");
+      await expect(page.getByTestId("voided-attachments").locator("summary")).toHaveText("Riwayat lampiran (1)");
       const href = (await page.getByTestId("attachment").getByRole("link", { name: /Buka lampiran 2/ }).getAttribute("href"))!;
       const response = await page.request.get(href);
       expect(response.status()).toBe(200);

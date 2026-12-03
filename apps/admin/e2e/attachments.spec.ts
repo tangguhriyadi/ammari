@@ -144,15 +144,15 @@ for (const layout of LAYOUTS) {
         nativeDialogs += 1;
         void nativeDialog.dismiss();
       });
-      await page.getByRole("button", { name: "Batalkan lampiran 2" }).click();
-      const sheet = page.getByRole("dialog", { name: "Batalkan lampiran 2?" });
-      await sheet.getByRole("button", { name: "Batalkan lampiran" }).click();
-      await expect(sheet.getByText("Alasan pembatalan wajib diisi.")).toBeVisible();
-      await sheet.getByLabel("Alasan pembatalan").fill("ab");
-      await sheet.getByRole("button", { name: "Batalkan lampiran" }).click();
-      await expect(sheet.getByText("Alasan pembatalan 3 sampai 500 karakter.")).toBeVisible();
-      await sheet.getByLabel("Alasan pembatalan").fill("Nota salah bulan");
-      await sheet.getByRole("button", { name: "Batalkan lampiran" }).click();
+      await page.getByRole("button", { name: "Hapus lampiran 2" }).click();
+      const sheet = page.getByRole("dialog", { name: "Hapus lampiran 2?" });
+      await sheet.getByRole("button", { name: "Hapus lampiran" }).click();
+      await expect(sheet.getByText("Alasan wajib diisi.")).toBeVisible();
+      await sheet.getByRole("textbox", { name: /^Alasan/ }).fill("ab");
+      await sheet.getByRole("button", { name: "Hapus lampiran" }).click();
+      await expect(sheet.getByText("Alasan 3 sampai 500 karakter.")).toBeVisible();
+      await sheet.getByRole("textbox", { name: /^Alasan/ }).fill("Nota salah bulan");
+      await sheet.getByRole("button", { name: "Hapus lampiran" }).click();
       await expect(sheet).toBeHidden({ timeout: 15_000 });
       expect(nativeDialogs).toBe(0);
       await expect(page.getByRole("heading", { name: "Lampiran (3)" })).toBeVisible();
@@ -160,12 +160,12 @@ for (const layout of LAYOUTS) {
 
       // Voided: collapsed, then visible with its reason, who and when; its file still opens.
       const voided = page.getByTestId("voided-attachments");
-      await expect(voided.locator("summary")).toHaveText("Dibatalkan (1)");
+      await expect(voided.locator("summary")).toHaveText("Riwayat lampiran (1)");
       const voidedItem = page.getByTestId("voided-attachment");
       await expect(voidedItem).toBeHidden();
       await voided.locator("summary").click();
       await expect(voidedItem).toContainText("2. Nota pemasok");
-      await expect(voidedItem).toContainText(/Dibatalkan .+ oleh E2E Lampiran \d+: Nota salah bulan/);
+      await expect(voidedItem).toContainText(/Dihapus atau diganti .+ oleh E2E Lampiran \d+: Nota salah bulan/);
       const voidedHref = (await voidedItem.getByRole("link", { name: /Buka lampiran 2/ }).getAttribute("href"))!;
       expect((await page.request.get(voidedHref)).status()).toBe(200);
       await expectNoHorizontalScroll(page);
@@ -200,20 +200,20 @@ for (const layout of LAYOUTS) {
       await row.getByRole("link", { name: /1 lampiran/ }).click();
       await expect(page).toHaveURL(/\/ads\/[0-9a-f-]{36}$/);
       const detailPath = new URL(page.url()).pathname;
-      await expect(page.getByText("Lampiran terakhir tidak bisa dibatalkan. Tambahkan lampiran pengganti dulu.")).toBeVisible();
-      await expect(page.getByRole("button", { name: "Batalkan lampiran 1" })).toHaveCount(0);
+      await expect(page.getByText("Lampiran terakhir tidak bisa dihapus. Pakai Ganti file, atau tambahkan lampiran lain dulu.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Hapus lampiran 1" })).toHaveCount(0);
 
       // With a replacement the first may be voided, and then the replacement is the last one.
       await addOnDetail(page, { name: "pengganti.jpg", ...(await photo(seed + 1)) }, "Tagihan pengganti");
-      await expect(page.getByRole("button", { name: "Batalkan lampiran 2" })).toBeVisible();
-      await page.getByRole("button", { name: "Batalkan lampiran 1" }).click();
-      const sheet = page.getByRole("dialog", { name: "Batalkan lampiran 1?" });
-      await sheet.getByLabel("Alasan pembatalan").fill("Tagihan salah akun");
-      await sheet.getByRole("button", { name: "Batalkan lampiran" }).click();
+      await expect(page.getByRole("button", { name: "Hapus lampiran 2" })).toBeVisible();
+      await page.getByRole("button", { name: "Hapus lampiran 1" }).click();
+      const sheet = page.getByRole("dialog", { name: "Hapus lampiran 1?" });
+      await sheet.getByRole("textbox", { name: /^Alasan/ }).fill("Tagihan salah akun");
+      await sheet.getByRole("button", { name: "Hapus lampiran" }).click();
       await expect(sheet).toBeHidden({ timeout: 15_000 });
       await expect(page.getByRole("heading", { name: "Lampiran (1)" })).toBeVisible();
-      await expect(page.getByRole("button", { name: "Batalkan lampiran 2" })).toHaveCount(0);
-      await expect(page.getByText("Lampiran terakhir tidak bisa dibatalkan.", { exact: false })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Hapus lampiran 2" })).toHaveCount(0);
+      await expect(page.getByText("Lampiran terakhir tidak bisa dihapus.", { exact: false })).toBeVisible();
 
       // An ad opened under Biaya goes to its own menu.
       await page.goto(detailPath.replace("/ads/", "/expenses/"));

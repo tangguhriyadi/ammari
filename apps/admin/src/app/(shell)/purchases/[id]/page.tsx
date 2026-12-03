@@ -1,3 +1,4 @@
+import { lockedMonthLabel } from "@/lib/attachments/period";
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
@@ -485,6 +486,7 @@ function LegacyPurchaseView({
             canManage={canManageAttachments}
             addTarget={{ movementId: purchase.id }}
             addAction={addLegacyPurchaseAttachmentAction}
+            lockedMonth={lockedMonthLabel(purchase.purchasedAt, closedMonths)}
             findDuplicates={findLegacyPurchaseDuplicatesAction}
           />
         </div>

@@ -174,7 +174,7 @@ async function runPaymentFlow(page: Page, layout: Layout): Promise<void> {
   await expect(attachments).toHaveCount(1);
   await expect(attachments.first()).toContainText("1. Struk DP");
   await expect(page.getByText(LAST_ATTACHMENT_REFUSED)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Batalkan lampiran 1" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Hapus lampiran 1" })).toHaveCount(0);
   const proofSrc = await attachments.first().getByRole("link", { name: /Buka lampiran 1/ }).getAttribute("href");
   expect(proofSrc).toMatch(/^\/api\/private-files\/[0-9a-f-]{36}$/);
   const proofResponse = await page.request.get(proofSrc!);
@@ -186,7 +186,7 @@ async function runPaymentFlow(page: Page, layout: Layout): Promise<void> {
   await describeOnDetail(page, 2, "Kuitansi pemasok, DP");
   await voidOnDetail(page, 1, "Foto buram");
   await expect(page.getByRole("heading", { name: "Lampiran (1)" })).toBeVisible();
-  await expect(page.getByTestId("voided-attachments").locator("summary")).toHaveText("Dibatalkan (1)");
+  await expect(page.getByTestId("voided-attachments").locator("summary")).toHaveText("Riwayat lampiran (1)");
   await expectNoHorizontalScroll(page);
   // A purchase payment opened under Produksi goes to its own menu.
   const paymentPath = new URL(page.url()).pathname;
@@ -263,7 +263,7 @@ async function runPaymentFlow(page: Page, layout: Layout): Promise<void> {
   await voidOnDetail(page, 1, "Nota milik pesanan lain");
   await expect(page.getByRole("heading", { name: "Nota pemasok (0)" })).toBeVisible();
   await expect(page.getByText("Belum ada nota. Nota tidak wajib.")).toBeVisible();
-  await expect(page.getByTestId("voided-attachments").locator("summary")).toHaveText("Dibatalkan (1)");
+  await expect(page.getByTestId("voided-attachments").locator("summary")).toHaveText("Riwayat lampiran (1)");
   await expectNoHorizontalScroll(page);
 
   // 12. Staff without finance.view_profit: the badge only, never an amount, a proof, or a button.
