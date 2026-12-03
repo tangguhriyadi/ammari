@@ -116,6 +116,21 @@ async function createAndReverse(page: Page, layout: Layout): Promise<void> {
   await expect(hidden).toHaveCount(1);
   await expect(hidden).toBeHidden();
 
+  // The period totals sit above the list in this layout only.
+  const totals = page.getByTestId(layout === MOBILE ? "journal-totals-card" : "journal-totals-row");
+  await expect(totals).toBeVisible();
+  await expect(totals).toContainText("Total periode ini");
+  await expect(totals).toContainText("Total debit");
+  await expect(totals).toContainText("Total kredit");
+  await expect(totals.getByText("Seimbang", { exact: true })).toBeVisible();
+  await expect(page.getByTestId(layout === MOBILE ? "journal-totals-row" : "journal-totals-card")).toBeHidden();
+  await expectNoHorizontalScroll(page);
+  // Filtered to one account only its lines are summed, so there is no balance verdict.
+  await page.goto(`${NOVEMBER_MANUAL}&account=1-1603`);
+  await expect(totals).toContainText("akun 1-1603");
+  await expect(totals).not.toContainText(/seimbang/i);
+  await page.goto(NOVEMBER_MANUAL);
+
   // Its attachment count, in this layout, opens the journal's page.
   await expect(entry.getByTestId("attachment-count")).toContainText("2 lampiran");
   await entry.getByRole("link", { name: /2 lampiran/ }).click();

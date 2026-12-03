@@ -109,6 +109,25 @@ export async function listJournalEntries(
   return { rows: await selectJournalRows(db, where, pagination), pagination };
 }
 
+export interface JournalTotals {
+  debit: number;
+  credit: number;
+}
+
+/** Debit and credit summed over every journal matching the list's filters, across all pages. With an
+ * account filter only that account's lines count, so the two sides need not be equal. */
+export async function getJournalTotals(filters: JournalFilters, db: Database = defaultDb): Promise<JournalTotals> {
+  const [row] = await db
+    .select({
+      debit: sql<number>`coalesce(sum(${journalLines.debit}), 0)::bigint`.mapWith(Number),
+      credit: sql<number>`coalesce(sum(${journalLines.credit}), 0)::bigint`.mapWith(Number),
+    })
+    .from(journalLines)
+    .innerJoin(journalEntries, eq(journalEntries.id, journalLines.entryId))
+    .where(and(journalWhere(filters), filters.accountCode ? eq(journalLines.accountCode, filters.accountCode) : undefined));
+  return { debit: row?.debit ?? 0, credit: row?.credit ?? 0 };
+}
+
 /** One manual or opening journal for its detail page (its attachments, books-from-october.md §7.2),
  * or null for a malformed or unknown id and for every other kind. */
 export async function getStaffJournalEntry(entryId: string, db: Database = defaultDb): Promise<JournalEntryRow | null> {

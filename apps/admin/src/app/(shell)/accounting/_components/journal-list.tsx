@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { Badge, Card, CardList, EmptyState } from "@ammari/ui";
-import { formatAmount, formatDay } from "@/lib/accounting/format";
+import { formatAmount, formatBalance, formatDay } from "@/lib/accounting/format";
 import { JOURNAL_KIND_LABELS, sourceEventLabel, sourceTypeLabel } from "@/lib/accounting/labels";
-import type { JournalEntryRow, JournalLineRow, SourceRef } from "@/lib/accounting/queries";
+import type { JournalEntryRow, JournalLineRow, JournalTotals, SourceRef } from "@/lib/accounting/queries";
 import { AttachmentCountLink } from "@/components/attachments/attachment-count-link";
 import { ReverseJournalButton } from "../journal/_components/reverse-journal-button";
 
@@ -73,17 +73,75 @@ function AccountName({ line }: { line: JournalLineRow }) {
   );
 }
 
+/** Totals of every journal matching the filters. With `accountCode` set they cover only that
+ * account's lines, so no balance verdict is shown. */
+type PeriodTotals = JournalTotals & { accountCode: string | null };
+
+function totalsLabel(totals: PeriodTotals): string {
+  return totals.accountCode ? `Total periode ini, akun ${totals.accountCode}` : "Total periode ini";
+}
+
+function BalanceVerdict({ totals }: { totals: PeriodTotals }) {
+  if (totals.accountCode) return null;
+  return totals.debit === totals.credit ? <Badge variant="success">Seimbang</Badge> : <Badge variant="danger">Tidak seimbang</Badge>;
+}
+
+function TotalsCard({ totals }: { totals: PeriodTotals }) {
+  return (
+    <div className="mb-3 md:hidden" data-testid="journal-totals-card">
+      <Card className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium text-neutral-900">{totalsLabel(totals)}</span>
+          <BalanceVerdict totals={totals} />
+        </div>
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-base tabular-nums">
+          <dt className="text-neutral-600">Total debit</dt>
+          <dd className="text-right font-semibold">{formatBalance(totals.debit)}</dd>
+          <dt className="text-neutral-600">Total kredit</dt>
+          <dd className="text-right font-semibold">{formatBalance(totals.credit)}</dd>
+        </dl>
+      </Card>
+    </div>
+  );
+}
+
+/** A row of the table's own head, so both totals sit exactly over the Debit and Kredit columns. */
+function TotalsRow({ totals }: { totals: PeriodTotals }) {
+  return (
+    <tr data-testid="journal-totals-row" className="border-b border-neutral-200 text-base text-neutral-900">
+      <td colSpan={3} className="px-4 py-3">
+        <span className="flex flex-wrap items-center gap-2 font-semibold">
+          {totalsLabel(totals)}
+          <BalanceVerdict totals={totals} />
+        </span>
+      </td>
+      {[
+        ["Total debit", totals.debit] as const,
+        ["Total kredit", totals.credit] as const,
+      ].map(([label, amount]) => (
+        <td key={label} className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
+          <span className="block text-sm text-neutral-600">{label}</span>
+          <span className="font-semibold">{formatBalance(amount)}</span>
+        </td>
+      ))}
+    </tr>
+  );
+}
+
 export function JournalList({
   rows,
   filtered,
   canManage = false,
   linkAttachments = true,
+  totals,
 }: {
   rows: JournalEntryRow[];
   filtered: boolean;
   canManage?: boolean;
   /** False on a journal's own page, which lists its attachments below. */
   linkAttachments?: boolean;
+  /** The list page's totals; a journal's own page has none. */
+  totals?: PeriodTotals;
 }) {
   if (rows.length === 0) {
     return filtered ? (
@@ -95,6 +153,7 @@ export function JournalList({
 
   return (
     <>
+      {totals && <TotalsCard totals={totals} />}
       <CardList>
         {rows.map((entry) => (
           <li key={entry.id} data-testid="journal-entry-card">
@@ -130,12 +189,13 @@ export function JournalList({
       <div className="hidden overflow-x-auto rounded-lg border border-neutral-200 md:block">
         <table className="w-full text-left text-base" aria-label="Jurnal umum">
           <thead className="border-b border-neutral-200 bg-neutral-50 text-sm text-neutral-600">
+            {totals && <TotalsRow totals={totals} />}
             <tr>
-              <th className="whitespace-nowrap px-4 py-3 font-medium">Tanggal</th>
-              <th className="whitespace-nowrap px-4 py-3 font-medium">No. jurnal</th>
-              <th className="px-4 py-3 font-medium">Keterangan dan akun</th>
-              <th className="whitespace-nowrap px-4 py-3 text-right font-medium">Debit</th>
-              <th className="whitespace-nowrap px-4 py-3 text-right font-medium">Kredit</th>
+              <th className="whitespace-nowrap px-4 py-3 font-semibold">Tanggal</th>
+              <th className="whitespace-nowrap px-4 py-3 font-semibold">No. jurnal</th>
+              <th className="px-4 py-3 font-semibold">Keterangan dan akun</th>
+              <th className="whitespace-nowrap px-4 py-3 text-right font-semibold">Debit</th>
+              <th className="whitespace-nowrap px-4 py-3 text-right font-semibold">Kredit</th>
             </tr>
           </thead>
           {rows.map((entry) => (
@@ -162,12 +222,13 @@ export function JournalList({
                 </td>
               </tr>
               {entry.lines.map((line) => (
-                <tr key={line.lineNo}>
-                  <td className="px-4 py-1">
+                // The divider sits on the cells, so it stays clear of the row-spanning date and number.
+                <tr key={line.lineNo} className="[&:not(:nth-child(2))>td]:border-t [&>td]:border-neutral-100">
+                  <td className="px-4 py-1.5">
                     <AccountName line={line} />
                   </td>
-                  <td className="whitespace-nowrap px-4 py-1 text-right tabular-nums">{formatAmount(line.debit)}</td>
-                  <td className="whitespace-nowrap px-4 py-1 text-right tabular-nums">{formatAmount(line.credit)}</td>
+                  <td className="whitespace-nowrap px-4 py-1.5 text-right tabular-nums">{formatAmount(line.debit)}</td>
+                  <td className="whitespace-nowrap px-4 py-1.5 text-right tabular-nums">{formatAmount(line.credit)}</td>
                 </tr>
               ))}
             </tbody>

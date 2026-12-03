@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import { withRollback, type TestTx } from "@ammari/db/test-utils";
 import { journalEntries, journalLines, suppliers } from "@ammari/db/schema";
 import { parseJournalFilters, parseLedgerFilters } from "./filters";
-import { getLedger, listJournalEntries } from "./queries";
+import { getJournalTotals, getLedger, listJournalEntries } from "./queries";
 
 // Journals are written straight into the tables here (the runner is tested in packages/accounting),
 // dated in 2031, a year no other suite posts in, and every ledger read is narrowed to a supplier
@@ -88,6 +88,30 @@ describe("listJournalEntries", () => {
         [reversal.entryNo, "reversal", original.entryNo, null],
         [original.entryNo, "system", null, reversal.entryNo],
       ]);
+    });
+  });
+});
+
+describe("getJournalTotals", () => {
+  const may = (extra: Record<string, string> = {}) => parseJournalFilters({ from: "2031-05-01", to: "2031-05-31", ...extra }, "2031-05-10");
+
+  test("sums every journal matching the filters, not only one page, and only the filtered account's lines", async () => {
+    await withRollback(async (tx) => {
+      const first = await entry(tx, { date: "2031-05-02", description: "Biaya gaji", lines: [{ account: "6-2101", debit: 100 }, { account: "1-1201", credit: 100 }] });
+      await entry(tx, { date: "2031-05-03", description: "Biaya sewa", lines: [{ account: "6-2201", debit: 50 }, { account: "1-1101", credit: 50 }] });
+      await entry(tx, { date: "2031-05-04", kind: "reversal", reverses: first.id, description: "Pembalik", lines: [{ account: "1-1201", debit: 100 }, { account: "6-2101", credit: 100 }] });
+      await entry(tx, { date: "2031-06-01", description: "Bulan lain", lines: [{ account: "6-2101", debit: 7 }, { account: "1-1201", credit: 7 }] });
+
+      expect(await getJournalTotals(may(), tx)).toEqual({ debit: 250, credit: 250 });
+      const page = await listJournalEntries(may(), "2", "1", tx);
+      expect(page.pagination.totalCount).toBe(3);
+      expect(await getJournalTotals(may(), tx)).toEqual({ debit: 250, credit: 250 });
+
+      expect(await getJournalTotals(may({ kind: "reversal" }), tx)).toEqual({ debit: 100, credit: 100 });
+      expect(await getJournalTotals(may({ source: "business_expense" }), tx)).toEqual({ debit: 250, credit: 250 });
+      expect(await getJournalTotals(may({ account: "6-2101" }), tx)).toEqual({ debit: 100, credit: 100 });
+      expect(await getJournalTotals(may({ account: "1-1101" }), tx)).toEqual({ debit: 0, credit: 50 });
+      expect(await getJournalTotals(may({ account: "1-1101", kind: "reversal" }), tx)).toEqual({ debit: 0, credit: 0 });
     });
   });
 });

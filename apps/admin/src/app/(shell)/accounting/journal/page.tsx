@@ -9,7 +9,7 @@ import { isMonthStart } from "@/lib/accounting/period-rules";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
 import { parseJournalFilters, toSearchParams, type RawJournalParams } from "@/lib/accounting/filters";
 import { JOURNAL_KIND_LABELS, JOURNAL_SOURCE_TYPE_LABELS } from "@/lib/accounting/labels";
-import { getPostingStatus, listJournalEntries, listOpenPostingIssues, listPostableAccounts } from "@/lib/accounting/queries";
+import { getJournalTotals, getPostingStatus, listJournalEntries, listOpenPostingIssues, listPostableAccounts } from "@/lib/accounting/queries";
 import { JournalList } from "../_components/journal-list";
 import { PostingIssues } from "../_components/posting-issues";
 import { PostingStatusNotice } from "../_components/posting-status-notice";
@@ -32,8 +32,9 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
   const isDefault =
     filters.from === defaults.from && filters.to === defaults.to && !filters.sourceType && !filters.kind && !filters.accountCode;
 
-  const [{ rows, pagination }, issues, accountOptions, postingStatus] = await Promise.all([
+  const [{ rows, pagination }, totals, issues, accountOptions, postingStatus] = await Promise.all([
     listJournalEntries(filters, raw.page, raw.perPage),
+    getJournalTotals(filters),
     listOpenPostingIssues(20, defaultDb, issueMonth ? { month: issueMonth } : {}),
     listPostableAccounts(),
     getPostingStatus(),
@@ -105,7 +106,7 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
           )}
         </div>
       </form>
-      <JournalList rows={rows} filtered={!isDefault} canManage={canManage} />
+      <JournalList rows={rows} filtered={!isDefault} canManage={canManage} totals={{ ...totals, accountCode: filters.accountCode }} />
       <Pagination
         pagination={pagination}
         basePath="/accounting/journal"
