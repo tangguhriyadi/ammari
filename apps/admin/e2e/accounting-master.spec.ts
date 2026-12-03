@@ -74,7 +74,7 @@ test("Data Master Akun: Kas & Bank, add a second bank as a sub-account, rename, 
     await page.getByRole("link", { name: "Tambah sub-akun" }).click();
     await expect(page.getByRole("heading", { name: "Tambah Akun" })).toBeVisible();
     const form = page.getByRole("form", { name: "Tambah akun" });
-    await expect(form.getByLabel("Akun induk")).toHaveValue(/^1-1200\b/);
+    await expect(form.getByRole("combobox", { name: "Akun induk", exact: true })).toHaveValue(/^1-1200\b/);
     await expect(form.getByLabel("Jenis")).toHaveValue("asset");
     await form.getByLabel("Kode akun").fill("1-1209");
     await form.getByLabel("Nama akun").fill("Bank cadangan E2E");

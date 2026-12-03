@@ -1,10 +1,11 @@
 "use client";
 
-import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn } from "../lib/cn";
 import { mergeDescribedBy } from "../lib/describedby";
 import { filterOptions, type SearchableOption } from "../lib/filter-options";
+import { choosePopupPlacement, type PopupPlacement, visibleBounds } from "../lib/popup-placement";
 import { FieldError } from "./field-error";
 
 export interface ComboboxOption extends SearchableOption {
@@ -36,6 +37,8 @@ export interface ComboboxProps {
 }
 
 const EMPTY_VALUE = "";
+/** The list's mt-1 / mb-1, in px. */
+const LIST_GAP = 4;
 
 /** A searchable single-select (WAI-ARIA combobox with a listbox popup). Type to filter, arrows
  * move, Enter selects, Escape closes. The input stays focused throughout, so focus never leaves
@@ -66,6 +69,8 @@ export function Combobox({
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const [placement, setPlacement] = useState<PopupPlacement>("below");
+  const [labelId, setLabelId] = useState<string | undefined>(undefined);
 
   const selected = options.find((option) => option.value === value);
   const shown = useMemo(() => {
@@ -82,6 +87,36 @@ export function Combobox({
     listRef.current?.querySelector(`[id="${optionId(activeIndex)}"]`)?.scrollIntoView?.({ block: "nearest" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, activeIndex]);
+
+  // Each time the list opens: name it by the field's own <label for={id}> (callers render
+  // <Label htmlFor={id}>), looked up now so a label rendered or replaced after mount still counts (a
+  // label without an id gets one derived from the field's); and open it upward when it would be cut
+  // off below, by the viewport (or an on-screen keyboard) or by a clipping container such as a
+  // <dialog>. Measured before paint, and again on resize and on any scroll outside the list itself.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const label = inputRef.current?.labels?.[0];
+    if (label && !label.id) label.id = `${id}-label`;
+    setLabelId(label?.id || undefined);
+
+    function place(event?: Event) {
+      if (event && listRef.current?.contains(event.target as Node)) return;
+      const input = inputRef.current;
+      const list = listRef.current;
+      if (!input || !list) return;
+      setPlacement(choosePopupPlacement(input.getBoundingClientRect(), list.offsetHeight, visibleBounds(input), LIST_GAP));
+    }
+    place();
+    const viewport = window.visualViewport;
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    viewport?.addEventListener("resize", place);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+      viewport?.removeEventListener("resize", place);
+    };
+  }, [open, shown.length, id]);
 
   function firstEnabled(from: number, step: 1 | -1): number {
     for (let index = from; index >= 0 && index < shown.length; index += step) {
@@ -197,10 +232,16 @@ export function Combobox({
           ref={listRef}
           id={listId}
           role="listbox"
+          aria-labelledby={labelId}
           hidden={!open}
+          data-placement={placement}
           // The scrollbar and padding are not options: keep focus in the input so the list stays open.
           onMouseDown={(event) => event.preventDefault()}
-          className="absolute top-full right-0 left-0 z-30 mt-1 max-h-60 overflow-y-auto rounded-md border border-neutral-300 bg-white py-1 shadow-md md:right-auto md:w-max md:max-w-[min(32rem,calc(100vw-4rem))] md:min-w-full"
+          className={cn(
+            "absolute right-0 left-0 z-30 max-h-60",
+            placement === "above" ? "bottom-full mb-1" : "top-full mt-1",
+            "overflow-y-auto rounded-md border border-neutral-300 bg-white py-1 shadow-md md:right-auto md:w-max md:max-w-[min(32rem,calc(100vw-4rem))] md:min-w-full",
+          )}
         >
           {shown.map((option, index) => (
             <li

@@ -28,7 +28,7 @@ test("Aset tetap: register (threshold refused), list at 390px and 1280px, edit, 
   await form.getByLabel("Harga perolehan (Rp)").fill("999.999");
   await pickAccount(form, "Akun aset", "1-2101");
   // The matching Akumulasi penyusutan is preselected from the asset account.
-  await expect(form.getByLabel("Akun akumulasi penyusutan")).toHaveValue(/^1-2191\b/);
+  await expect(form.getByRole("combobox", { name: "Akun akumulasi penyusutan", exact: true })).toHaveValue(/^1-2191\b/);
   await form.getByRole("button", { name: "Simpan" }).click();
   await expect(form.getByText("di bawah batas kapitalisasi").first()).toBeVisible();
   await form.getByLabel("Harga perolehan (Rp)").fill("4.800.000");

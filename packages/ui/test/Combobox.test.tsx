@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { Combobox, type ComboboxOption } from "../src/components/Combobox";
 import { filterOptions } from "../src/lib/filter-options";
 
@@ -31,6 +31,10 @@ describe("filterOptions", () => {
 });
 
 describe("Combobox", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   function setup(onValueChange = vi.fn()) {
     render(
       <form>
@@ -140,5 +144,53 @@ describe("Combobox", () => {
     await user.keyboard("beban");
     await user.tab();
     expect(onValueChange).not.toHaveBeenCalled();
+  });
+
+  test("the listbox is named by the field's label", async () => {
+    const user = userEvent.setup();
+    const { input } = setup();
+    await user.click(input);
+    expect(screen.getByRole("listbox", { name: "Akun" })).toBeVisible();
+    expect(screen.getByText("Akun").id).toBe("acc-label");
+  });
+
+  test("a label rendered after the field still names the listbox when it opens", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<Combobox id="late" options={accounts} emptyLabel="Pilih akun" />);
+    rerender(
+      <>
+        <label htmlFor="late">Akun baris 1</label>
+        <Combobox id="late" options={accounts} emptyLabel="Pilih akun" />
+      </>,
+    );
+    await user.click(screen.getByRole("combobox", { name: "Akun baris 1" }));
+    expect(screen.getByRole("listbox", { name: "Akun baris 1" })).toBeVisible();
+  });
+
+  test("opens upward when a clipping <dialog> leaves no room below, and downward when it does", async () => {
+    const user = userEvent.setup();
+    render(
+      <dialog open>
+        <label htmlFor="disposal-cash">Uang masuk ke</label>
+        <Combobox id="disposal-cash" options={accounts} emptyLabel="Pilih akun" />
+      </dialog>,
+    );
+    const input = screen.getByRole("combobox", { name: "Uang masuk ke" });
+    const dialog = document.querySelector("dialog")!;
+    const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 300, width: 300, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(240);
+    const dialogBottom = vi.spyOn(dialog, "getBoundingClientRect").mockReturnValue(rect(150, 500));
+    vi.spyOn(input, "getBoundingClientRect").mockReturnValue(rect(400, 444));
+
+    await user.click(input);
+    const listbox = screen.getByRole("listbox", { name: "Uang masuk ke" });
+    expect(listbox).toHaveAttribute("data-placement", "above");
+    expect(listbox).toHaveClass("bottom-full", "mb-1", "max-h-60");
+
+    await user.keyboard("{Escape}");
+    dialogBottom.mockReturnValue(rect(150, 800));
+    await user.keyboard("{ArrowDown}");
+    expect(listbox).toHaveAttribute("data-placement", "below");
+    expect(listbox).toHaveClass("top-full", "mt-1", "max-h-60");
   });
 });

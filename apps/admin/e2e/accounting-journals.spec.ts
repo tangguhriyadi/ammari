@@ -69,21 +69,21 @@ async function createAndReverse(page: Page, layout: Layout): Promise<void> {
   const form = page.getByRole("form", { name: "Jurnal manual" });
   await form.getByRole("button", { name: "Top-up Saldo Biteship" }).click();
   await expect(form.getByText("Satu jurnal per top-up, dari mutasi bank atau bukti transfer (Keputusan 10).", { exact: false })).toBeVisible();
-  await expect(form.getByLabel("Akun baris 1")).toHaveValue(/^1-1603\b/);
+  await expect(form.getByRole("combobox", { name: "Akun baris 1", exact: true })).toHaveValue(/^1-1603\b/);
   // books-from-october.md §5 step 6: the credit line waits for "Dibayar dari" (never a silent default).
-  await expect(form.getByLabel("Akun baris 2")).toHaveValue("");
+  await expect(form.getByRole("combobox", { name: "Akun baris 2", exact: true })).toHaveValue("");
   const paidFrom = form.getByRole("group", { name: "Dibayar dari" });
   // Bank Ammari was opened on 9 Oct 2026 (Q-12): not selectable for 8 Oct.
   await form.getByLabel("Tanggal").fill("2026-10-08");
   await expect(paidFrom.getByRole("radio", { name: "Bank Ammari" })).toBeDisabled();
   await expect(paidFrom.getByText("Rekening Bank Ammari baru dibuka 9 Oktober 2026.")).toBeVisible();
   await paidFrom.getByRole("radio", { name: "Dana pribadi pemilik (setoran modal)" }).check();
-  await expect(form.getByLabel("Akun baris 2")).toHaveValue(/^3-1001\b/);
+  await expect(form.getByRole("combobox", { name: "Akun baris 2", exact: true })).toHaveValue(/^3-1001\b/);
   await paidFrom.getByRole("radio", { name: "Kas" }).check();
-  await expect(form.getByLabel("Akun baris 2")).toHaveValue(/^1-1101\b/);
+  await expect(form.getByRole("combobox", { name: "Akun baris 2", exact: true })).toHaveValue(/^1-1101\b/);
   await form.getByLabel("Tanggal").fill("2026-11-14");
   await paidFrom.getByRole("radio", { name: "Bank Ammari" }).check();
-  await expect(form.getByLabel("Akun baris 2")).toHaveValue(/^1-1201\b/);
+  await expect(form.getByRole("combobox", { name: "Akun baris 2", exact: true })).toHaveValue(/^1-1201\b/);
   await form.getByLabel("Keterangan").fill(`Top-up Saldo Biteship ${layout.tag}`);
   await form.getByLabel("Debit baris 1").fill(layout.amount);
   await expect(form.getByTestId("journal-totals")).toContainText("Belum seimbang");
@@ -284,7 +284,7 @@ test("Saldo awal: the 30 Sep 2026 statement is zero; the 1 Oct contribution prop
       await expect(form.getByTestId("contribution-summary")).toContainText("Total setoran: Rp 1.400.000, dikreditkan ke 3-1001 Modal pemilik");
       // No 3-9001 plug, no closing template hint, no TikTok hint, never a bank account.
       await expect(page.getByText(/3-9001|Ekuitas saldo awal|Tutup ekuitas/)).toHaveCount(0);
-      const account = form.getByLabel("Akun baris 1");
+      const account = form.getByRole("combobox", { name: "Akun baris 1", exact: true });
       await account.click();
       await expect(form.getByRole("option", { name: /1-1101 Kas tunai/ })).toHaveCount(1);
       await expect(form.getByRole("option", { name: /1-1201/ })).toHaveCount(0);
