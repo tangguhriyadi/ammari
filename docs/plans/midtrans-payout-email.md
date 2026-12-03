@@ -1,0 +1,801 @@
+# Plan: automatic journal for Midtrans payouts, from the "Payout Request" email
+
+Status (2026-12-03): **approved, nothing built yet.** Policy is **D-28, DIPUTUSKAN (owner, 3 Dec
+2026, all choices as written)** in
+[accounting-decisions.md](accounting-decisions.md#28-pencairan-midtrans-dari-email-payout-request--diputuskan-3-desember-2026).
+Until W2 ships, D-28 supersedes D-8's timing for the Midtrans fee: the fee is booked on the payout date
+from the email (§6.3). Runbook R0 is done: Midtrans signs with `d=reporting.mp.midtrans.com` (§4.2).
+Ledger context: [accounting.md](accounting.md) §4.2 (W1, W2, W4, W5), §6.3 check 3a.
+
+Goal: every Midtrans payout lands in the books **without anyone typing a journal**, driven by the
+only automatic source that exists (Midtrans' "Payout Request" email). Anything the app cannot prove
+is held for the owner. It is never guessed, and a payout that is already booked by hand is never
+posted again.
+
+New posting rule **W12 "Midtrans payout (email)"**. W5 (`order_settlements`) is retired as a posting
+rule (§6.3).
+
+---
+
+## 1. Facts (verified with the owner, 3 Dec 2026)
+
+**The source.** Owner's real email: 20 Nov 2026 04:12 (Jakarta), `From: noreply@midtrans.com`,
+subject `Payout Request`, delivered to the owner's personal Gmail.
+
+- Body: "Your payout **P784240377** has been processed successfully. The funds will be transferred to
+  your registered bank account."
+- Payout Summary table:
+
+  | Label (verbatim) | Value |
+  |---|---|
+  | Gross payout amount | Rp 239.000,00 |
+  | MDR | -Rp 4.440,00 |
+  | Transaction fee | Rp 0,00 |
+  | Refund | Rp 0,00 |
+  | Transfer fee | Rp 0,00 |
+  | Net (Rounded) Payout Amount | Rp 234.560,00 |
+
+  Note in the email: decimals ≥ 0,5 round up, otherwise down.
+- Destination Account: masked account number, account name, bank name (BCA), branch.
+- "Download Payout Details" link, which expires after 7 days. Midtrans never attaches files.
+
+**What does not exist.**
+
+- Midtrans has **no public API for merchant payout history**; it is only on the dashboard.
+- **Iris** is a different product (disbursement *from* the merchant) and does not help.
+- So the email is the **only** automatic source.
+
+**What is already booked.** P784240377 is already booked by hand in prod, split over three manual
+journals:
+
+| Journal | Lines | Meaning |
+|---|---|---|
+| JU-202611-0018 | Dr 1-1201 229.000 / Cr 1-1301 229.000 | web orders paid out |
+| JU-202611-0019 | Dr 6-1203 4.440 / Cr 1-1201 4.440 | MDR |
+| JU-202612-0001 | Dr 1-1201 10.000 / Cr 4-1101 10.000 | a Midtrans test transaction that was in the payout but was not an order |
+
+Net to the bank: 229.000 − 4.440 + 10.000 = 234.560. This matches the email. **P784240377 must never
+be posted again** (§5.4, §4.5 trigger, §10 test).
+
+**Gross is not only app orders.** It can include tests and payment links. So gross is compared with
+the open 1-1301 balance of paid web orders. Any remainder needs an owner decision and is never a
+guess (§5.2, §6.2).
+
+**DNS.** `ammari.id` is on Cloudflare. Resend sends from `mail.ammari.id`
+([deploy-prod.md](../deploy-prod.md)). The apex has its own MX/SPF. Inbound mail for this feature uses
+a **new subdomain `in.ammari.id`** with Cloudflare Email Routing, so no existing apex or `mail.` record
+is touched.
+
+---
+
+## 2. Flow at a glance
+
+```
+Midtrans ──email──▶ owner's Gmail
+                     │ Gmail filter: from:noreply@midtrans.com subject:"Payout Request"
+                     ▼ auto-forward (original bytes kept, Midtrans DKIM still verifiable)
+          payout@in.ammari.id  (Cloudflare Email Routing, MX on in.ammari.id only)
+                     ▼
+          Email Worker  infra/cloudflare/payout-email-worker
+            · Midtrans payout candidate ─▶ HTTPS POST raw MIME + HMAC
+            · anything else (Gmail's forwarding code, …) ─▶ forwarded to owner's Gmail
+                     ▼
+  admin.ammari.id  POST /api/inbound/midtrans-payout-email
+            HMAC + timestamp ─▶ size cap ─▶ rate limit ─▶ DKIM verify (d=midtrans.com)
+            ─▶ strict parse ─▶ store row (midtrans_payout_emails)
+                     ▼
+  posting runner (existing cron + "Posting sekarang"), rule W12
+            checks pass ─▶ journal   ·   any check fails ─▶ posting issue ("Perlu dicek")
+                     ▼
+  Admin  Akuntansi › Payout Midtrans  (list, detail, "Bukukan setelah dicek",
+         "Tandai sudah dicatat manual", "Batalkan pembukuan", "Unggah email (.eml)")
+```
+
+A second way in, using the same pipeline: **"Unggah email (.eml)"** on the admin page. The owner
+downloads the original message from Gmail ("Download message") and uploads it. This is the backup
+when forwarding breaks, and an easy way to load old payouts.
+
+---
+
+## 3. Ingest
+
+### 3.1 Gmail → `payout@in.ammari.id`
+
+- **Gmail filter:** `from:(noreply@midtrans.com) subject:("Payout Request")` → *Forward to*
+  `payout@in.ammari.id`. Gmail's filter forward sends the **original message bytes** and adds its own
+  `Received`/`ARC-*`/`X-Forwarded-*` headers. Midtrans' DKIM signature therefore still verifies
+  (§4.2).
+- **Forwarding verification:** before a filter can forward, Gmail sends a confirmation email (from
+  `forwarding-noreply@google.com`, with a code and a link) to `payout@in.ammari.id`. The worker
+  forwards every non-Midtrans email to the owner's Gmail (§3.2), so the code arrives in the owner's
+  own inbox. Runbook step R4.
+- **Gmail's normal "Forward" button breaks DKIM**: it builds a new message from the owner's address.
+  Such a message is stored as `rejected` (`dkim_missing`). To resend an old email, use **"Forward as
+  attachment"** (the endpoint accepts exactly one attached `message/rfc822` whose own DKIM passes,
+  §4.2) or **"Unggah email (.eml)"**.
+
+### 3.2 Cloudflare Email Routing + Email Worker
+
+- **Zone:** `ammari.id`. Email Routing is enabled **for the subdomain `in.ammari.id` only**.
+  Cloudflare adds MX and SPF TXT records on `in.ammari.id`. The apex and `mail.ammari.id` are
+  untouched (runbook R1 checks this before and after).
+- **Routing rule:** `payout@in.ammari.id` → *Send to a Worker* → `ammari-payout-email`. Catch-all:
+  **Drop**.
+- **Destination address:** the owner's Gmail is added as a verified Email Routing destination,
+  because `message.forward()` can only send to verified addresses.
+- **Code:** `infra/cloudflare/payout-email-worker/` (`src/index.ts`, `wrangler.toml`, `package.json`,
+  its own `vitest` tests). It is a pnpm workspace package with no app imports, and the owner
+  deploys it with `wrangler deploy`. It is not part of the app deploy pipeline. It holds no
+  personal data:
+  - The owner's Gmail address is the Worker secret `OWNER_FORWARD_TO`.
+  - The HMAC key is the secret `PAYOUT_HMAC_KEY`.
+  - The endpoint URL is a plain var in `wrangler.toml`: `https://admin.ammari.id/api/inbound/midtrans-payout-email`.
+- **Behaviour of the `email(message, env, ctx)` handler:**
+  1. `message.rawSize > 524 288` (512 KiB) → `message.setReject("Message too large")`. Gmail
+     then bounces it to the owner, which makes the problem visible. The body is never read.
+  2. **Candidate test, a routing decision only (not a security check):**
+     - The header `From` address ends in `@midtrans.com`, **or**
+     - the message has exactly one `message/rfc822` part (a forward as attachment). The worker does
+       not parse deeper. The app decides.
+
+     Candidates are POSTed (step 3). Everything else is forwarded unchanged to `OWNER_FORWARD_TO`,
+     with an added `X-Ammari-Payout-Worker: forwarded`.
+  3. **POST:**
+     - Body: the raw bytes, `Content-Type: message/rfc822`, `Content-Length`.
+     - `X-Ammari-Timestamp: <unix seconds>`.
+     - `X-Ammari-Signature: v1=<hex HMAC-SHA256(key, timestamp + "." + hex SHA-256(body))>`.
+
+     A 10 s timeout, **one** retry after 2 s on a network error or 5xx.
+  4. **Endpoint result:**
+     - `2xx` → done. This includes "stored as rejected" and "duplicate", because both were
+       received.
+     - `4xx`/`5xx`/timeout after the retry → `message.setReject("Ammari payout ingest failed: <status>")`.
+       Gmail returns a bounce to the owner's inbox. That bounce is the alert, and the fix is
+       "Unggah email (.eml)".
+  5. **Loop guard:** a message whose `From` is `@midtrans.com` is **never** forwarded to Gmail. The
+     Gmail filter would forward it straight back, forever. The same applies to a message that
+     already carries `X-Ammari-Payout-Worker` (rejected instead).
+  6. **Logs:** envelope sender domain, `rawSize`, candidate yes/no, endpoint status. Never the body,
+     the subject, or any address local-part.
+
+### 3.3 Admin endpoint `POST /api/inbound/midtrans-payout-email`
+
+`apps/admin/src/app/api/inbound/midtrans-payout-email/route.ts`. The checks run in this order, and
+each one fails closed:
+
+1. **Feature switch:** `MIDTRANS_PAYOUT_EMAIL_HMAC_KEY` empty or missing → `503`. This follows the
+   pattern of the cron secret in deploy-prod.md §3.4, so nothing happens in an environment that has
+   no key.
+2. **Size:** `Content-Length` is required and must be ≤ 524 288. The body is read with a hard cap
+   that aborts at the limit, so a missing or lying `Content-Length` cannot get around it. Over the
+   cap → `413`.
+3. **HMAC:**
+   - `X-Ammari-Timestamp` must be within **±300 s** of server time, else `401`.
+   - Recompute the signature over the bytes actually read and compare with
+     `crypto.timingSafeEqual`, else `401`.
+   - Nothing is stored for a `401`. Only a counter and a log line without the body.
+4. **Rate limit:** at most **30 accepted requests per rolling hour**, endpoint-wide (a payout email
+   comes about once a day), else `429`. It uses the same fixed-window table pattern as
+   `packages/db/src/schema/auth-throttle.ts`, with a new key `inbound:midtrans_payout`. Invalid HMAC
+   requests count in a separate window and never consume the accepted budget.
+5. **Idempotency:** `raw_sha256` = SHA-256 of the **message used** (§4.2: the top-level message, or
+   the attached original). It goes through `INSERT … ON CONFLICT (raw_sha256) DO NOTHING RETURNING id`.
+   A replay inside the window, or the same email arriving twice, returns `200 {status:"duplicate"}`
+   and creates no new row.
+6. **Verify (§4), parse (§5), store (§7)** in one transaction. Returns `200 {status}`, where status is
+   `rejected | needs_review | pending | manual | duplicate`. The response carries no parsed values.
+7. **After commit:** the endpoint triggers a posting run scoped to the W12 source (the same
+   `runPosting` entry the "Posting sekarang" button uses, limited to `midtrans_payout`). If the run
+   fails, the row stays `pending` and the next cron run picks it up. Ingest never fails because of
+   posting.
+
+**Proxy:** `apps/admin/src/proxy.ts` must let `/api/inbound/midtrans-payout-email` through without a
+staff session. The HMAC check in the route is the authorization, the same way `/api/test` works there.
+The path is exact and is not a prefix. **Caddy:** admin is already Cloudflare-only with Authenticated
+Origin Pulls, and the Worker's `fetch` goes through Cloudflare, so nothing changes. Session 3 checks
+that Cloudflare's WAF/Bot Fight does not challenge a Worker subrequest. If it does, add a WAF skip
+rule for this exact path, method POST.
+
+The upload path (`"Unggah email (.eml)"`) is a server action that requires `accounting.manage`, with
+the same 512 KiB cap. It calls the same verify → parse → store function, with
+`ingest_route = 'upload'` and `uploaded_by_staff_user_id`. It has no HMAC (the staff session is the
+authorization) and the same idempotency.
+
+---
+
+## 4. Authenticity
+
+### 4.1 Where: in the admin app, not in the Worker
+
+DKIM is verified **in the admin app (Node, at receipt)**:
+
+- **The app is the trust boundary.** A mis-routed Worker or a leaked HMAC key must not be enough to
+  post a journal. Only a genuine Midtrans signature posts.
+- **One check for both ways in**, the Worker and the `.eml` upload.
+- The key lookup is a DNS TXT query from the VPS at receipt time. The result is **stored and never
+  re-verified later**. Midtrans may rotate its DKIM keys, and an email verified on arrival stays
+  verified.
+
+Cloudflare's own SPF/DKIM verdicts describe the Gmail → Cloudflare hop (envelope sender gmail.com).
+They are not evidence about Midtrans and are ignored.
+
+Library: **`mailauth`** (Postal Systems, MIT; DKIM + ARC verification) and **`postal-mime`** (MIME
+parsing). Session 2 confirms both (current version, maintenance, licence, per the `search-first`
+skill) and pins exact versions.
+
+### 4.2 Rules: all must pass, otherwise `rejected`
+
+1. **Pick the message:**
+   - If the top-level message passes rule 2 below, use it.
+   - Else, if it has **exactly one** `message/rfc822` part and *that* part passes, use the inner
+     message (the "Forward as attachment" case). The outer wrapper's authenticity does not matter;
+     only Midtrans' signature does.
+   - Else → `rejected`, with reason `dkim_missing` or `dkim_fail`.
+2. **DKIM:**
+   - At least one **valid** signature (result `pass`) whose `d=` is `midtrans.com` or a subdomain
+     of it. The domain comparison is case-insensitive and on a label boundary: `d` equals
+     `midtrans.com` or ends in `.midtrans.com`, so `evilmidtrans.com` does not count. This is DMARC
+     relaxed alignment with `From: …@midtrans.com`. Midtrans' real signing domain is
+     `reporting.mp.midtrans.com` (R0).
+   - **Any other signing domain → `rejected`** (`dkim_wrong_domain`), even if its signature is
+     valid. This covers the email provider's own domain and the Gmail/ARC `d=google.com` signature.
+     Other signatures on the message are ignored; they neither help nor hurt.
+   - Signatures with an `l=` body-length tag are ignored, because they allow appended content.
+   - `rsa-sha1` is not accepted.
+   - The signed header list (`h=`) must include `from`, `subject` and `date`, else
+     `dkim_headers_unsigned`.
+3. **From:** exactly one `From` address, equal to `noreply@midtrans.com` (case-insensitive). Display
+   name ignored.
+4. **Subject:** after unfolding and trimming, it equals `Payout Request`.
+5. **Date:** parses, and lies between the books start (2026-10-01) and now + 1 day.
+
+**Forwarding and ARC.** Gmail's forward keeps the Midtrans signature valid in practice, because
+the body is not changed and the signed headers are not re-encoded. Gmail also adds an ARC set
+(`d=google.com`). **ARC is not trusted** for posting: it vouches for SPF/DMARC results across hops,
+but Ammari needs Midtrans' own signature. The ARC result is stored in `auth_details` for diagnosis
+only.
+
+**Confirmed on the real email (R0, 3 Dec 2026, Gmail "Show original" of the 20 Nov email).**
+
+| Item | Value |
+|---|---|
+| SPF | pass |
+| DMARC | pass |
+| DKIM | pass, `d=reporting.mp.midtrans.com` |
+| `From` | `noreply@midtrans.com` |
+| `Sender` | `noreply=midtrans.com@reporting.mp.midtrans.com` |
+| `Return-Path` | `bounce+…@reporting.mp.midtrans.com` |
+| `Message-Id` | `…@reporting.mp.midtrans.com` |
+
+The signing domain is a Midtrans subdomain, not a shared email-provider domain, so the rule above
+holds as designed. Only `From` is matched (rule 3). `Sender` and `Return-Path` are not checked: SPF and
+the envelope belong to the Gmail → Cloudflare hop after forwarding, and DKIM already proves the
+origin. Test fixtures in Session 2 sign as `d=reporting.mp.midtrans.com`, with negative cases for
+`d=midtrans.com.evil.test`, `d=evilmidtrans.com` and a valid foreign `d=`.
+
+If Midtrans ever moves signing outside `midtrans.com`, every email lands in *Ditolak* with
+`dkim_wrong_domain`, and the allowed domain is a reviewed code change (§12).
+
+**What a forged email can and cannot do:**
+
+- **Ordinary spoofing** (fake `From`) fails DKIM → `rejected`.
+- **A genuine Midtrans payout email for another merchant**, forwarded to us, passes DKIM but fails
+  the destination check (§6.1 c4) → held.
+- **A replayed genuine Ammari email** → same payout id → duplicate, no second journal (§6.1 c5).
+
+**Rejected rows** keep `status = 'rejected'` and `reject_reason`. Their parsed fields are not
+computed, and they are **never** posted, approved or marked manual. They are listed under *Ditolak*.
+
+---
+
+## 5. Parsing (strict)
+
+`packages/accounting/src/midtrans-payout/parse.ts`, a pure function from the authenticated message to
+either `{ok: true, fields}` or `{ok: false, problems: string[]}`. It reads the **HTML part** (the
+summary is a table), converts it to a text grid, and falls back to the `text/plain` part only if
+there is no HTML part. TDD (`tdd-workflow`, payments scope).
+
+### 5.1 Rules
+
+- **Payout id:** taken from the sentence "Your payout (P\d+) has been processed successfully". It
+  must match `^P\d{6,20}$`, and exactly one occurrence must be in the body.
+- **Summary table:** exactly these six labels, each exactly once, matched case-insensitively after
+  whitespace collapse:
+  - `Gross payout amount`
+  - `MDR`
+  - `Transaction fee`
+  - `Refund`
+  - `Transfer fee`
+  - `Net (Rounded) Payout Amount`
+
+  **A missing label, a duplicated label, or any extra row in that table** is a problem. This is
+  how a template change surfaces: *Perlu dicek*, nothing posted.
+- **Amounts:** each value matches `^(-)?Rp\s?(\d{1,3}(\.\d{3})*),(\d{2})$`.
+  - `.` is the thousands separator and `,` the decimal separator (Indonesian format).
+  - The value is stored as an integer **in sen** (`bigint`, ×100). Never a float.
+  - The minus sign is allowed **only on MDR, Transaction fee, Refund and Transfer fee** (deductions).
+    MDR is shown negative. The parser stores **every deduction as a non-negative magnitude**, so
+    `-Rp 4.440,00` → `444000` sen, and an unsigned `Rp 0,00` → `0`.
+  - Gross and Net must be unsigned, and Net must be > 0.
+- **Destination Account block:** account number, account name, bank name and branch must all be
+  present.
+  - The account number must look masked: it contains a mask character (`*`, `x` or `•`) and ends in
+    4 or more digits. A number shown in full (no mask characters) is a problem. The app never stores
+    or wants the full number.
+  - Only the **last 4 digits** are kept. The masked string itself is not stored.
+  - Bank name and branch are trimmed text. Account name is trimmed and whitespace-collapsed.
+- **Date:** the `Date` header converted to Asia/Jakarta (`email_date` timestamptz, `entry date` =
+  its Jakarta date).
+
+### 5.2 Outcome
+
+- **Parse problems** → `status = 'needs_review'`, `review_reason = 'parse_failed'`, with
+  `parse_problems` listing the codes only (e.g. `extra_summary_row`, `missing:transfer_fee`,
+  `bad_amount:mdr`). The listed codes never include the values. Nothing is posted. The owner can
+  only mark it manual (§8), or it stays visible. A failed parse never asks the owner to type in the
+  numbers.
+- **Parsed** → `status = 'pending'` (or `manual` when the payout id is covered, §5.4). The posting
+  checks then run in the W12 rule (§6).
+
+### 5.3 Rounding arithmetic (exact)
+
+All values are in sen:
+
+`expected_net_sen = gross − mdr − transaction_fee − refund − transfer_fee`
+
+`round_half_up_to_rupiah(x)` = `floor((x + 50) / 100) × 100` for `x ≥ 0`. The rule in the email is
+"≥ 0,5 up, otherwise down". A negative x cannot happen once Net > 0 is required.
+
+### 5.4 Covered payout ids
+
+- **New table** `midtrans_payout_coverage(payout_id pk, note, marked_by_staff_user_id null,
+  marked_at)`, plus `midtrans_payout_coverage_journals(payout_id fk, journal_entry_id fk, pk(both))`.
+- A row in `midtrans_payout_coverage` means **"booked by hand; W12 never posts it"**. It can exist
+  **before** any email arrives.
+- An email whose payout id is covered is stored with `status = 'manual'` straight away.
+- **Seed (migration, idempotent):**
+  - Insert `('P784240377', 'Dicatat manual (JU-202611-0018, JU-202611-0019, JU-202612-0001)')`
+    `ON CONFLICT DO NOTHING`.
+  - Link each of the three journals **only if** a journal with that `entry_no` exists, is
+    `kind = 'manual'`, and has exactly the lines listed in §1 (account codes and amounts).
+  - On dev/local, `JU-202611-0018` may be an unrelated journal. Then no link is made, and the
+    coverage row alone still blocks posting.
+  - This is a closed, deploy-wide fact the code relies on, so it ships in a migration and not in
+    `seed.ts` (CLAUDE.md, database rules).
+
+---
+
+## 6. Posting: rule W12 (`packages/accounting/src/rules/midtrans-payout.ts`)
+
+- **Key:** `(midtrans_payout, <payout_id>, paid_out)`.
+- **Rule version:** 1.
+- **Journal kind:** `system`.
+- **Loader:** `loadMidtransPayoutSnapshots` reads `midtrans_payout_emails` rows in `pending`,
+  `approved` and `voided`, plus the live context values for each row (open 1-1301 balance,
+  coverage, payout settings).
+- The rule stays a pure function, like every other rule. It is added to `defaultPostingSources` only
+  once Session 4 passes.
+
+### 6.1 Checks before posting (re-evaluated on every run while `pending`)
+
+| # | Check | Fails as posting issue |
+|---|---|---|
+| c1 | `round_half_up(expected_net_sen) == net_sen` (§5.3) | `midtrans_payout_amounts_mismatch` |
+| c2 | Gross, Net and Refund are whole rupiah (sen % 100 = 0) | `midtrans_payout_fractional_amount` |
+| c3 | Fee line (below) agrees with the email: `fee_rp × 100` differs from `mdr + transaction_fee + transfer_fee` (sen) by **< 100 sen**. The difference is the email's own rounding. | `midtrans_payout_amounts_mismatch` |
+| c4 | **Destination matches Bank Ammari:** bank name, account name and last 4 digits each equal the values in `midtrans_payout_settings`. The comparison is case- and whitespace-insensitive. The full account number is never in code or settings. | `midtrans_payout_destination_mismatch` (or `midtrans_payout_settings_missing` while no settings row exists) |
+| c5 | **Not covered, not already posted:** no `midtrans_payout_coverage` row, and no other email row for the same payout id with an active journal | `midtrans_payout_covered` (row turns `manual`), `midtrans_payout_duplicate` |
+| c6 | **Gross ≤ open 1-1301 of paid web orders** (§6.2) | `midtrans_payout_gross_exceeds_open` (details: gross, open, remainder) |
+| c7 | Refund = 0 | `midtrans_payout_refund_present` (§6.4) |
+| c8 | Mappings resolve: `cash.midtrans_payout`, system keys `receivable.midtrans`, `expense.payment_gateway` | the existing `unmapped_payment_method` / `missing_system_account` |
+
+- **Any failure** → posting issue → *Perlu dicek* on the existing review page
+  (`/accounting/journal`, "Perlu dicek" block, `listOpenPostingIssues`), and on the new Payout
+  Midtrans page (§8). Nothing is posted.
+- **c6 re-evaluates each run.** A false hold caused by W1 journals not yet posted clears on its own
+  at the next run.
+- **c1 to c5 and c7 are static** for a given email.
+
+### 6.2 "Open 1-1301 of paid web orders"
+
+The ledger balance of the `receivable.midtrans` account, in the main books only:
+
+- **Included:** all **active** journals dated **on or before the email's Jakarta date**.
+- **Excluded:** this payout's own journal.
+- The balance is computed by the loader in SQL (sum of debit − credit on `journal_lines` joined to
+  active `journal_entries`).
+
+**Limit.** The balance reflects W1 (paid orders), W4 gateway refunds, earlier W12 payouts and manual
+journals on 1-1301. It cannot see *which* transactions Midtrans grouped into this payout.
+
+- **gross > open** proves money that is not an app order is in the payout. The excess is the
+  **remainder** that the owner decides on.
+- **gross ≤ open** does *not* prove that every rupiah was an order. A test payment could ride along
+  while a real order waits for the next payout.
+- The excess then simply shows up later: 1-1301 stays short and the aging warning (§9) points at it.
+
+This is the accepted residual risk without per-transaction data.
+
+### 6.3 Journal
+
+- **Date:** `email_date` in Asia/Jakarta. If that month is closed, the runner posts into the first
+  open month (D-23), as for every other rule.
+- **Description:** `Pencairan Midtrans <payout_id>`.
+
+| Side | Account | Amount (whole rupiah) |
+|---|---|---|
+| Dr | `cash.midtrans_payout` (default 1-1201 Bank Ammari) | `net` |
+| Dr | `expense.payment_gateway` 6-1203 Biaya payment gateway | `fee_rp = gross − refund − net` (= MDR + transaction fee + transfer fee, including the email's rounding), only if > 0 |
+| Cr | `receivable.midtrans` 1-1301 Piutang Midtrans | `gross − refund − remainder` |
+| Cr | remainder account (owner-chosen, approved rows only, §8) | `remainder` |
+
+- The journal balances by construction (`net + fee = gross − refund`).
+- A `fee_rp < 0` (net above gross minus refund) fails c3 before this point.
+- The bank line carries `cashAccountCode` like W5's draft does.
+- **P784240377 under this rule** would be: Dr 1-1201 234.560 / Dr 6-1203 4.440 / Cr 1-1301 229.000 /
+  Cr 4-1101 10.000 (remainder chosen by the owner). Line for line, that is what the three manual
+  journals already did. It is covered, so it is not posted.
+
+**Who owns which part, now and after the fee work.** This rule decides that nothing is counted
+twice (D-28):
+
+| Part | Now (W2 not built) | After fee work A ships (W2 live from switch date C) | W5 / `order_settlements` |
+|---|---|---|---|
+| Money into the bank | **W12** | **W12** | **Never journals.** W5 is retired as a posting rule. When fee work B fills `order_settlements`, it feeds only the Rekonsiliasi check 3a. `midtransSettlementRule` is never added to `defaultPostingSources`, and its code is deleted in Session 4. |
+| MDR + transaction fee | **W12**, from the email, on the payout date | **W2** (estimate at the payment date, replaced by B's actual, D-8). **W12 rule version 2** books no MDR or transaction-fee line: Dr Bank `net` / Dr 6-1203 `transfer_fee` / Cr 1-1301 `net + transfer_fee` (+ remainder). The email MDR is compared with Σ W2 only through 1-1301: any difference stays on 1-1301 and shows in check 3a. | never |
+| Transfer fee (per payout, not per order) | W12 | W12 | never |
+
+**Switch rule (W12 v1 → v2), avoiding a payout that mixes pre-W2 and post-W2 orders:**
+
+- The fee-work feature may switch W2 on only through a **"Mulai MDR per pesanan"** action. That
+  action is **refused unless the open 1-1301 balance of paid web orders is 0 at that moment**, which
+  means right after a payout drained it.
+- It records **C = that timestamp** in a setting.
+- W2 posts only payments with `paid_at ≥ C`. W12 uses v1 for emails dated < C and v2 for emails
+  dated ≥ C.
+- Because 1-1301 was 0 at C, every later payout contains only post-C payments plus non-order
+  remainders.
+- W2 must **not** backfill payments paid before C. That amends fee work A's "backfilled for orders
+  already paid" for the ledger. A may still write estimate rows for display.
+- This rule lives in D-28 and in the W2 row of accounting.md §4.2 once fee work A is planned.
+
+### 6.4 Refund in a payout (D-9)
+
+A refund in the payout means Midtrans returned money to a buyer out of this payout.
+
+- **W4 already booked the refund.** It debits 2-1202 and credits 1-1301 for a gateway refund, or
+  1-1201 Bank Ammari for a hand-recorded one (D-9).
+- So W12 **never** adds its own refund debit. The refund only **reduces the Cr 1-1301**
+  (`gross − refund`), which is what is left of the receivable after the money went back.
+- **c7 holds every payout with a refund > 0** for the owner/accountant.
+- **If the app recorded the refund as hand-made** (Cr Bank Ammari, D-9) but it went through
+  Midtrans: before approving, the accountant makes D-9's correction journal (Dr 1-1201 / Cr 1-1301,
+  the refund amount). Then "Bukukan setelah dicek" posts as above.
+- The detail page shows the refund records of web orders in the 30 days before the email, with
+  their W4 credit account, so the choice is visible.
+
+### 6.5 Void
+
+- **"Batalkan pembukuan"** (requires `accounting.manage`, a written reason of 3 to 500 characters)
+  sets `status = 'voided'`, `voided_by/at/reason`.
+- The rule outcome becomes `none`, and the runner reverses the active journal into the first open
+  month if its month is closed (D-23).
+- The reason is in the row and in `audit_log`.
+- A voided row can afterwards be marked manual (§8) **or** re-approved, which posts again as a new
+  journal. It never goes back to `pending`.
+
+---
+
+## 7. Data model (one migration, expand-only)
+
+Everything is new. No existing table or column changes, so it is backward-compatible for rollback.
+
+**`midtrans_payout_emails`**, one row per **received authenticated-or-rejected message**:
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid pk | |
+| `received_at` | timestamptz not null default now() | |
+| `ingest_route` | text | `email_worker` \| `upload` (CHECK) |
+| `uploaded_by_staff_user_id` | uuid null fk staff_users | required iff `upload` (CHECK) |
+| `raw_sha256` | text not null **unique** | hex, `^[0-9a-f]{64}$` |
+| `raw_mime` | bytea null | ≤ 524 288 bytes (CHECK `octet_length`); nulled by retention (§9.3) |
+| `raw_purged_at` | timestamptz null | |
+| `message_id` | text null | ≤ 998 characters |
+| `email_date` | timestamptz null | set when authenticated |
+| `dkim_domain`, `dkim_selector` | text null | of the passing signature |
+| `auth_details` | jsonb not null default '{}' | allowlisted keys only: dkim results per signature (domain, selector, result), arc result, `wrapped` (forward-as-attachment) bool |
+| `status` | text not null | `rejected` \| `needs_review` \| `pending` \| `approved` \| `manual` \| `voided` \| `duplicate` (CHECK) |
+| `reject_reason` | text null | required iff `rejected`/`duplicate` |
+| `parse_problems` | text[] null | codes only |
+| `payout_id` | text null | `^P[0-9]{6,20}$` |
+| `gross_sen`, `mdr_sen`, `transaction_fee_sen`, `refund_sen`, `transfer_fee_sen`, `net_sen` | bigint null | all ≥ 0; all set or all null (CHECK); `net_sen > 0` |
+| `dest_bank_name`, `dest_account_name`, `dest_branch` | text null | |
+| `dest_account_last4` | text null | `^[0-9]{4}$` |
+| `reviewed_by_staff_user_id`, `reviewed_at`, `review_note` | | set by "Bukukan setelah dicek"; note required (3 to 500 characters) |
+| `remainder_account_code` | text null fk accounts(code) | with `remainder_amount bigint > 0`; both or neither (CHECK); only when `approved` |
+| `voided_by_staff_user_id`, `voided_at`, `void_reason` | | all or none (CHECK) |
+
+Indexes and constraints:
+
+- **Partial unique** on `payout_id` `WHERE status IN ('needs_review','pending','approved','manual','voided')`.
+  This allows one live row per payout. A later email with the same payout id is stored as
+  `duplicate`. When its parsed numbers differ from the live row, `reject_reason` is
+  `payout_conflict` and the live row gets the posting issue `midtrans_payout_conflict` (held,
+  `pending` → not posted, until the owner decides).
+- Index on `(status, received_at desc)` for the list.
+
+**`midtrans_payout_settings`** has a single row (`id boolean pk default true CHECK (id)`):
+
+- `bank_name`, `account_name`, `account_last4` (`^[0-9]{4}$`).
+- `updated_by`, `updated_at`.
+- Edited on the page in §8. The owner types the values. The migration does not seed them, because
+  they are personal data and differ per environment.
+
+**`midtrans_payout_coverage`** and **`midtrans_payout_coverage_journals`**: §5.4.
+`journal_entry_id` → `journal_entries(id)` `ON DELETE RESTRICT`. A CHECK through a trigger allows
+only `kind = 'manual'` journals that are not reversed at link time.
+
+**Guard trigger on `journal_entries`** (`BEFORE INSERT`):
+
+- It applies to `source_type = 'midtrans_payout'` and `kind = 'system'`.
+- It raises if a `midtrans_payout_coverage` row exists for `source_id`.
+- This is the database-level "never posted again" for P784240377 and any other covered payout. It
+  holds even if a loader bug skips c5.
+
+**Concurrency:**
+
+- Ingest uses `INSERT … ON CONFLICT DO NOTHING RETURNING`.
+- These all take `pg_advisory_xact_lock(hashtext('midtrans_payout:' || payout_id))` before reading
+  the row and journal state, and write with conditional `UPDATE … WHERE status = <expected>
+  RETURNING`:
+  - "Bukukan setelah dicek"
+  - "Tandai sudah dicatat manual"
+  - "Batalkan pembukuan"
+  - the runner's write for one W12 key
+- So there is no check-then-write. Marking manual is **refused while the key has an active journal**
+  ("Batalkan pembukuan dulu").
+
+**Permissions:** the existing `accounting.manage` (actions, upload, settings) and `accounting.view`
+(list, detail). No new permission rows.
+
+**Rollback safety:** the previous release never reads these tables. The rule is behind
+`defaultPostingSources`, and the endpoint answers 503 without its key.
+
+---
+
+## 8. Admin UI: Akuntansi › Payout Midtrans
+
+**Route:** `/accounting/midtrans-payouts` (list) and `/accounting/midtrans-payouts/[id]` (detail).
+Every page, action and the download route checks permissions on the server (`requirePermission`).
+
+**List.** Tabs with counts:
+
+| Tab | Rows |
+|---|---|
+| **Dibukukan** | an active W12 journal exists |
+| **Perlu dicek** | `needs_review`; `pending` or `approved` with an open posting issue |
+| **Ditolak** | `rejected`, `duplicate` |
+| **Sudah dicatat manual** | `manual`, plus coverage rows with no email yet ("email belum masuk") |
+
+- **Columns:** tanggal email, payout id, bruto, MDR+biaya, bersih, status/alasan (Indonesian text
+  per issue code), jurnal (link).
+- Two layouts, `CardList` for phones and `TableContainer` for desktop
+  (`packages/ui/src/components/Table.tsx`). The e2e test asserts both (390 and 1280).
+- **Header:** "Email terakhir diterima: <tanggal>", plus the buttons "Unggah email (.eml)" and
+  "Pengaturan rekening tujuan".
+
+**Detail.**
+
+- **Parsed numbers:** the six lines in rupiah, with decimals when not ,00.
+- **Recomputed net** and the result of each check c1 to c7, in plain Indonesian.
+- **Destination** (bank, name, branch, `••••1234`) compared with the settings.
+- **Open 1-1301** on the email date.
+- **Journal link,** or the coverage journals' links for a manual row.
+- **"Unduh email asli (.eml)":** `accounting.manage` only, `Content-Disposition: attachment`,
+  `Cache-Control: no-store`. The raw email is bukti for the journal. The "Download Payout Details"
+  link inside it is never fetched by the server and never rendered as a link.
+- Audit history: who did what, and when.
+
+**Actions** (all require `accounting.manage`):
+
+- **"Bukukan setelah dicek"** is available for `pending` with only these issues, and for `voided`:
+  - c4: confirming means "the money went to this account", for example after the owner changed
+    banks. The settings should be updated too.
+  - c6: requires picking a **remainder account** and shows `remainder = gross − open`. The picker
+    lists active, non-header **revenue**, **other income** and **equity** accounts. A test paid
+    with the owner's own money is the owner's call, for example 3-1001; the payment link in §1 went
+    to 4-1101.
+  - c7: after the D-9 check in §6.4.
+  - `midtrans_payout_conflict`.
+
+  A note is always required. The action sets `approved` and the next run posts.
+
+  It is **never** available for c1/c2/c3 (arithmetic: the parse is wrong), c5 (covered or
+  duplicate), `needs_review` from a parse failure, or `rejected`.
+- **"Tandai sudah dicatat manual":**
+  - Pick 1 to 10 manual journals by JU number. They must be active, `kind = 'manual'`, and in any
+    month.
+  - A warning, not a block, appears if none of them touches 1-1301 or 1-1201.
+  - Note required.
+  - Writes coverage plus links, and sets `manual`.
+  - Refused while an active W12 journal exists.
+  - Also available for `needs_review` (parse failed) rows.
+  - Also available with no email at all: **"Tandai payout manual"** with a typed payout id. The
+    same action is on a manual journal's detail page: "Tandai menutup payout Midtrans".
+- **"Batalkan pembukuan"**: §6.5.
+- **"Pengaturan rekening tujuan"**: bank name, account name, last 4 digits. Changes are recorded in
+  `audit_log` (old/new value, who, when). Saving re-runs W12 so held c4 rows re-evaluate.
+
+**Navigation:** an entry under Akuntansi. The overview "Perlu tindakan" list counts W12 issues
+through the existing posting-issue count (no separate widget).
+
+---
+
+## 9. Security, privacy, operations
+
+### 9.1 Secrets
+
+- **One HMAC key**, 48 random bytes in base64: `MIDTRANS_PAYOUT_EMAIL_HMAC_KEY` in the admin env,
+  and `PAYOUT_HMAC_KEY` as a Worker secret.
+- Set **only through the owner's existing flow:**
+  - `deploy/set-env-var.sh ~/ammari-secrets/prod-admin.env MIDTRANS_PAYOUT_EMAIL_HMAC_KEY < keyfile`
+    (deploy-prod.md §3.3, then upload + recreate admin).
+  - `wrangler secret put PAYOUT_HMAC_KEY < keyfile`.
+  - Then delete `keyfile`.
+- Never in the repo, a command line or a log. `deploy/set-env-var.sh --check` confirms it is set.
+- **Rotation:** set the new value on both sides within the same few minutes. Mail that arrives in
+  between bounces and is re-sent by upload.
+- Dev has no key, so the endpoint returns 503 there. Tests use a fixed test key.
+
+### 9.2 Logging
+
+- **Never logged** (app or Worker): raw bodies, subjects, account names, account digits, amounts.
+- **App log lines:** row id, payout id, status, reject/issue code, byte size, HMAC fail count.
+- `auth_details` is allowlisted (§7). `parse_problems` are codes only.
+
+### 9.3 Retention
+
+- **Raw MIME of an email linked to a posted journal or coverage** (`approved`, posted `pending`,
+  `manual`, `voided`): kept **10 years**. It is the bukti for the journal (UU KUP Pasal 28 ayat 11),
+  so it is never purged by the job.
+- **`rejected` and `duplicate`:** the raw MIME is nulled after **90 days** by the existing daily
+  retention job (`apps/web/src/app/api/internal/retention`, a new step: `UPDATE … SET raw_mime =
+  null, raw_purged_at = now() WHERE status IN ('rejected','duplicate') AND received_at < now() -
+  interval '90 days' AND raw_mime IS NOT NULL`). The rows and codes stay.
+- **`needs_review` from a parse failure:** kept until resolved, then follows the rule above for its
+  final status.
+
+### 9.4 Other
+
+- **Idempotency:** `raw_sha256` unique (ingest), `payout_id` partial unique (one live payout), the
+  posting key (one active journal), and the coverage trigger.
+- **Rate limit:** §3.3.4. **Size:** 512 KiB in the Worker, the endpoint and the upload.
+- **Customer sessions:** the endpoint is on the admin host only, and the storefront has no route to
+  it.
+
+### 9.5 Close warnings (`periodWarnings`, warn, never block)
+
+- **"Payout Midtrans belum masuk":** at the close of month M, the 1-1301 balance at month end is
+  greater than the sum of W1 debits dated in the last **7 days** of M. In words, money paid more
+  than a week before month end has not been paid out according to the books.
+  - The warning shows the amount and links to Payout Midtrans and the Rekonsiliasi page.
+  - It also covers "Gmail stopped forwarding", a payout that sits held, and a test transaction
+    hiding in an earlier payout (§6.2).
+- **"Ada payout Midtrans perlu dicek":** an open W12 issue dated in M. This is already covered by
+  the existing open-issue close override. The text names it.
+
+---
+
+## 10. Owner runbook (one step at a time, for the owner; no agent touches Cloudflare, Gmail or the VPS)
+
+Do the steps in order. Do not start a step until the previous one shows its expected result.
+
+**R0. Confirm the DKIM domain. ✅ DONE (3 Dec 2026).**
+
+The owner checked "Show original" on the 20 Nov email: SPF pass, DMARC pass, DKIM pass with
+`d=reporting.mp.midtrans.com`, `From: noreply@midtrans.com`. The full results are in §4.2.
+
+Still to do before Session 2's local check: in Gmail, ⋮ → **Download message** on the same email.
+Save the `.eml` to `~/ammari-secrets/midtrans-payout-P784240377.eml`. It is never committed: it holds
+the account name.
+
+**R1. Email Routing on `in.ammari.id`.**
+
+1. Cloudflare dashboard → `ammari.id` → **DNS** → screenshot or list the existing MX and TXT
+   records for `ammari.id` and `mail.ammari.id`.
+2. **Email** → **Email Routing** → **Settings** → **Add subdomain** `in.ammari.id`. Accept the MX and
+   SPF records it adds **for `in.ammari.id` only**.
+3. Back in **DNS**: the apex and `mail.` records are exactly as in step 1. If anything there changed,
+   stop and undo.
+4. **Destination addresses** → add the owner's Gmail, then click the link in Cloudflare's
+   verification email.
+
+**R2. Deploy the Worker.**
+
+1. In the repo: `cd infra/cloudflare/payout-email-worker && pnpm install && pnpm test`.
+2. `npx wrangler login` (browser).
+3. Generate the key into a file, never displayed:
+   `umask 077; openssl rand -base64 48 > ~/ammari-secrets/payout-hmac.key`.
+4. `npx wrangler secret put PAYOUT_HMAC_KEY < ~/ammari-secrets/payout-hmac.key`.
+5. `npx wrangler secret put OWNER_FORWARD_TO` (type the Gmail address at the hidden prompt).
+6. `npx wrangler deploy`.
+7. Email Routing → **Routing rules** → custom address `payout@in.ammari.id` → action **Send to a
+   Worker** → `ammari-payout-email`. Catch-all → **Drop**.
+
+**R3. Set the key in the admin app (prod).**
+
+1. Run each command and confirm it reports the key as set:
+
+   ```
+   deploy/set-env-var.sh ~/ammari-secrets/prod-admin.env MIDTRANS_PAYOUT_EMAIL_HMAC_KEY < ~/ammari-secrets/payout-hmac.key
+   deploy/set-env-var.sh --check ~/ammari-secrets/prod-admin.env MIDTRANS_PAYOUT_EMAIL_HMAC_KEY
+   deploy-prod/upload-prod-env.sh
+   ssh … 'cd /opt/ammari-prod && ./recreate-active-slot.sh admin'
+   ```
+
+2. `rm ~/ammari-secrets/payout-hmac.key`.
+3. In admin, **Akuntansi › Payout Midtrans › Pengaturan rekening tujuan**: enter BCA, the account
+   name as it appears in the email, and the last 4 digits.
+
+**R4. Gmail forwarding + filter.**
+
+1. Gmail → Settings → **Forwarding and POP/IMAP** → **Add a forwarding address** →
+   `payout@in.ammari.id`.
+2. Gmail sends a confirmation email there. The Worker forwards it back to your inbox (it is not
+   from Midtrans). Open it and click the link, or enter the code. If it does not arrive within 10
+   minutes, check Email Routing → **Activity log** and stop.
+3. Gmail search: `from:(noreply@midtrans.com) subject:("Payout Request")` → **Create filter** →
+   **Forward it to** `payout@in.ammari.id`. Leave "Also apply to matching conversations" **unticked**,
+   so old emails are not bulk-forwarded.
+4. Keep forwarding set to "keep Gmail's copy in the Inbox".
+
+**R5. Test with the already-booked 20 Nov email (it must end as "Sudah dicatat manual", never
+posted).**
+
+1. In Gmail, open the 20 Nov email → ⋮ → **Forward as attachment** → to `payout@in.ammari.id` → send.
+2. Within a minute, **Akuntansi › Payout Midtrans › Sudah dicatat manual** shows P784240377, with
+   the three journals linked (JU-202611-0018, JU-202611-0019, JU-202612-0001). Its detail page shows
+   the six numbers matching the email and every check result.
+3. **Jurnal umum,** filtered by source "Payout Midtrans": **no** journal. The ledger balances of
+   1-1201, 1-1301 and 6-1203 are unchanged from before the test.
+4. Send it again: the result is "duplikat" (no new row in the list, endpoint `duplicate`).
+5. Optional: upload the `.eml` from R0 via **Unggah email (.eml)**. It is a duplicate too.
+6. If it shows under **Ditolak** with `dkim_*`, or **Perlu dicek**, stop and send the agent the
+   reason code only.
+
+**R6. Live.** The next real payout email posts on its own. Check it on the list the next morning for
+the first two weeks. After that, rely on the close warnings (§9.5).
+
+---
+
+## 11. Sessions
+
+Each session has scoped tests only (the named files, no full e2e run), `/code-review` with the
+listed reviewers, one session per conversation, and the owner commits.
+
+| # | Model | Scope | Tests (scoped) | Reviewers |
+|---|---|---|---|---|
+| 1 | **Opus** | Migration: the 4 tables, CHECKs, partial uniques, coverage-link trigger, `journal_entries` guard trigger, seed of P784240377 (links only on exact match). Drizzle schema in `packages/db/src/schema/midtrans-payouts.ts`. `db:generate`, then **read the SQL**. | `packages/db/test/midtrans-payouts.test.ts` against `ammari_e2e`/scratch DB: uniques, CHECKs, trigger blocks a covered insert, seed idempotent, seed links nothing on mismatched JU rows. | database-reviewer, typescript-reviewer |
+| 2 | **Opus** | `packages/accounting/src/midtrans-payout/`: `verify.ts` (server-only, mailauth, the §4.2 rules, wrapped-message pick), `parse.ts` (§5, TDD), `ingest.ts` (verify → parse → coverage → store, one transaction). Fixtures: **synthetic** emails modelled on the real layout (fake name/digits), signed with a test DKIM key served by a stubbed resolver. The real `.eml` is never in the repo. Owner-run local check against R0's file: a script that prints only `dkim pass/fail`, `parse ok/problems`, and the payout id. | `pnpm --filter @ammari/accounting test -- midtrans-payout` (parse: every label missing/extra/duplicated, negative on gross, unmasked number, `Rp 1.234,50`; verify: `d=reporting.mp.midtrans.com` passes, foreign or look-alike `d=` → `dkim_wrong_domain`, l= tag, sha1, unsigned date, wrapped vs inline forward; ingest: duplicate, conflict, covered → manual) | typescript-reviewer, security-reviewer, silent-failure-hunter |
+| 3 | **Opus** | Endpoint route + proxy exemption + throttle key + Worker (`infra/cloudflare/payout-email-worker`, its own vitest with a fake `ForwardableEmailMessage`). | `pnpm --filter @ammari/admin test -- inbound/midtrans-payout-email` (503 without key, 401 bad/old signature, 413, 429, duplicate replay, body never logged), `pnpm --filter payout-email-worker test` (candidate routing, loop guard, setReject on failure, size cap) | security-reviewer, typescript-reviewer, silent-failure-hunter |
+| 4 | **Opus** | Rule W12 v1 + loader (open 1-1301 SQL) + `defaultPostingSources` + issue codes + close warnings; delete `midtransSettlementRule`; accounting.md §4.2 W5/W12 rows and §6.3 check 3a text. | `packages/accounting/test/midtrans-payout-rule.test.ts` (c1 to c8, rounding edges, remainder, refund hold, void → reversal, closed month → first open month), `apps/admin/src/lib/accounting/midtrans-payout.test.ts` (DB: covered never posts even with a forced snapshot; P784240377 replay posts nothing; ledger balances unchanged) | database-reviewer, typescript-reviewer |
+| 5 | **Sonnet** | Admin UI: list (CardList + TableContainer), detail, the four actions, upload, settings, journal-detail "Tandai menutup payout Midtrans", nav entry, Indonesian issue texts. | One e2e spec `apps/admin/e2e/midtrans-payouts.spec.ts` at **390 and 1280** (tabs, detail, approve with remainder, mark manual, permission denied for view-only). Action unit tests for permission + refusal paths. | react-reviewer, typescript-reviewer, security-reviewer |
+| 6 | **Sonnet** | Docs: runbook into `docs/deploy-prod.md` (new §), `docs/deploy.md` env var line, `.env.example` key (empty), this plan's status. | none (docs) | — |
+
+---
+
+## 12. Risks
+
+| Risk | Effect | Mitigation |
+|---|---|---|
+| **Midtrans changes the email template** | Parse fails | Strict parser → *Perlu dicek* with codes and nothing posted. The owner marks it manual or uploads after a parser fix. Never a guess. |
+| **Midtrans changes its DKIM domain or signing ESP** | Every email lands in *Ditolak* (`dkim_*`) | It shows in the list, and the 1-1301 aging warning catches it at close. A fix is a code change to the allowed domain list, after the owner confirms with *Show original*. |
+| **Gmail stops forwarding** (filter deleted, forwarding disabled, account security change) | Nothing arrives, silently | "Email terakhir diterima" on the page, and the close warning **"Payout Midtrans belum masuk"** from 1-1301 aging (§9.5). The fix is "Unggah email (.eml)". |
+| **Endpoint or VPS down when mail arrives** | Worker gets an error | The Worker rejects, Gmail bounces to the owner's inbox (visible), and the owner re-sends with forward-as-attachment or upload. |
+| **Test or payment-link money hidden inside gross ≤ open** | 1-1301 understated until a later payout | Accepted (§6.2). The aging warning surfaces the gap, and the accountant corrects it by manual journal. |
+| **Payout mixes orders before and after W2's switch** | MDR double or missing | The switch is allowed only at an open 1-1301 of 0 (§6.3). |
+| **Hand journal and W12 both book the same payout** | Double bank inflow | Coverage + DB trigger. Marking manual is refused while W12 is active. The P784240377 seed. Remaining case: the owner books a *new* payout by hand **and** the email posts. Process rule from go-live (R6): Midtrans payouts are never booked by hand. If one is, mark it with "Tandai menutup payout Midtrans" before the email arrives; afterwards, "Batalkan pembukuan" on one of the two. |
+| **HMAC key leak** | An attacker can submit emails | It still needs a valid Midtrans DKIM signature and a destination match, so the worst case is noise in *Ditolak*. Rotate the key (§9.1). |
+| **Cloudflare WAF challenges the Worker's POST** | Every ingest fails, and bounces | Checked in Session 3 and R5. A path-scoped skip rule if needed. |
+| **Wrong destination settings** | Every payout held on c4 | Visible on the detail page. Fix the settings and every row re-evaluates. |
