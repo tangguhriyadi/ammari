@@ -10,3 +10,4 @@ export {
   type PageSizeOption,
   type ResolvePaginationInput,
 } from "./pagination";
+export { filterOptions, type SearchableOption } from "./filter-options";

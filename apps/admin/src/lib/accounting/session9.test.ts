@@ -14,8 +14,7 @@ import { getReconciliation } from "./reconciliation";
 // §4.1-§4.3, §6.3): createOrder / Session 6's payment record, transitionOrderStatus,
 // applyPaymentStatus (a verified gateway status, no API call), cancelCheckoutOrderByStaff and
 // recordManualRefund. The ledger only reads these records. stock_movements and audit_log stamp the
-// database's own now(), so the runner posts from an early start date here; order timestamps follow
-// the faked JS clock. Every test rolls back.
+// database's own now(); order timestamps follow the faked JS clock. Every test rolls back.
 
 afterEach(() => {
   vi.useRealTimers();
@@ -25,30 +24,16 @@ function setNow(iso: string) {
   vi.useFakeTimers({ now: new Date(iso), toFake: ["Date"] });
 }
 
-const START = "2020-01-01";
-
-/** Migration 0056's journal_entries_entry_date_floor_check refuses entries before 1 Dec 2026. These
- * tests go through the real write paths, which stamp some times with the DATABASE clock (`now()`:
- * a sale movement's created_at, a payment's paid_at) that the fake JS timers cannot move. While the
- * real clock is still before the books start, those fixtures would be dated before them, so the
- * floor alone is lifted inside this rolled-back transaction (DDL is transactional: the rollback
- * restores it; files run serially, so the table lock blocks no other suite). From 1 Dec 2026 on
- * this is a no-op and the full constraint applies. The floor itself is tested in
- * packages/db/test/migration-0056.test.ts. */
-async function liftDateFloorBeforeBooksStart(tx: TestTx) {
-  await tx.execute(sql`set constraints all immediate`);
-  await tx.execute(sql`set constraints all deferred`);
-  await tx.execute(sql`
-    do $$ begin
-      if now() < date '2026-12-01' then
-        alter table journal_entries drop constraint if exists journal_entries_entry_date_floor_check;
-      end if;
-    end $$`);
-}
-
+/** Posts from the books start in accounting_books (no postingStartDate override), exactly as the
+ * cron does. ammari_test is shared, so the runner also sees any row another suite COMMITTED (a
+ * concurrency fixture, an interrupted run). One dated before the books start is `none` for its rule,
+ * so it never reaches journal_entries' date floor (migration 0056, moved with the books start); one
+ * dated inside the books is simply posted inside this rolled-back transaction, and the assertions are
+ * per key (the first test's failedCount = 0 still catches a leftover that cannot post).
+ * Every date this file writes, faked (Dec 2026 / 2027) or stamped by the database clock (today or
+ * later), is on or after that start, so nothing here depends on the calendar day the suite runs. */
 async function postAll(tx: TestTx) {
-  await liftDateFloorBeforeBooksStart(tx);
-  const result = await runPosting(tx as unknown as LedgerDatabase, { trigger: "cron", postingStartDate: START });
+  const result = await runPosting(tx as unknown as LedgerDatabase, { trigger: "cron" });
   await tx.execute(sql`set constraints all immediate`);
   await tx.execute(sql`set constraints all deferred`);
   return result;

@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
-import { Button, Dialog, Input, Label, Select, Textarea, useToast } from "@ammari/ui";
+import { AccountCombobox } from "@/components/accounting/account-combobox";
+import { Button, Dialog, Input, Label, Textarea, useToast } from "@ammari/ui";
 import { formatRupiah } from "@ammari/ui/lib";
 import { parseRupiah } from "@/lib/products/money";
 import type { ResolvedTemplate, ResolvedTemplateOption } from "@/lib/accounting/manual-journal-input";
@@ -301,20 +302,15 @@ export function ManualJournalForm({ accounts, templates, defaultDate }: { accoun
                   <Label htmlFor={`${formId}-account-${index}`} className="md:sr-only">
                     Akun baris {index + 1}
                   </Label>
-                  <Select
+                  <AccountCombobox
                     id={`${formId}-account-${index}`}
+                    accounts={accounts}
+                    emptyLabel="Pilih akun"
                     value={line.accountCode}
-                    onChange={(event) => update(line.id, { accountCode: event.target.value })}
+                    onValueChange={(accountCode) => update(line.id, { accountCode })}
                     error={errorOf("accountCode")}
                     disabled={saving}
-                  >
-                    <option value="">Pilih akun</option>
-                    {accounts.map((account) => (
-                      <option key={account.code} value={account.code}>
-                        {account.code} {account.name}
-                      </option>
-                    ))}
-                  </Select>
+                  />
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor={`${formId}-debit-${index}`} className="md:sr-only">

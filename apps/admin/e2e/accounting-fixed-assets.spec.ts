@@ -1,6 +1,7 @@
 import { expect, test } from "./fixtures";
 import { loginAs } from "./helpers/login";
 import { E2E_ACCOUNTING_MASTER_EMAIL } from "./global-setup";
+import { pickAccount } from "./helpers/combobox";
 
 // docs/plans/accounting.md Session 11 (D-19, D-20): the fixed asset register at 390px AND 1280px
 // (CLAUDE.md: a list renders a CardList on phones and a table from md up, so each check reads THIS
@@ -25,9 +26,9 @@ test("Aset tetap: register (threshold refused), list at 390px and 1280px, edit, 
   await form.getByLabel("Kelompok pajak").selectOption("group_1");
   await form.getByLabel("Tanggal perolehan").fill("2026-11-10");
   await form.getByLabel("Harga perolehan (Rp)").fill("999.999");
-  await form.getByLabel("Akun aset").selectOption("1-2101");
+  await pickAccount(form, "Akun aset", "1-2101");
   // The matching Akumulasi penyusutan is preselected from the asset account.
-  await expect(form.getByLabel("Akun akumulasi penyusutan")).toHaveValue("1-2191");
+  await expect(form.getByRole("combobox", { name: "Akun akumulasi penyusutan", exact: true })).toHaveValue(/^1-2191\b/);
   await form.getByRole("button", { name: "Simpan" }).click();
   await expect(form.getByText("di bawah batas kapitalisasi").first()).toBeVisible();
   await form.getByLabel("Harga perolehan (Rp)").fill("4.800.000");

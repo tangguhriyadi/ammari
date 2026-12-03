@@ -18,7 +18,7 @@ import {
   type PrivateFilePurpose,
 } from "@ammari/db/schema";
 import { insertProductVariant, insertStaffUser } from "@ammari/db/test-fixtures";
-import { withRollback, type TestTx } from "@ammari/db/test-utils";
+import { withRollback, withTriggerDisabled, type TestTx } from "@ammari/db/test-utils";
 import { recordBusinessExpense, voidBusinessExpense } from "@/lib/expenses/records";
 import { recordFabricPurchase, voidFabricPurchase } from "@/lib/inventory/fabric-stock";
 import { createOrderWithManualPayment, recordManualOrderPayment } from "@/lib/orders/manual-payment";
@@ -315,16 +315,20 @@ describe("legacy purchases (legacy_raw_purchase v1) through the real write paths
 
   test("Rekonsiliasi check 1 compares it on purchased_at and lists the row when it was typed in another month", async () => {
     await withRollback(async (tx) => {
-      const asOf = "2026-12-31";
+      // Typed in the database's today (created_at = now(), which no fake JS timer moves) and dated the
+      // 20th of the FOLLOWING month, so the stock ledger row and its journal always fall in different
+      // months whatever day the suite runs; that month is after the books start, and asOf covers it.
+      const [days] = await tx.execute<{ purchased_at: string; as_of: string }>(sql`
+        select (date_trunc('month', (now() at time zone 'Asia/Jakarta')::date) + interval '1 month 19 days')::date::text as purchased_at,
+          (date_trunc('month', (now() at time zone 'Asia/Jakarta')::date) + interval '2 months' - interval '1 day')::date::text as as_of`);
+      const { purchased_at: purchasedAt, as_of: asOf } = days!;
       const fabricRow = async () => (await getReconciliation(asOf, tx)).materials.find((row) => row.material === "fabric")!;
       await postAll(tx);
       const before = await fabricRow();
 
       const staff = await insertStaffUser(tx);
       const [fabric] = await tx.insert(fabrics).values({ name: `Uji Kain Telat ${randomUUID().slice(0, 8)}` }).returning();
-      // Typed in today (the database's clock, November), dated a December purchase day: the stock
-      // ledger row and its journal fall in different months.
-      const movement = await recordFabricPurchase({ fabricId: fabric!.id, qty: 2, totalAmountPaid: 90_000, purchasedAt: "2026-12-20" }, staff.id, tx);
+      const movement = await recordFabricPurchase({ fabricId: fabric!.id, qty: 2, totalAmountPaid: 90_000, purchasedAt }, staff.id, tx);
       await setLegacyPurchasePaidFrom("fabric", movement.id, "bank", staff.id, tx);
       await postAll(tx);
 
@@ -335,7 +339,7 @@ describe("legacy purchases (legacy_raw_purchase v1) through the real write paths
       expect(after.legacyDateShifts.find((shift) => shift.movementId === movement.id)).toEqual({
         movementId: movement.id,
         itemName: fabric!.name,
-        purchasedAt: "2026-12-20",
+        purchasedAt,
         recordedOn: jakartaDateOf(movement.createdAt),
         value: 90_000,
       });
@@ -458,7 +462,7 @@ describe("prod-shaped fixture: Oct-Nov records, no journals, books start 1 Dec",
         .update(productionBatches)
         .set({ status: "posted", postedAt: new Date("2026-10-15T03:00:00Z"), postedByStaffUserId: staff.id, receiptStatus: "received" })
         .where(eq(productionBatches.id, batch!.id));
-      await tx.insert(stockMovements).values({ sku: variant.sku, qty: 3, valueAmount: 240_000, type: "production", refType: "production_batch_item", refId: item!.id });
+      await tx.insert(stockMovements).values({ sku: variant.sku, qty: 3, valueAmount: 240_000, type: "production", refType: "production_batch_item", refId: item!.id, createdAt: new Date("2026-10-15T03:00:00Z") });
 
       const order = await createOrderWithManualPayment(
         { channelId: "whatsapp", orderDate: "2026-10-12", items: [{ sku: variant.sku, qty: 1, unitPrice: 259_000 }], discountAmount: 0, shippingAmount: 0, status: "to_ship" },
@@ -466,6 +470,14 @@ describe("prod-shaped fixture: Oct-Nov records, no journals, books start 1 Dec",
         staff.id,
         tx,
         new Date("2026-11-28T03:00:00Z"),
+      );
+      // setToday fakes only the JS clock; the order's sale movement is stamped with the database's
+      // now() (the real today), which S1 dates by and which is inside the 1 Dec books from December
+      // on. Pinned to the fixture's own day so JS and database time agree and the row is a
+      // November record like the rest (stock_movements is append-only: its guard is lifted for this
+      // one update, inside the rollback).
+      await withTriggerDisabled(tx, "stock_movements", "prevent_stock_movement_mutation", () =>
+        tx.update(stockMovements).set({ createdAt: new Date("2026-11-28T03:00:00Z") }).where(and(eq(stockMovements.sku, variant.sku), eq(stockMovements.type, "sale"))),
       );
       const paymentId = `P-S4-${randomUUID().slice(0, 8)}`;
       await insertTikTokPayout(tx, paymentId, "2026-10-25T03:00:00Z");

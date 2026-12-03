@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useId, useRef, useState, useTransition } from "react";
-import { Button, Card, Checkbox, Input, Label, Select, Textarea, useToast } from "@ammari/ui";
+import { AccountCombobox } from "@/components/accounting/account-combobox";
+import { Button, Card, Checkbox, Input, Label, Textarea, useToast } from "@ammari/ui";
 import { formatRupiah } from "@ammari/ui/lib";
 import { parseRupiah } from "@/lib/products/money";
 import { PRIVATE_UPLOAD_ACCEPT } from "@/lib/supplier-payments/messages";
@@ -227,14 +228,7 @@ export function OpeningBalanceForm({
             <li key={line.id} data-testid="contribution-typed-line" className="grid grid-cols-1 gap-3 rounded-lg border border-neutral-200 p-3 md:grid-cols-[minmax(0,2fr)_10rem_minmax(0,2fr)_auto] md:items-start">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor={`${formId}-typed-account-${index}`}>Akun baris {index + 1}</Label>
-                <Select id={`${formId}-typed-account-${index}`} value={line.accountCode} onChange={(event) => updateLine(line.id, { accountCode: event.target.value })} error={fieldErrors[`lines.${index}.accountCode`]} disabled={locked}>
-                  <option value="">Pilih akun</option>
-                  {typedAccounts.map((account) => (
-                    <option key={account.code} value={account.code}>
-                      {account.code} {account.name}
-                    </option>
-                  ))}
-                </Select>
+                <AccountCombobox id={`${formId}-typed-account-${index}`} accounts={typedAccounts} emptyLabel="Pilih akun" value={line.accountCode} onValueChange={(accountCode) => updateLine(line.id, { accountCode })} error={fieldErrors[`lines.${index}.accountCode`]} disabled={locked} />
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor={`${formId}-typed-debit-${index}`}>Nilai baris {index + 1} (Rp)</Label>

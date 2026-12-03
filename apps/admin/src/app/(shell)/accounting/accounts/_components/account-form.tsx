@@ -11,6 +11,7 @@ import {
   type AccountType,
   type CashFlowGroup,
 } from "@ammari/db/schema";
+import { AccountCombobox } from "@/components/accounting/account-combobox";
 import { Button, Checkbox, Input, Label, Select, useToast } from "@ammari/ui";
 import { ACCOUNT_TYPE_LABELS, CASH_FLOW_GROUP_LABELS, NORMAL_BALANCE_LABELS } from "@/lib/accounting/labels";
 import { createAccountAction, updateAccountAction } from "../actions";
@@ -160,14 +161,7 @@ export function AccountForm(props: AccountFormProps) {
     >
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="account-parent">Akun induk</Label>
-        <Select id="account-parent" value={parentCode} onChange={(event) => chooseParent(event.target.value)} error={fieldErrors.parentCode} disabled={saving}>
-          <option value="">Tanpa induk</option>
-          {parentOptions.map((header) => (
-            <option key={header.code} value={header.code}>
-              {header.code} {header.name}
-            </option>
-          ))}
-        </Select>
+        <AccountCombobox id="account-parent" accounts={parentOptions} emptyLabel="Tanpa induk" value={parentCode} onValueChange={chooseParent} error={fieldErrors.parentCode} disabled={saving} />
         <p className="text-sm text-neutral-600">Hanya akun kelompok yang bisa menjadi induk. Sub-akun ikut jenis akun induknya.</p>
       </div>
 
