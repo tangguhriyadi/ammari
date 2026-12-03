@@ -2,7 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useId, useState, useTransition } from "react";
-import { Button, Dialog, Input, Label, Select, Textarea, useToast } from "@ammari/ui";
+import { AccountCombobox } from "@/components/accounting/account-combobox";
+import { Button, Dialog, Input, Label, Textarea, useToast } from "@ammari/ui";
 import type { FixedAssetAccountChoice } from "@/lib/accounting/fixed-assets";
 import { disposeFixedAssetAction, voidFixedAssetAction } from "../actions";
 
@@ -19,6 +20,7 @@ export function DisposeFixedAssetButton({ id, name, cashAccounts }: { id: string
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [pending, startTransition] = useTransition();
   const set = (key: keyof typeof values) => (event: { target: { value: string } }) => setValues((previous) => ({ ...previous, [key]: event.target.value }));
+  const setAccount = (key: keyof typeof values) => (value: string) => setValues((previous) => ({ ...previous, [key]: value }));
 
   function confirm() {
     setError(null);
@@ -75,14 +77,7 @@ export function DisposeFixedAssetButton({ id, name, cashAccounts }: { id: string
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${idPrefix}-cash`}>Uang masuk ke</Label>
-            <Select id={`${idPrefix}-cash`} value={values.cashAccountCode} onChange={set("cashAccountCode")} error={fieldErrors.cashAccountCode} disabled={pending}>
-              <option value="">Pilih akun (bila ada hasil penjualan)</option>
-              {cashAccounts.map((account) => (
-                <option key={account.code} value={account.code}>
-                  {account.code} {account.name}
-                </option>
-              ))}
-            </Select>
+            <AccountCombobox id={`${idPrefix}-cash`} accounts={cashAccounts} emptyLabel="Pilih akun (bila ada hasil penjualan)" value={values.cashAccountCode} onValueChange={setAccount("cashAccountCode")} error={fieldErrors.cashAccountCode} disabled={pending} />
           </div>
           {error && !Object.keys(fieldErrors).length && (
             <p role="alert" className="text-sm text-danger-700">

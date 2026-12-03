@@ -12,6 +12,7 @@ import {
   E2E_ACCOUNTING_SUPPLIER,
   E2E_ACCOUNTING_VIEW_ONLY_EMAIL,
 } from "./global-setup";
+import { pickAccount } from "./helpers/combobox";
 
 // docs/plans/accounting.md Session 2: Jurnal umum and Buku besar. The owner runs "Posting sekarang"
 // over the seeded December 2026 Gaji expense and supplier payment (global-setup.ts), then reads
@@ -180,7 +181,7 @@ async function checkLedger(page: Page, layout: Layout): Promise<void> {
   await expect(page.getByText("Pilih akun dan periode, lalu tekan Tampilkan.")).toBeVisible();
 
   const form = page.getByRole("form", { name: "Filter buku besar" });
-  await form.getByLabel("Akun").selectOption("1-1601");
+  await pickAccount(form, "Akun", "1-1601");
   await form.getByLabel("Dari tanggal").fill("2026-12-01");
   await form.getByLabel("Sampai tanggal").fill("2026-12-31");
   await form.getByLabel("Supplier").selectOption({ label: E2E_ACCOUNTING_SUPPLIER });

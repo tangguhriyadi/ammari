@@ -2,7 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useId, useState, useTransition } from "react";
-import { Badge, Button, Select, useToast } from "@ammari/ui";
+import { AccountCombobox } from "@/components/accounting/account-combobox";
+import { Badge, Button, useToast } from "@ammari/ui";
 import { clearItemMappingAction, setAccountMappingAction } from "../actions";
 
 // One mapping: its label, the account it points at, and (for accounting.manage) a select + Simpan.
@@ -99,14 +100,15 @@ export function MappingRow({
           }}
         >
           <div className="flex-1">
-            <Select id={selectId} value={value} onChange={(event) => setValue(event.target.value)} disabled={saving} error={error ?? undefined}>
-              {isItem ? <option value="">Ikuti kategori</option> : accountCode === null && <option value="">Pilih akun</option>}
-              {options.map((option) => (
-                <option key={option.code} value={option.code}>
-                  {option.code} {option.name}
-                </option>
-              ))}
-            </Select>
+            <AccountCombobox
+              id={selectId}
+              accounts={options}
+              emptyLabel={isItem ? "Ikuti kategori" : accountCode === null ? "Pilih akun" : undefined}
+              value={value}
+              onValueChange={setValue}
+              disabled={saving}
+              error={error ?? undefined}
+            />
           </div>
           <Button type="submit" variant="secondary" loading={saving} disabled={value === (accountCode ?? "") || (!isItem && value === "")}>
             Simpan

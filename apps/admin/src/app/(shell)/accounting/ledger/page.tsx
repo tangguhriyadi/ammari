@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Breadcrumb, Button, EmptyState, Input, Label, PageHeader, Pagination, Select } from "@ammari/ui";
+import { AccountCombobox } from "@/components/accounting/account-combobox";
 import { jakartaDate } from "@ammari/commerce/jakarta-day";
 import { requirePermission } from "@/lib/auth/require-permission";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
@@ -38,15 +39,7 @@ export default async function LedgerPage({ searchParams }: { searchParams: Promi
         {raw.perPage && <input type="hidden" name="perPage" value={raw.perPage} />}
         <div className="flex flex-col gap-1.5 lg:col-span-2">
           <Label htmlFor="ledger-account">Akun</Label>
-          <Select id="ledger-account" name="account" defaultValue={filters.accountCode ?? ""}>
-            <option value="">Pilih akun</option>
-            {accountOptions.map((account) => (
-              <option key={account.code} value={account.code}>
-                {account.code} {account.name}
-                {account.isActive ? "" : " (nonaktif)"}
-              </option>
-            ))}
-          </Select>
+          <AccountCombobox key={filters.accountCode ?? ""} id="ledger-account" name="account" defaultValue={filters.accountCode ?? ""} accounts={accountOptions} emptyLabel="Pilih akun" />
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="ledger-from">Dari tanggal</Label>

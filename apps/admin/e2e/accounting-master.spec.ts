@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { loginAs } from "./helpers/login";
 import { E2E_ACCOUNTING_CS_EMAIL, E2E_ACCOUNTING_MASTER_CATEGORY, E2E_ACCOUNTING_MASTER_EMAIL, E2E_ACCOUNTING_VIEW_ONLY_EMAIL } from "./global-setup";
+import { pickAccount } from "./helpers/combobox";
 
 // docs/plans/accounting.md Session 3: Data Master Akun, Pemetaan akun, Pengaturan pajak, and the
 // unmapped-category warning on Kategori Biaya (D-25). Every list is asserted at 390px AND 1280px
@@ -73,7 +74,7 @@ test("Data Master Akun: Kas & Bank, add a second bank as a sub-account, rename, 
     await page.getByRole("link", { name: "Tambah sub-akun" }).click();
     await expect(page.getByRole("heading", { name: "Tambah Akun" })).toBeVisible();
     const form = page.getByRole("form", { name: "Tambah akun" });
-    await expect(form.getByLabel("Akun induk")).toHaveValue("1-1200");
+    await expect(form.getByLabel("Akun induk")).toHaveValue(/^1-1200\b/);
     await expect(form.getByLabel("Jenis")).toHaveValue("asset");
     await form.getByLabel("Kode akun").fill("1-1209");
     await form.getByLabel("Nama akun").fill("Bank cadangan E2E");
@@ -97,7 +98,7 @@ test("Data Master Akun: Kas & Bank, add a second bank as a sub-account, rename, 
     await page.setViewportSize(DESKTOP.viewport);
     await page.goto("/accounting/accounts/new");
     const form = page.getByRole("form", { name: "Tambah akun" });
-    await form.getByLabel("Akun induk").selectOption("1-1200");
+    await pickAccount(form, "Akun induk", "1-1200");
     await form.getByLabel("Kode akun").fill("6-5101");
     await form.getByLabel("Nama akun").fill("Salah kelas");
     await form.getByRole("button", { name: "Simpan akun" }).click();
@@ -141,17 +142,24 @@ test("Pemetaan akun: an unmapped category is warned on Kategori Biaya until mapp
       await expect(row).toBeVisible();
       await expect(row).toContainText("Belum dipetakan");
       // D-14: no inventory account (1-15xx) is offered for an expense.
-      const options = await row.getByRole("combobox").locator("option").allTextContents();
+      await row.getByRole("combobox").click();
+      const options = await row.getByRole("option").allTextContents();
+      await row.getByRole("combobox").press("Escape");
       expect(options.some((option) => option.startsWith("6-2501"))).toBe(true);
       expect(options.some((option) => option.startsWith("1-15"))).toBe(false);
       // Payment methods are offered Kas & Bank only.
-      const transferOptions = await page.locator('[data-mapping-key="cash.method.transfer"]').getByRole("combobox").locator("option").allTextContents();
+      const transferRow = page.locator('[data-mapping-key="cash.method.transfer"]');
+      await transferRow.getByRole("combobox").click();
+      const transferOptions = await transferRow.getByRole("option").allTextContents();
+      await transferRow.getByRole("combobox").press("Escape");
       expect(transferOptions.every((option) => /^1-1[12]/.test(option))).toBe(true);
     });
   }
 
   await test.step("desktop: map it to Beban langganan aplikasi; the warning is gone", async () => {
-    await row.getByRole("combobox").selectOption("6-2501");
+    await row.getByRole("combobox").click();
+    await row.getByRole("combobox").fill("6-2501");
+    await row.getByRole("combobox").press("Enter");
     await row.getByRole("button", { name: "Simpan" }).click();
     await expect(page.getByRole("status").getByText(`Pemetaan ${E2E_ACCOUNTING_MASTER_CATEGORY.name} disimpan`)).toBeVisible();
     await expect(row).not.toContainText("Belum dipetakan");

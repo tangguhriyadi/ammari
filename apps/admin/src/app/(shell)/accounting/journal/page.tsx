@@ -1,3 +1,4 @@
+import { AccountCombobox } from "@/components/accounting/account-combobox";
 import Link from "next/link";
 import { Breadcrumb, Button, Input, Label, PageHeader, Pagination, Select } from "@ammari/ui";
 import { jakartaDate } from "@ammari/commerce/jakarta-day";
@@ -93,15 +94,7 @@ export default async function JournalPage({ searchParams }: { searchParams: Prom
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="journal-account">Akun</Label>
-          <Select id="journal-account" name="account" defaultValue={filters.accountCode ?? ""}>
-            <option value="">Semua</option>
-            {accountOptions.map((account) => (
-              <option key={account.code} value={account.code}>
-                {account.code} {account.name}
-                {account.isActive ? "" : " (nonaktif)"}
-              </option>
-            ))}
-          </Select>
+          <AccountCombobox key={filters.accountCode ?? ""} id="journal-account" name="account" defaultValue={filters.accountCode ?? ""} accounts={accountOptions} emptyLabel="Semua" />
         </div>
         <div className="flex items-center gap-3">
           <Button type="submit">Terapkan</Button>

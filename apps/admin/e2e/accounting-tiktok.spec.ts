@@ -82,14 +82,14 @@ for (const viewport of VIEWPORTS) {
       await expect(row).toContainText(E2E_TIKTOK_ADJUSTMENT_TYPE);
       await expect(row).toContainText("Belum dipetakan");
       await expect(row.getByTestId("mapping-suggestion")).toContainText("Saran: 6-1101");
-      await expect(row.getByRole("combobox")).toHaveValue("6-1101");
+      await expect(row.getByRole("combobox")).toHaveValue(/^6-1101\b/);
       await expect(row.getByRole("button", { name: "Simpan" })).toBeEnabled();
       await expect(page.getByRole("status").filter({ hasText: "jenis penyesuaian TikTok belum dipetakan" })).toBeVisible();
 
       // The TikTok payout key sits with the methods, on Bank utama (migration 0062).
       const payoutRow = page.locator('[data-mapping-key="cash.tiktok_payout"]');
       await expect(payoutRow).toContainText("Pencairan Saldo Penjual TikTok");
-      await expect(payoutRow.getByRole("combobox")).toHaveValue("1-1201");
+      await expect(payoutRow.getByRole("combobox")).toHaveValue(/^1-1201\b/);
     });
 
     test("a view-only accountant sees the types but no editor", async ({ page }) => {

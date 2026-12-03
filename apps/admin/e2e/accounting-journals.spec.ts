@@ -4,6 +4,7 @@ import { expect, test } from "./fixtures";
 import { LAST_ATTACHMENT_REFUSED, addAttachmentFiles, addOnDetail, describeOnDetail, expectNoHorizontalScroll, voidOnDetail } from "./helpers/attachments";
 import { loginAs } from "./helpers/login";
 import { E2E_ACCOUNTING_CS_EMAIL, E2E_ACCOUNTING_JOURNALS_EMAIL, E2E_ACCOUNTING_VIEW_ONLY_EMAIL } from "./global-setup";
+import { pickAccount } from "./helpers/combobox";
 
 // docs/plans/accounting.md Session 4: a manual journal is created from the "Top-up Saldo Biteship"
 // template and then reversed, once at 390px and once at 1280px; Neraca saldo for November 2026 is read
@@ -68,7 +69,7 @@ async function createAndReverse(page: Page, layout: Layout): Promise<void> {
   const form = page.getByRole("form", { name: "Jurnal manual" });
   await form.getByRole("button", { name: "Top-up Saldo Biteship" }).click();
   await expect(form.getByText("Satu jurnal per top-up, dari mutasi bank atau bukti transfer (Keputusan 10).", { exact: false })).toBeVisible();
-  await expect(form.getByLabel("Akun baris 1")).toHaveValue("1-1603");
+  await expect(form.getByLabel("Akun baris 1")).toHaveValue(/^1-1603\b/);
   // books-from-october.md §5 step 6: the credit line waits for "Dibayar dari" (never a silent default).
   await expect(form.getByLabel("Akun baris 2")).toHaveValue("");
   const paidFrom = form.getByRole("group", { name: "Dibayar dari" });
@@ -77,12 +78,12 @@ async function createAndReverse(page: Page, layout: Layout): Promise<void> {
   await expect(paidFrom.getByRole("radio", { name: "Bank Ammari" })).toBeDisabled();
   await expect(paidFrom.getByText("Rekening Bank Ammari baru dibuka 9 Oktober 2026.")).toBeVisible();
   await paidFrom.getByRole("radio", { name: "Dana pribadi pemilik (setoran modal)" }).check();
-  await expect(form.getByLabel("Akun baris 2")).toHaveValue("3-1001");
+  await expect(form.getByLabel("Akun baris 2")).toHaveValue(/^3-1001\b/);
   await paidFrom.getByRole("radio", { name: "Kas" }).check();
-  await expect(form.getByLabel("Akun baris 2")).toHaveValue("1-1101");
+  await expect(form.getByLabel("Akun baris 2")).toHaveValue(/^1-1101\b/);
   await form.getByLabel("Tanggal").fill("2026-11-14");
   await paidFrom.getByRole("radio", { name: "Bank Ammari" }).check();
-  await expect(form.getByLabel("Akun baris 2")).toHaveValue("1-1201");
+  await expect(form.getByLabel("Akun baris 2")).toHaveValue(/^1-1201\b/);
   await form.getByLabel("Keterangan").fill(`Top-up Saldo Biteship ${layout.tag}`);
   await form.getByLabel("Debit baris 1").fill(layout.amount);
   await expect(form.getByTestId("journal-totals")).toContainText("Belum seimbang");
@@ -162,13 +163,15 @@ async function checkTrialBalance(page: Page, layout: Layout): Promise<void> {
   await expect(biteship).toHaveCount(1);
   await expect(biteship).toBeVisible();
   await expect(biteship).toContainText("Saldo Biteship (uang muka ongkir)");
-  await expect(biteship).toContainText("Rp 1.110.000");
+  await expect(biteship).toContainText(layout === MOBILE ? "Rp 1.110.000" : "1.110.000");
+  if (layout !== MOBILE) await expect(biteship).not.toContainText("Rp");
   const hidden = page.locator(layout.hiddenBalanceRow).filter({ hasText: "1-1603" });
   await expect(hidden).toHaveCount(1);
   await expect(hidden).toBeHidden();
   const total = page.getByTestId(layout === MOBILE ? "trial-balance-total-card" : "trial-balance-total-row");
   await expect(total).toBeVisible();
-  await expect(total).toContainText("Seimbang");
+  if (layout === MOBILE) await expect(total).toContainText("Seimbang");
+  else await expect(page.getByText("Seimbang", { exact: true }).filter({ visible: true })).toHaveCount(1);
 }
 
 test("manual journal create and reverse at 390px and 1280px, then Neraca saldo at both widths", async ({ page }) => {
@@ -204,9 +207,9 @@ test("an unbalanced manual journal is refused with a message, nothing is saved",
   const form = page.getByRole("form", { name: "Jurnal manual" });
   await form.getByLabel("Tanggal").fill("2026-11-15");
   await form.getByLabel("Keterangan").fill("Jurnal tidak seimbang E2E");
-  await form.getByLabel("Akun baris 1").selectOption("1-1603");
+  await pickAccount(form, "Akun baris 1", "1-1603");
   await form.getByLabel("Debit baris 1").fill("100.000");
-  await form.getByLabel("Akun baris 2").selectOption("1-1201");
+  await pickAccount(form, "Akun baris 2", "1-1201");
   await form.getByLabel("Kredit baris 2").fill("90.000");
   await addAttachmentFiles(form, [await photo(7, "tidak-seimbang.jpg")]);
   await form.getByRole("button", { name: "Simpan jurnal" }).click();
@@ -282,8 +285,10 @@ test("Saldo awal: the 30 Sep 2026 statement is zero; the 1 Oct contribution prop
       // No 3-9001 plug, no closing template hint, no TikTok hint, never a bank account.
       await expect(page.getByText(/3-9001|Ekuitas saldo awal|Tutup ekuitas/)).toHaveCount(0);
       const account = form.getByLabel("Akun baris 1");
-      await expect(account.locator("option", { hasText: "1-1101 Kas tunai" })).toHaveCount(1);
-      await expect(account.locator("option", { hasText: "1-1201" })).toHaveCount(0);
+      await account.click();
+      await expect(form.getByRole("option", { name: /1-1101 Kas tunai/ })).toHaveCount(1);
+      await expect(form.getByRole("option", { name: /1-1201/ })).toHaveCount(0);
+      await account.press("Escape");
       // Posting needs every item checked, a note and at least one attachment (S7). A refused submit
       // goes through the real action and writes nothing.
       const post = form.getByRole("button", { name: "Bukukan setoran modal barang" });

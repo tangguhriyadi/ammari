@@ -1,6 +1,7 @@
 export { Button, type ButtonProps, type ButtonVariant } from "./Button";
 export { Input, type InputProps } from "./Input";
 export { Select, type SelectProps } from "./Select";
+export { Combobox, type ComboboxProps, type ComboboxOption } from "./Combobox";
 export { Textarea, type TextareaProps } from "./Textarea";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export { Switch, type SwitchProps } from "./Switch";

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { DEFAULT_ACCUMULATED_DEPRECIATION_ACCOUNT } from "@ammari/db/accounting";
+import { AccountCombobox } from "@/components/accounting/account-combobox";
 import { Button, Input, Label, Select, Textarea, useToast } from "@ammari/ui";
 import { formatRupiah } from "@ammari/ui/lib";
 import type { FixedAssetFormChoices } from "@/lib/accounting/fixed-assets";
@@ -39,8 +40,9 @@ export function FixedAssetForm(props: FixedAssetFormProps) {
   const set = (key: keyof FixedAssetFormValues) => (event: { target: { value: string } }) => setValues((previous) => ({ ...previous, [key]: event.target.value }));
   const group = choices.groups.find((entry) => entry.code === values.groupCode);
 
-  function changeAssetAccount(event: { target: { value: string } }) {
-    const code = event.target.value;
+  const setAccount = (key: keyof FixedAssetFormValues) => (value: string) => setValues((previous) => ({ ...previous, [key]: value }));
+
+  function changeAssetAccount(code: string) {
     const accumulated = DEFAULT_ACCUMULATED_DEPRECIATION_ACCOUNT[code];
     setValues((previous) => ({
       ...previous,
@@ -112,40 +114,19 @@ export function FixedAssetForm(props: FixedAssetFormProps) {
         <Label htmlFor="fa-asset-account" required>
           Akun aset
         </Label>
-        <Select id="fa-asset-account" value={values.assetAccountCode} onChange={changeAssetAccount} error={fieldErrors.assetAccountCode} disabled={saving}>
-          <option value="">Pilih akun</option>
-          {choices.assetAccounts.map((account) => (
-            <option key={account.code} value={account.code}>
-              {account.code} {account.name}
-            </option>
-          ))}
-        </Select>
+        <AccountCombobox id="fa-asset-account" accounts={choices.assetAccounts} emptyLabel="Pilih akun" value={values.assetAccountCode} onValueChange={changeAssetAccount} error={fieldErrors.assetAccountCode} disabled={saving} />
       </div>
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="fa-accumulated-account" required>
           Akun akumulasi penyusutan
         </Label>
-        <Select id="fa-accumulated-account" value={values.accumulatedAccountCode} onChange={set("accumulatedAccountCode")} error={fieldErrors.accumulatedAccountCode} disabled={saving}>
-          <option value="">Pilih akun</option>
-          {choices.accumulatedAccounts.map((account) => (
-            <option key={account.code} value={account.code}>
-              {account.code} {account.name}
-            </option>
-          ))}
-        </Select>
+        <AccountCombobox id="fa-accumulated-account" accounts={choices.accumulatedAccounts} emptyLabel="Pilih akun" value={values.accumulatedAccountCode} onValueChange={setAccount("accumulatedAccountCode")} error={fieldErrors.accumulatedAccountCode} disabled={saving} />
       </div>
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="fa-funding-account">
           Dibayar dari
         </Label>
-        <Select id="fa-funding-account" value={values.fundingAccountCode} onChange={set("fundingAccountCode")} error={fieldErrors.fundingAccountCode} disabled={saving}>
-          <option value="">Sudah tercatat (saldo awal atau jurnal lain)</option>
-          {choices.fundingAccounts.map((account) => (
-            <option key={account.code} value={account.code}>
-              {account.code} {account.name}
-            </option>
-          ))}
-        </Select>
+        <AccountCombobox id="fa-funding-account" accounts={choices.fundingAccounts} emptyLabel="Sudah tercatat (saldo awal atau jurnal lain)" value={values.fundingAccountCode} onValueChange={setAccount("fundingAccountCode")} error={fieldErrors.fundingAccountCode} disabled={saving} />
         <p className="text-sm text-neutral-600">
           Pilih rekening Kas & Bank, atau akun utang bila dibeli secara kredit. Pilih &quot;Sudah tercatat&quot; bila pembeliannya sudah ada di saldo awal atau jurnal lain, supaya tidak tercatat dua kali.
         </p>
