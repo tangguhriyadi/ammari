@@ -58,8 +58,13 @@ async function runPosting(page: Page): Promise<void> {
   await expect(toasts.getByText("Posting selesai")).toHaveCount(before + 1, { timeout: 15_000 });
 }
 
+/** The seeded expense and payment are found through the page's own filters, never by list position:
+ * the journal lists newest first, a page at a time, and every row the database clock stamps (sales,
+ * stock, audit-dated postings) lands on the day the suite runs, which can push a seeded row off
+ * page 1 when that day is one of theirs. */
 async function checkJournal(page: Page, layout: Layout): Promise<void> {
-  await page.goto(`/accounting/journal?${DECEMBER}`);
+  // The expense on its own day (3 Dec), expenses only.
+  await page.goto("/accounting/journal?from=2026-12-03&to=2026-12-03&source=business_expense");
   await expect(page.getByRole("heading", { name: "Jurnal Umum" })).toBeVisible();
   // Session 12: the last run is named in the description (the e2e stack has no cron, so the manual
   // run is the last one) and the page warns that the automatic posting has not run, at this width.
@@ -82,7 +87,16 @@ async function checkJournal(page: Page, layout: Layout): Promise<void> {
   await expect(hiddenExpense).toHaveCount(1);
   await expect(hiddenExpense).toBeHidden();
 
+  // The whole of December, then the filter form's Sumber keeps only supplier payments.
+  await page.goto(`/accounting/journal?${DECEMBER}`);
+  const form = page.getByRole("form", { name: "Filter jurnal" });
+  await form.getByLabel("Sumber").selectOption("supplier_payment");
+  await form.getByRole("button", { name: "Terapkan" }).click();
+  await expect(page).toHaveURL(/source=supplier_payment/);
+  await expect(page.locator(layout.journalRow).filter({ hasText: E2E_ACCOUNTING_EXPENSE_NO })).toHaveCount(0);
+
   const payment = page.locator(layout.journalRow).filter({ hasText: E2E_ACCOUNTING_PAYMENT_NO });
+  await expect(payment).toHaveCount(1);
   await expect(payment).toBeVisible();
   await expect(payment).toContainText(`Pembayaran pembelian ${E2E_ACCOUNTING_PURCHASE_NO} ke ${E2E_ACCOUNTING_SUPPLIER}`);
   // Session 7 chain: nothing of the purchase has arrived yet, so the payment is a DP (D-13).
@@ -91,14 +105,6 @@ async function checkJournal(page: Page, layout: Layout): Promise<void> {
   await expect(payment).toContainText("Rp 500.000");
   // The source document links to its purchase.
   await expect(payment.getByRole("link", { name: E2E_ACCOUNTING_PAYMENT_NO })).toHaveAttribute("href", /^\/purchases\//);
-
-  // Filtering by source keeps only the payment.
-  const form = page.getByRole("form", { name: "Filter jurnal" });
-  await form.getByLabel("Sumber").selectOption("supplier_payment");
-  await form.getByRole("button", { name: "Terapkan" }).click();
-  await expect(page).toHaveURL(/source=supplier_payment/);
-  await expect(page.locator(layout.journalRow).filter({ hasText: E2E_ACCOUNTING_PAYMENT_NO })).toBeVisible();
-  await expect(page.locator(layout.journalRow).filter({ hasText: E2E_ACCOUNTING_EXPENSE_NO })).toHaveCount(0);
 }
 
 /** Rekonsiliasi (Sessions 7, 8 and 9): five inventory accounts and the seeded batch's WIP reconcile;
