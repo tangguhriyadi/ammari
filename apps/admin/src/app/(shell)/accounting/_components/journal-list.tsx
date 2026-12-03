@@ -37,29 +37,67 @@ function SourceLink({ source }: { source: SourceRef }) {
 
 function EntryNotes({ entry, linkAttachments }: { entry: JournalEntryRow; linkAttachments: boolean }) {
   const notes: string[] = [];
+  if (entry.replacesEntryNo) notes.push(`Menggantikan ${entry.replacesEntryNo}`);
   if (entry.reversesEntryNo) notes.push(`Membalik ${entry.reversesEntryNo}`);
-  if (entry.reversedByEntryNo) notes.push(`Dibalik oleh ${entry.reversedByEntryNo}`);
+  // An edited original: "diganti oleh" says it all (its reversal is the edit's own).
+  if (entry.reversedByEntryNo && !entry.replacedByEntryNo) notes.push(`Dibalik oleh ${entry.reversedByEntryNo}`);
   if (entry.sourceDate && entry.sourceDate !== entry.entryDate) notes.push(`Tanggal sumber ${formatDay(entry.sourceDate)}`);
   // Only manual and opening journals carry attachments (an old one may have none, "Tanpa lampiran").
   const attachments = linkAttachments && (entry.kind === "manual" || entry.kind === "opening");
-  if (notes.length === 0 && !attachments) return null;
+  if (notes.length === 0 && !attachments && !entry.replacedByEntryNo) return null;
   return (
     <span className="flex flex-col items-start text-sm text-neutral-600">
       {notes.length > 0 && <span>{notes.join(" · ")}</span>}
+      {entry.replacedByEntryNo && entry.replacedById && (
+        <span>
+          Diganti oleh{" "}
+          <Link href={`/accounting/journal/${entry.replacedById}`} className="font-medium text-brand hover:underline">
+            {entry.replacedByEntryNo}
+          </Link>
+        </span>
+      )}
       {attachments && <AttachmentCountLink count={entry.attachmentCount} href={`/accounting/journal/${entry.id}`} recordLabel={entry.entryNo} />}
     </span>
   );
 }
 
+const actionLinkClass = "inline-flex min-h-11 items-center text-base font-medium text-brand hover:underline";
+
+/** "Ubah" (D-29: an active manual journal in an open month), "Balik", and on an active automatic journal
+ * "Ubah di sumber" (its lines are never edited here: the source record's edit reposts it). */
 function EntryActions({ entry, canManage }: { entry: JournalEntryRow; canManage: boolean }) {
-  if (!canManage || !entry.canReverse) return null;
-  return <ReverseJournalButton entryId={entry.id} entryNo={entry.entryNo} />;
+  const edit = canManage && entry.canEdit;
+  const reverse = canManage && entry.canReverse;
+  const source = canManage && entry.editSourceHref !== null;
+  if (!edit && !reverse && !source) return null;
+  return (
+    <span className="flex flex-wrap items-center gap-3">
+      {edit && (
+        <Link href={`/accounting/journal/${entry.id}/edit`} className={actionLinkClass}>
+          Ubah<span className="sr-only"> {entry.entryNo}</span>
+        </Link>
+      )}
+      {reverse && <ReverseJournalButton entryId={entry.id} entryNo={entry.entryNo} />}
+      {source && entry.editSourceHref && (
+        <Link href={entry.editSourceHref} className={actionLinkClass}>
+          Ubah di sumber<span className="sr-only"> untuk {entry.entryNo}</span>
+        </Link>
+      )}
+    </span>
+  );
 }
 
 function KindBadge({ entry }: { entry: JournalEntryRow }) {
   return (
     <span className="flex flex-wrap items-center gap-1">
       <Badge variant={entry.kind === "reversal" ? "warning" : "neutral"}>{JOURNAL_KIND_LABELS[entry.kind]}</Badge>
+      {entry.replacesEntryNo && (
+        // The latest version of an edited journal; its earlier versions are on its page.
+        <Link href={`/accounting/journal/${entry.id}#riwayat-perubahan`} className="inline-flex min-h-11 items-center text-sm font-medium text-brand hover:underline" data-testid="edited-marker">
+          diubah<span className="sr-only">, lihat riwayat perubahan {entry.entryNo}</span>
+        </Link>
+      )}
+      {(entry.replacedByEntryNo || entry.isEditReversal) && <Badge variant="neutral">riwayat</Badge>}
     </span>
   );
 }
@@ -134,6 +172,7 @@ export function JournalList({
   canManage = false,
   linkAttachments = true,
   totals,
+  label = "Jurnal umum",
 }: {
   rows: JournalEntryRow[];
   filtered: boolean;
@@ -142,6 +181,8 @@ export function JournalList({
   linkAttachments?: boolean;
   /** The list page's totals; a journal's own page has none. */
   totals?: PeriodTotals;
+  /** The table's accessible name (a journal's page also lists its history). */
+  label?: string;
 }) {
   if (rows.length === 0) {
     return filtered ? (
@@ -187,7 +228,7 @@ export function JournalList({
       </CardList>
 
       <div className="hidden overflow-x-auto rounded-lg border border-neutral-200 md:block">
-        <table className="w-full text-left text-base" aria-label="Jurnal umum">
+        <table className="w-full text-left text-base" aria-label={label}>
           <thead className="border-b border-neutral-200 bg-neutral-50 text-sm text-neutral-600">
             {totals && <TotalsRow totals={totals} />}
             <tr>

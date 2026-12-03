@@ -12,6 +12,7 @@ import { fieldErrorsOf, firstIssue, text, uploadedFile } from "@/lib/supplier-pa
 import { lineRows, optionalAttachment, storeJournalAttachment } from "@/lib/accounting/journal-form-data";
 import { MANUAL_JOURNAL_MESSAGES, MAX_REVERSAL_REASON_LENGTH } from "@/lib/accounting/manual-journal-input";
 import { staffJournalExists, postManualJournal, prevalidateManualJournal, reverseStaffJournal } from "@/lib/accounting/manual-journals";
+import { editManualJournal, JOURNAL_EDIT_MESSAGES } from "@/lib/accounting/journal-edit";
 
 // Manual journals (docs/plans/accounting.md §5, §7, Session 4): accounting.view + accounting.manage,
 // checked here on the server for every call.
@@ -94,5 +95,35 @@ export async function reverseJournalAction(input: z.input<typeof reverseSchema>)
     const reversal = await reverseStaffJournal(parsed.data.id, parsed.data.reason, session.staffUser.id);
     revalidateAdmin("/accounting");
     return { entryNo: reversal.entryNo };
+  });
+}
+
+/** "Ubah jurnal" (D-29): reverse the manual journal and post the corrected one, in one transaction, with
+ * its attachments carried over. Refused when the journal changed since the form was opened (`version`),
+ * when its month or the new date's month is closed, and for anything but an active manual journal. */
+export async function editManualJournalAction(formData: FormData): Promise<ActionResult<{ entryId: string; entryNo: string }>> {
+  const session = await requireAllPermissions(KEYS);
+  const entryId = formData.get("entryId");
+  const version = formData.get("version");
+  const entryDate = formData.get("entryDate");
+  const description = formData.get("description");
+  const note = formData.get("note");
+  const lines = lineRows(formData);
+  if (
+    typeof entryId !== "string" ||
+    typeof version !== "string" ||
+    !/^[0-9a-f]{64}$/.test(version) ||
+    typeof entryDate !== "string" ||
+    typeof description !== "string" ||
+    (note !== null && typeof note !== "string") ||
+    lines === null
+  ) {
+    return { ok: false, error: INVALID };
+  }
+  if (!z.string().uuid().safeParse(entryId).success) return { ok: false, error: JOURNAL_EDIT_MESSAGES.notFound };
+  return runAction(async () => {
+    const entry = await editManualJournal({ entryId, version, journal: { entryDate, description, lines }, note }, session.staffUser.id);
+    revalidateAdmin("/accounting");
+    return { entryId: entry.id, entryNo: entry.entryNo };
   });
 }
