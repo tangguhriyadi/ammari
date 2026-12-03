@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { Breadcrumb, Button, Card, CardList, EmptyState, Input, Label, PageHeader } from "@ammari/ui";
+import { Badge, Breadcrumb, Button, Card, CardList, EmptyState, Input, Label, PageHeader } from "@ammari/ui";
+import { formatNumber } from "@ammari/ui/lib";
 import { jakartaDate } from "@ammari/commerce/jakarta-day";
 import { requirePermission } from "@/lib/auth/require-permission";
 import { parseDateRange } from "@/lib/accounting/filters";
@@ -44,7 +45,7 @@ export default async function TrialBalancePage({ searchParams }: { searchParams:
       <Breadcrumb items={rootCrumbs("/accounting/trial-balance")} />
       <PageHeader
         title="Neraca Saldo"
-        description={`Saldo awal, mutasi debit dan kredit, dan saldo akhir setiap akun. Periode ${trialBalancePeriodLabel(range)}.`}
+        description={`Saldo awal, mutasi debit dan kredit, dan saldo akhir setiap akun. Periode ${trialBalancePeriodLabel(range)}. Semua angka dalam Rupiah (Rp).`}
         actions={
           <div className="flex flex-wrap gap-3">
             <a href={`/accounting/trial-balance/export?${exportQuery}&format=pdf`} download>
@@ -119,26 +120,31 @@ export default async function TrialBalancePage({ searchParams }: { searchParams:
             </li>
           </CardList>
 
+          <div className="mb-2 hidden items-center gap-2 text-sm text-neutral-600 md:flex">
+            <span>Periode {trialBalancePeriodLabel(range)}</span>
+            <BalancedBadge balanced={report.balanced} />
+          </div>
           <div className="hidden overflow-x-auto rounded-lg border border-neutral-200 md:block">
             <table className="w-full text-left text-base" aria-label="Neraca saldo">
               <thead className="border-b border-neutral-200 bg-neutral-50 text-sm text-neutral-600">
                 <tr>
-                  <th rowSpan={2} scope="col" className="px-4 py-2 align-bottom font-medium">
+                  <th rowSpan={2} scope="col" className="px-4 py-2 align-bottom font-semibold">
                     Akun
                   </th>
-                  <th colSpan={2} scope="colgroup" className="whitespace-nowrap px-4 pt-2 text-center font-medium">
-                    Saldo awal
-                  </th>
-                  <th colSpan={2} scope="colgroup" className="whitespace-nowrap px-4 pt-2 text-center font-medium">
-                    Mutasi
-                  </th>
-                  <th colSpan={2} scope="colgroup" className="whitespace-nowrap px-4 pt-2 text-center font-medium">
-                    Saldo akhir
-                  </th>
+                  {GROUPS.map((group) => (
+                    <th
+                      key={group}
+                      colSpan={2}
+                      scope="colgroup"
+                      className="whitespace-nowrap border-b border-l border-neutral-200 px-4 pt-2 pb-1 text-right font-semibold"
+                    >
+                      {group}
+                    </th>
+                  ))}
                 </tr>
                 <tr>
                   {["Debit", "Kredit", "Debit", "Kredit", "Debit", "Kredit"].map((label, index) => (
-                    <th key={index} scope="col" className="whitespace-nowrap px-4 pb-2 text-right font-medium">
+                    <th key={index} scope="col" className={`whitespace-nowrap px-4 py-2 text-right font-semibold ${groupDivider(index)}`}>
                       {label}
                     </th>
                   ))}
@@ -151,21 +157,21 @@ export default async function TrialBalancePage({ searchParams }: { searchParams:
                       <AccountLabel row={row} />
                     </th>
                     {[row.openingDebit, row.openingCredit, row.debit, row.credit, row.closingDebit, row.closingCredit].map((amount, index) => (
-                      <td key={index} className="whitespace-nowrap px-4 py-2 text-right tabular-nums">
-                        {formatAmount(amount)}
+                      <td key={index} className={`whitespace-nowrap px-4 py-2 text-right tabular-nums ${groupDivider(index)}`}>
+                        <AmountCell amount={amount} />
                       </td>
                     ))}
                   </tr>
                 ))}
               </tbody>
-              <tfoot className="border-t border-neutral-300 bg-neutral-50 font-medium">
+              <tfoot className="border-t-2 border-neutral-500 bg-neutral-50 font-semibold">
                 <tr data-testid="trial-balance-total-row">
-                  <th scope="row" className="px-4 py-3 text-left font-medium">
-                    Total <BalancedLine balanced={report.balanced} />
+                  <th scope="row" className="px-4 py-3 text-left font-semibold">
+                    Total
                   </th>
                   {[totals.openingDebit, totals.openingCredit, totals.debit, totals.credit, totals.closingDebit, totals.closingCredit].map((amount, index) => (
-                    <td key={index} className="whitespace-nowrap px-4 py-3 text-right tabular-nums">
-                      {formatBalance(amount)}
+                    <td key={index} className={`whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums ${groupDivider(index)}`}>
+                      <AmountCell amount={amount} />
                     </td>
                   ))}
                 </tr>
@@ -180,4 +186,30 @@ export default async function TrialBalancePage({ searchParams }: { searchParams:
 
 function BalancedLine({ balanced }: { balanced: boolean }) {
   return balanced ? <span className="text-sm font-medium text-success-700">Seimbang</span> : <span className="text-sm font-medium text-danger-700">Tidak seimbang</span>;
+}
+
+function BalancedBadge({ balanced }: { balanced: boolean }) {
+  return balanced ? <Badge variant="success">Seimbang</Badge> : <Badge variant="danger">Tidak seimbang</Badge>;
+}
+
+/** A number without the "Rp" (the page says all figures are Rupiah); 0 is a muted dash. */
+function AmountCell({ amount }: { amount: number }) {
+  if (amount === 0) {
+    return (
+      <>
+        <span aria-hidden="true" className="text-neutral-400">
+          –
+        </span>
+        <span className="sr-only">nol</span>
+      </>
+    );
+  }
+  return <>{amount < 0 ? `-${formatNumber(-amount)}` : formatNumber(amount)}</>;
+}
+
+const GROUPS = ["Saldo awal", "Mutasi", "Saldo akhir"];
+
+/** The first (Debit) column of each group gets a thin left divider. */
+function groupDivider(index: number): string {
+  return index % 2 === 0 ? "border-l border-neutral-200" : "";
 }
