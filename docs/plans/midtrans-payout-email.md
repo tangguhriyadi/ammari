@@ -4,7 +4,8 @@ Status (2026-12-03): **approved, nothing built yet.** Policy is **D-28, DIPUTUSK
 2026, all choices as written)** in
 [accounting-decisions.md](accounting-decisions.md#28-pencairan-midtrans-dari-email-payout-request--diputuskan-3-desember-2026).
 Until W2 ships, D-28 supersedes D-8's timing for the Midtrans fee: the fee is booked on the payout date
-from the email (§6.3). Runbook R0 is done: Midtrans signs with `d=reporting.mp.midtrans.com` (§4.2).
+from the email (§6.3). Runbook R0 is done: Midtrans signs with `d=reporting.mp.midtrans.com` (§4.2),
+and its signatures carry an `x=` expiry (R0 addendum, 5 Dec 2026), handled in §4.3.
 Ledger context: [accounting.md](accounting.md) §4.2 (W1, W2, W4, W5), §6.3 check 3a.
 
 Goal: every Midtrans payout lands in the books **without anyone typing a journal**, driven by the
@@ -244,6 +245,8 @@ skill) and pins exact versions.
    - `rsa-sha1` is not accepted.
    - The signed header list (`h=`) must include `from`, `subject` and `date`, else
      `dkim_headers_unsigned`.
+   - A Midtrans signature whose only problem is an `x=` expiry in the past is handled by §4.3
+     (`authenticated_expired`, held for the owner), not rejected.
 3. **From:** exactly one `From` address, equal to `noreply@midtrans.com` (case-insensitive). Display
    name ignored.
 4. **Subject:** after unfolding and trimming, it equals `Payout Request`.
@@ -285,6 +288,43 @@ If Midtrans ever moves signing outside `midtrans.com`, every email lands in *Dit
 
 **Rejected rows** keep `status = 'rejected'` and `reject_reason`. Their parsed fields are not
 computed, and they are **never** posted, approved or marked manual. They are listed under *Ditolak*.
+
+### 4.3 Expired signatures (`x=`), added 5 Dec 2026
+
+Midtrans signs with an `x=` (signature expiration) tag (R0 addendum). Once `x=` has passed, mailauth
+reports the otherwise valid signature as `neutral` with the reason `expired`. Any email that reaches us
+after the window, or is uploaded or forwarded as an attachment later, would otherwise be `dkim_fail`.
+
+- **Only an otherwise acceptable Midtrans signature qualifies:** `d=` is Midtrans (§4.2 rule 2), no
+  `l=`, not `rsa-sha1`, and `h=` covers from/subject/date. Foreign or look-alike domains stay
+  `dkim_wrong_domain`, and every other failure keeps its own code.
+- **Re-verified, not trusted:** the message is verified again with mailauth's clock set to that
+  signature's own `t=`. The same signature (matched by its `b=` hash) must `pass`: header hash, body
+  hash and the key published in DNS **today**. Any other outcome is `dkim_fail`, including an `x=`
+  before `t=` and a key Midtrans has since rotated away. A temporary DNS failure during
+  re-verification is still no verdict (retryable, nothing stored).
+- **Precedence:** a fresh `pass` always wins. A temporary failure on any Midtrans key beats an
+  expired signature, so the caller retries. Then the top-level message comes before the attached
+  original.
+- **Verdict:** `authenticated_expired` (code `dkim_expired`). Rules 3 to 5 (From, Subject, Date) still
+  apply and reject as before.
+- **Storage (§7):** `dkim_expired = true`. The row is **never `pending`**:
+  - `needs_review` with `review_reason = 'dkim_expired'` (*Perlu dicek*) when parsed;
+  - `manual` when the payout id is covered (§5.4);
+  - `needs_review` / `parse_failed` when the parse also failed.
+- **auth_details** records `t=`, `x=` and the re-verification result on that signature's entry.
+- **Only the owner can post it,** with "Bukukan setelah dicek" (§8). The W12 eligibility contract
+  (§6.1) refuses it otherwise, and so does the database (0072).
+- **What it proves:** a key Midtrans publishes **today** signed these bytes. It does not prove the
+  signing time, because DNS keys are not dated. The review screen says "perlu dicek" for that reason.
+- **A later fresh copy does not replace it:** the expired row is the live row for its payout id. A
+  later email for the same payout with a fresh signature is stored as `duplicate`
+  (`payout_duplicate`, or `payout_conflict` if the values differ). The owner still decides on the
+  expired row. Session 5 may add a shortcut from such a duplicate; until then, use "Bukukan setelah
+  dicek" on the expired row.
+- **Why accept it at all:** the window only limits how long a receiver should trust a signature. The
+  re-verification still proves Midtrans signed exactly these bytes. Replay is already handled by the
+  payout id (duplicate, §7), and a person checks the row before anything posts.
 
 ---
 
@@ -336,6 +376,8 @@ there is no HTML part. TDD (`tdd-workflow`, payments scope).
   numbers.
 - **Parsed** → `status = 'pending'` (or `manual` when the payout id is covered, §5.4). The posting
   checks then run in the W12 rule (§6).
+- **Parsed, signature expired** (§4.3) → `status = 'needs_review'`, `review_reason = 'dkim_expired'`,
+  `dkim_expired = true`, parsed fields kept, `parse_problems` null. Never `pending`.
 
 ### 5.3 Rounding arithmetic (exact)
 
@@ -395,6 +437,17 @@ All values are in sen:
 - **c6 re-evaluates each run.** A false hold caused by W1 journals not yet posted clears on its own
   at the next run.
 - **c1 to c5 and c7 are static** for a given email.
+
+**Eligibility (before c1 to c8), added 5 Dec 2026.** The loader and the rule call
+`midtransPayoutPostingEligibility` (`packages/accounting/src/midtrans-payout/eligibility.ts`) on every
+row first. The checks never widen it.
+
+- Only `pending` and `approved` rows with parsed fields can post. `voided` rows are only reversed
+  (§6.5).
+- A row with `dkim_expired = true` (§4.3) is eligible **only** when `approved` with a recorded
+  reviewer, meaning the owner's "Bukukan setelah dicek". It never posts on its own.
+- The database backs this up: 0072's CHECK refuses `dkim_expired` rows in `pending` or `rejected`.
+- Session 4 tests that an expired row is never posted, even with a forced `pending` snapshot.
 
 ### 6.2 "Open 1-1301 of paid web orders"
 
@@ -486,9 +539,11 @@ A refund in the payout means Midtrans returned money to a buyer out of this payo
 
 ---
 
-## 7. Data model (one migration, expand-only)
+## 7. Data model (migration 0071, expand-only; 0072 adds `dkim_expired`)
 
 Everything is new. No existing table or column changes, so it is backward-compatible for rollback.
+0072 (§4.3) adds the column below with a default and widens two CHECKs on the new table. No
+deployed release writes these tables yet.
 
 **`midtrans_payout_emails`**, one row per **received authenticated-or-rejected message**:
 
@@ -504,10 +559,12 @@ Everything is new. No existing table or column changes, so it is backward-compat
 | `message_id` | text null | ≤ 998 characters |
 | `email_date` | timestamptz null | set when authenticated |
 | `dkim_domain`, `dkim_selector` | text null | of the passing signature |
-| `auth_details` | jsonb not null default '{}' | allowlisted keys only: dkim results per signature (domain, selector, result), arc result, `wrapped` (forward-as-attachment) bool |
+| `dkim_expired` | boolean not null default false | 0072: that signature was past `x=` and accepted by re-verifying as of `t=` (§4.3). CHECK: never with `pending`/`rejected`; required by `review_reason = 'dkim_expired'` (which also requires parsed fields) |
+| `auth_details` | jsonb not null default '{}' | allowlisted keys only: dkim results per signature (domain, selector, result; for an expired Midtrans signature also `t=`, `x=` and the re-verification result, §4.3), arc result, `wrapped` (forward-as-attachment) bool |
 | `status` | text not null | `rejected` \| `needs_review` \| `pending` \| `approved` \| `manual` \| `voided` \| `duplicate` (CHECK) |
 | `reject_reason` | text null | required iff `rejected`/`duplicate` |
-| `parse_problems` | text[] null | codes only |
+| `review_reason` | text null | `parse_failed` (with `parse_problems`) \| `dkim_expired` (0072). A `needs_review` row always has one |
+| `parse_problems` | text[] null | codes only; set iff `review_reason = 'parse_failed'` |
 | `payout_id` | text null | `^P[0-9]{6,20}$` |
 | `gross_sen`, `mdr_sen`, `transaction_fee_sen`, `refund_sen`, `transfer_fee_sen`, `net_sen` | bigint null | all ≥ 0; all set or all null (CHECK); `net_sen > 0` |
 | `dest_bank_name`, `dest_account_name`, `dest_branch` | text null | |
@@ -608,11 +665,15 @@ Every page, action and the download route checks permissions on the server (`req
     to 4-1101.
   - c7: after the D-9 check in §6.4.
   - `midtrans_payout_conflict`.
+  - `needs_review` with `review_reason = 'dkim_expired'` (§4.3): the owner checks the email by hand,
+    for example against the Midtrans dashboard. The detail page says: "Tanda tangan email dari
+    Midtrans sudah kedaluwarsa saat diterima. Isi email terbukti asli per waktu pengiriman, tetapi
+    perlu dicek sebelum dibukukan." All checks c1 to c8 still run after approval.
 
   A note is always required. The action sets `approved` and the next run posts.
 
   It is **never** available for c1/c2/c3 (arithmetic: the parse is wrong), c5 (covered or
-  duplicate), `needs_review` from a parse failure, or `rejected`.
+  duplicate), `needs_review` from a parse failure (even when also `dkim_expired`), or `rejected`.
 - **"Tandai sudah dicatat manual":**
   - Pick 1 to 10 manual journals by JU number. They must be active, `kind = 'manual'`, and in any
     month.
@@ -620,7 +681,7 @@ Every page, action and the download route checks permissions on the server (`req
   - Note required.
   - Writes coverage plus links, and sets `manual`.
   - Refused while an active W12 journal exists.
-  - Also available for `needs_review` (parse failed) rows.
+  - Also available for `needs_review` rows (parse failed or `dkim_expired`).
   - Also available with no email at all: **"Tandai payout manual"** with a typed payout id. The
     same action is on a manual journal's detail page: "Tandai menutup payout Midtrans".
 - **"Batalkan pembukuan"**: §6.5.
@@ -700,6 +761,23 @@ Still to do before Session 2's local check: in Gmail, ⋮ → **Download message
 Save the `.eml` to `~/ammari-secrets/midtrans-payout-P784240377.eml`. It is never committed: it holds
 the account name.
 
+**R0 addendum (5 Dec 2026): the local check on that file.**
+
+- The first run gave `dkim: fail` / `verify: rejected (dkim_fail)`, although Gmail showed DKIM pass on
+  20 Nov.
+- `--diagnose` (codes and DKIM tags only, no personal data) found:
+  - **File:** CRLF line endings only.
+  - **Signature 1:** `d=reporting.mp.midtrans.com`, `s=pic`, `c=relaxed/relaxed`. Key found. mailauth
+    `neutral`, reason `"expired"`. So Midtrans signs with an `x=` expiry, and the 20 Nov signature has
+    passed it.
+  - **Signature 2:** `d=mailgun.org`, mailauth `"no key"`. It is ignored, because the key is not
+    looked up for non-Midtrans domains.
+- **Consequence:** §4.3. An expired but otherwise valid Midtrans signature is re-verified as of its
+  `t=` and held as *Perlu dicek* (`dkim_expired`). It is never rejected and never auto-posted.
+- **Not yet confirmed:** the exact `x=` window. Rerun `--diagnose` and record its `t=`/`x=` window
+  line here. If it is shorter than the Gmail → Worker delay, every live email will arrive expired and
+  need "Bukukan setelah dicek". Decide then whether to accept that or widen the rule.
+
 **R1. Email Routing on `in.ammari.id`.**
 
 1. Cloudflare dashboard → `ammari.id` → **DNS** → screenshot or list the existing MX and TXT
@@ -761,8 +839,13 @@ posted).**
    1-1201, 1-1301 and 6-1203 are unchanged from before the test.
 4. Send it again: the result is "duplikat" (no new row in the list, endpoint `duplicate`).
 5. Optional: upload the `.eml` from R0 via **Unggah email (.eml)**. It is a duplicate too.
-6. If it shows under **Ditolak** with `dkim_*`, or **Perlu dicek**, stop and send the agent the
-   reason code only.
+6. **Expected with an old email (§4.3):** its Midtrans signature is past `x=`, so the row carries
+   `dkim_expired`. P784240377 is covered, so it still ends in **Sudah dicatat manual**, never posted.
+   Any other old, uncovered payout email forwarded or uploaded later ends in **Perlu dicek**
+   ("tanda tangan kedaluwarsa"). Only "Bukukan setelah dicek" or "Tandai sudah dicatat manual"
+   moves it on.
+7. If it shows under **Ditolak** with `dkim_*`, or under **Perlu dicek** with any reason other than
+   `dkim_expired`, stop and send the agent the reason code only.
 
 **R6. Live.** The next real payout email posts on its own. Check it on the list the next morning for
 the first two weeks. After that, rely on the close warnings (§9.5).
@@ -779,7 +862,7 @@ listed reviewers, one session per conversation, and the owner commits.
 | 1 | **Opus** | Migration: the 4 tables, CHECKs, partial uniques, coverage-link trigger, `journal_entries` guard trigger, seed of P784240377 (links only on exact match). Drizzle schema in `packages/db/src/schema/midtrans-payouts.ts`. `db:generate`, then **read the SQL**. | `packages/db/test/midtrans-payouts.test.ts` against `ammari_e2e`/scratch DB: uniques, CHECKs, trigger blocks a covered insert, seed idempotent, seed links nothing on mismatched JU rows. | database-reviewer, typescript-reviewer |
 | 2 | **Opus** | `packages/accounting/src/midtrans-payout/`: `verify.ts` (server-only, mailauth, the §4.2 rules, wrapped-message pick), `parse.ts` (§5, TDD), `ingest.ts` (verify → parse → coverage → store, one transaction). Fixtures: **synthetic** emails modelled on the real layout (fake name/digits), signed with a test DKIM key served by a stubbed resolver. The real `.eml` is never in the repo. Owner-run local check against R0's file: a script that prints only `dkim pass/fail`, `parse ok/problems`, and the payout id. | `pnpm --filter @ammari/accounting test -- midtrans-payout` (parse: every label missing/extra/duplicated, negative on gross, unmasked number, `Rp 1.234,50`; verify: `d=reporting.mp.midtrans.com` passes, foreign or look-alike `d=` → `dkim_wrong_domain`, l= tag, sha1, unsigned date, wrapped vs inline forward; ingest: duplicate, conflict, covered → manual) | typescript-reviewer, security-reviewer, silent-failure-hunter |
 | 3 | **Opus** | Endpoint route + proxy exemption + throttle key + Worker (`infra/cloudflare/payout-email-worker`, its own vitest with a fake `ForwardableEmailMessage`). | `pnpm --filter @ammari/admin test -- inbound/midtrans-payout-email` (503 without key, 401 bad/old signature, 413, 429, duplicate replay, body never logged), `pnpm --filter payout-email-worker test` (candidate routing, loop guard, setReject on failure, size cap) | security-reviewer, typescript-reviewer, silent-failure-hunter |
-| 4 | **Opus** | Rule W12 v1 + loader (open 1-1301 SQL) + `defaultPostingSources` + issue codes + close warnings; delete `midtransSettlementRule`; accounting.md §4.2 W5/W12 rows and §6.3 check 3a text. | `packages/accounting/test/midtrans-payout-rule.test.ts` (c1 to c8, rounding edges, remainder, refund hold, void → reversal, closed month → first open month), `apps/admin/src/lib/accounting/midtrans-payout.test.ts` (DB: covered never posts even with a forced snapshot; P784240377 replay posts nothing; ledger balances unchanged) | database-reviewer, typescript-reviewer |
+| 4 | **Opus** | Rule W12 v1 + loader (open 1-1301 SQL) + `defaultPostingSources` + issue codes + close warnings; the loader and rule call `midtransPayoutPostingEligibility` first (§6.1 Eligibility: `dkim_expired` posts only when approved by the owner); delete `midtransSettlementRule`; accounting.md §4.2 W5/W12 rows and §6.3 check 3a text. | `packages/accounting/test/midtrans-payout-rule.test.ts` (c1 to c8, rounding edges, remainder, refund hold, void → reversal, closed month → first open month), `apps/admin/src/lib/accounting/midtrans-payout.test.ts` (DB: covered never posts even with a forced snapshot; a `dkim_expired` row never posts unless approved; P784240377 replay posts nothing; ledger balances unchanged) | database-reviewer, typescript-reviewer |
 | 5 | **Sonnet** | Admin UI: list (CardList + TableContainer), detail, the four actions, upload, settings, journal-detail "Tandai menutup payout Midtrans", nav entry, Indonesian issue texts. | One e2e spec `apps/admin/e2e/midtrans-payouts.spec.ts` at **390 and 1280** (tabs, detail, approve with remainder, mark manual, permission denied for view-only). Action unit tests for permission + refusal paths. | react-reviewer, typescript-reviewer, security-reviewer |
 | 6 | **Sonnet** | Docs: runbook into `docs/deploy-prod.md` (new §), `docs/deploy.md` env var line, `.env.example` key (empty), this plan's status. | none (docs) | — |
 

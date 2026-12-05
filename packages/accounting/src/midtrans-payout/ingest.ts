@@ -1,0 +1,202 @@
+import "server-only";
+import { createHash } from "node:crypto";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import {
+  MIDTRANS_PAYOUT_LIVE_STATUSES,
+  midtransPayoutCoverage,
+  midtransPayoutEmails,
+  type MidtransPayoutEmailStatus,
+  type MidtransPayoutReviewReason,
+  type MidtransPayoutIngestRoute,
+} from "@ammari/db/schema";
+import type { DNSResolver } from "mailauth";
+import { getBooksStart } from "../books-start";
+import { inReadCommitted, type Database, type Tx } from "../ledger-write";
+import { parseMidtransPayoutEmail, type MidtransPayoutFields } from "./parse";
+import { verifyMidtransPayoutEmail, type MidtransPayoutRejectReason } from "./verify";
+
+// Ingest of one Midtrans "Payout Request" email (docs/plans/midtrans-payout-email.md §3.3 steps 5–6, §5.2, §5.4,
+// §7), shared by the Worker endpoint and the "Unggah email (.eml)" upload (Session 3/5). verify → parse →
+// coverage → store:
+//   - verify (§4) and parse (§5) run first, outside the transaction: verification makes DNS queries, which must
+//     never hold a database connection and lock open. A temporary DNS failure throws
+//     MidtransPayoutTemporaryError (from ./verify) and stores nothing, so the same bytes can be sent again.
+//   - coverage and store run in ONE read-committed transaction under the per-payout advisory lock that
+//     "Tandai sudah dicatat manual", approve, void, the runner and the 0071 journal guard all take (§7
+//     "Concurrency"), so a coverage row written concurrently is either seen here or written after this row.
+//   - an email whose Midtrans signature is only past its x= expiry (verify's `authenticated_expired`, §4.3) is
+//     stored with dkim_expired = true and is never `pending`: `needs_review` with review_reason `dkim_expired`
+//     ("Perlu dicek", only the owner's "Bukukan setelah dicek" can post it), `manual` when covered, or
+//     `needs_review` / `parse_failed` when its parse also failed.
+//   - no check-then-write: the row goes in with INSERT … ON CONFLICT DO NOTHING RETURNING (raw_sha256 unique,
+//     and the partial unique "one live row per payout id"). Only when nothing was inserted does it look at
+//     which constraint held it back:
+//       * same raw_sha256         → the identical email again: `duplicate` (same_email), no new row;
+//       * a live row for the payout → a different email for the same payout: stored as status `duplicate`
+//         with reject_reason `payout_duplicate` (same parsed values) or `payout_conflict` (they differ; the
+//         W12 rule then holds the live row, §7).
+// The result never carries parsed values (§3.3 step 6); callers log only id, payout id, status and codes.
+
+export interface IngestMidtransPayoutInput {
+  raw: Buffer;
+  route: MidtransPayoutIngestRoute;
+  /** Required for the upload route (the staff user who uploaded the .eml), absent for the Worker. */
+  uploadedByStaffUserId?: string | null;
+  /** Test seam: a stubbed DNS resolver. */
+  resolver?: DNSResolver;
+  now?: Date;
+}
+
+export type MidtransPayoutDuplicateReason = "same_email" | "payout_duplicate" | "payout_conflict";
+
+export type IngestMidtransPayoutResult =
+  | { status: "rejected"; id: string; reason: MidtransPayoutRejectReason }
+  | { status: "needs_review"; id: string; payoutId: string | null; reason: MidtransPayoutReviewReason }
+  | { status: "pending"; id: string; payoutId: string }
+  | { status: "manual"; id: string; payoutId: string }
+  /** The identical bytes again: no row is added. `existingStatus` is the stored row's status, so a re-send of
+   * an email that was `rejected` (a stored verdict is never re-evaluated) is visible as such, not as success. */
+  | { status: "duplicate"; reason: "same_email"; id: null; existingId: string; existingStatus: MidtransPayoutEmailStatus; payoutId: string | null }
+  /** A different email for a payout that already has a live row: stored as a new `duplicate` row (`id`).
+   * `payout_conflict` (the values differ) holds the live row in W12 and must be surfaced, not treated as noise. */
+  | { status: "duplicate"; reason: "payout_duplicate" | "payout_conflict"; id: string; existingId: string; payoutId: string };
+
+type NewRow = typeof midtransPayoutEmails.$inferInsert;
+
+export async function ingestMidtransPayoutEmail(db: Database, input: IngestMidtransPayoutInput): Promise<IngestMidtransPayoutResult> {
+  const uploadedBy = input.uploadedByStaffUserId ?? null;
+  if ((input.route === "upload") !== (uploadedBy !== null)) {
+    throw new Error(`ingestMidtransPayoutEmail: route ${input.route} ${input.route === "upload" ? "requires" : "must not have"} an uploader`);
+  }
+  const now = input.now ?? new Date();
+  const booksStart = await getBooksStart(db);
+  const verified = await verifyMidtransPayoutEmail(input.raw, { resolver: input.resolver, now, booksStart });
+
+  const base: NewRow = {
+    ingestRoute: input.route,
+    uploadedByStaffUserId: uploadedBy,
+    rawSha256: createHash("sha256").update(verified.message).digest("hex"),
+    rawMime: verified.message,
+    authDetails: verified.authDetails,
+    dkimDomain: verified.dkimDomain,
+    dkimSelector: verified.dkimSelector,
+    status: "rejected",
+  };
+
+  if (verified.kind === "rejected") {
+    // Never parsed (§4.2: a rejected row's fields are not computed).
+    const row: NewRow = { ...base, status: "rejected", rejectReason: verified.reason };
+    return inReadCommitted(db, async (tx) => {
+      const id = await insertIgnoringConflicts(tx, row);
+      if (id !== null) return { status: "rejected", id, reason: verified.reason };
+      return sameEmailOrThrow(tx, row);
+    });
+  }
+
+  const parsed = parseMidtransPayoutEmail({ html: verified.email.html, text: verified.email.text });
+  const payoutId = parsed.ok ? parsed.fields.payoutId : parsed.payoutId;
+  const dkimExpired = verified.kind === "authenticated_expired";
+  const authenticated: NewRow = {
+    ...base,
+    emailDate: verified.emailDate,
+    messageId: verified.messageId,
+    dkimExpired,
+    payoutId,
+    ...(parsed.ok ? fieldColumns(parsed.fields) : { reviewReason: "parse_failed" as const, parseProblems: parsed.problems }),
+  };
+
+  return inReadCommitted(db, async (tx) => {
+    if (payoutId !== null) {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`midtrans_payout:${payoutId}`}))`);
+    }
+    const covered =
+      payoutId !== null &&
+      (await tx.select({ payoutId: midtransPayoutCoverage.payoutId }).from(midtransPayoutCoverage).where(eq(midtransPayoutCoverage.payoutId, payoutId))).length > 0;
+    // An expired signature is never `pending` (§4.3): it waits for the owner's review.
+    const status: MidtransPayoutEmailStatus = covered ? "manual" : parsed.ok && !dkimExpired ? "pending" : "needs_review";
+    const reviewReason: MidtransPayoutReviewReason | null = !parsed.ok ? "parse_failed" : status === "needs_review" ? "dkim_expired" : null;
+    const row: NewRow = { ...authenticated, status, ...(reviewReason === "dkim_expired" ? { reviewReason } : {}) };
+
+    const id = await insertIgnoringConflicts(tx, row);
+    if (id !== null) {
+      if (status === "needs_review") return { status, id, payoutId, reason: reviewReason! };
+      return { status: status as "pending" | "manual", id, payoutId: payoutId! };
+    }
+
+    // Held back by a unique constraint: which one?
+    const [same] = await tx
+      .select({ id: midtransPayoutEmails.id, status: midtransPayoutEmails.status, payoutId: midtransPayoutEmails.payoutId })
+      .from(midtransPayoutEmails)
+      .where(eq(midtransPayoutEmails.rawSha256, row.rawSha256));
+    if (same) return { status: "duplicate", reason: "same_email", id: null, existingId: same.id, existingStatus: same.status, payoutId: same.payoutId };
+    if (payoutId === null) {
+      throw new Error("midtrans payout ingest: insert conflicted, but no row has this raw_sha256 and there is no payout id");
+    }
+
+    const [live] = await tx
+      .select()
+      .from(midtransPayoutEmails)
+      .where(and(eq(midtransPayoutEmails.payoutId, payoutId), inArray(midtransPayoutEmails.status, [...MIDTRANS_PAYOUT_LIVE_STATUSES])));
+    if (!live) {
+      throw new Error(`midtrans payout ingest: insert conflicted, but neither the raw_sha256 nor a live row for ${payoutId} exists`);
+    }
+    const reason: MidtransPayoutDuplicateReason = sameParsedValues(live, row) ? "payout_duplicate" : "payout_conflict";
+    const duplicate: NewRow = { ...row, status: "duplicate", rejectReason: reason };
+    const duplicateId = await insertIgnoringConflicts(tx, duplicate);
+    if (duplicateId === null) {
+      // The identical email committed by a concurrent request in the meantime.
+      return sameEmailOrThrow(tx, row);
+    }
+    return { status: "duplicate", id: duplicateId, reason, existingId: live.id, payoutId };
+  });
+}
+
+/** INSERT … ON CONFLICT DO NOTHING RETURNING id, with no conflict target: it covers both raw_sha256 and the
+ * partial unique index on payout_id (it waits for a concurrent conflicting insert to commit or roll back). */
+async function insertIgnoringConflicts(tx: Tx, row: NewRow): Promise<string | null> {
+  const [inserted] = await tx.insert(midtransPayoutEmails).values(row).onConflictDoNothing().returning({ id: midtransPayoutEmails.id });
+  return inserted?.id ?? null;
+}
+
+async function sameEmailOrThrow(tx: Tx, row: NewRow): Promise<IngestMidtransPayoutResult> {
+  const [same] = await tx
+    .select({ id: midtransPayoutEmails.id, status: midtransPayoutEmails.status, payoutId: midtransPayoutEmails.payoutId })
+    .from(midtransPayoutEmails)
+    .where(eq(midtransPayoutEmails.rawSha256, row.rawSha256));
+  if (!same) throw new Error("midtrans payout ingest: insert conflicted, but no row has this raw_sha256");
+  return { status: "duplicate", reason: "same_email", id: null, existingId: same.id, existingStatus: same.status, payoutId: same.payoutId };
+}
+
+function fieldColumns(fields: MidtransPayoutFields) {
+  return {
+    grossSen: fields.grossSen,
+    mdrSen: fields.mdrSen,
+    transactionFeeSen: fields.transactionFeeSen,
+    refundSen: fields.refundSen,
+    transferFeeSen: fields.transferFeeSen,
+    netSen: fields.netSen,
+    destBankName: fields.destBankName,
+    destAccountName: fields.destAccountName,
+    destBranch: fields.destBranch,
+    destAccountLast4: fields.destAccountLast4,
+  };
+}
+
+const COMPARED = [
+  "grossSen",
+  "mdrSen",
+  "transactionFeeSen",
+  "refundSen",
+  "transferFeeSen",
+  "netSen",
+  "destBankName",
+  "destAccountName",
+  "destBranch",
+  "destAccountLast4",
+] as const;
+
+/** The same payout told twice: every parsed value equal. Both unparsed counts as the same (nothing to post
+ * either way); parsed on one side only is a conflict. */
+function sameParsedValues(live: typeof midtransPayoutEmails.$inferSelect, incoming: NewRow): boolean {
+  return COMPARED.every((key) => (live[key] ?? null) === (incoming[key] ?? null));
+}

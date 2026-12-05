@@ -33,8 +33,9 @@ export type MidtransPayoutEmailStatus = (typeof MIDTRANS_PAYOUT_EMAIL_STATUSES)[
  * email with the same payout id is stored as `duplicate`. */
 export const MIDTRANS_PAYOUT_LIVE_STATUSES = ["needs_review", "pending", "approved", "manual", "voided"] as const satisfies readonly MidtransPayoutEmailStatus[];
 
-/** §5.2: the one reason a row is `needs_review` (its parse failed; `parse_problems` lists the codes). */
-export const MIDTRANS_PAYOUT_REVIEW_REASONS = ["parse_failed"] as const;
+/** Why a row is `needs_review`: its parse failed (§5.2; `parse_problems` lists the codes), or its Midtrans
+ * signature is past its x= expiry but re-verified as of its t= (§4.3, migration 0072; `dkim_expired` is set). */
+export const MIDTRANS_PAYOUT_REVIEW_REASONS = ["parse_failed", "dkim_expired"] as const;
 export type MidtransPayoutReviewReason = (typeof MIDTRANS_PAYOUT_REVIEW_REASONS)[number];
 
 /** The only top-level keys `auth_details` may carry (plan §7, §9.2): DKIM results per signature, the ARC
@@ -69,6 +70,9 @@ export const midtransPayoutEmails = pgTable(
     // Of the passing Midtrans signature.
     dkimDomain: text("dkim_domain"),
     dkimSelector: text("dkim_selector"),
+    // §4.3 (0072): that signature was past its x= expiry and was accepted only by re-verifying it as of its t=.
+    // Such a row is never posted without the owner's "Bukukan setelah dicek": it is never `pending`.
+    dkimExpired: boolean("dkim_expired").notNull().default(false),
     authDetails: jsonb("auth_details").notNull().default(sql`'{}'::jsonb`),
     status: text("status").$type<MidtransPayoutEmailStatus>().notNull(),
     // Code only: dkim_missing, dkim_wrong_domain, payout_conflict, ...
@@ -154,12 +158,19 @@ export const midtransPayoutEmails = pgTable(
     ),
     check(
       "midtrans_payout_emails_parse_problems_check",
-      sql`(${table.parseProblems} is not null) = (${table.reviewReason} is not null)
+      sql`(${table.parseProblems} is not null) = (${table.reviewReason} is not distinct from 'parse_failed')
         and (${table.status} <> 'needs_review' or ${table.reviewReason} is not null)
         and (${table.parseProblems} is null or ${table.status} in ('needs_review', 'manual', 'duplicate'))
         and (${table.parseProblems} is null
              or (cardinality(${table.parseProblems}) between 1 and 50
                  and array_to_string(${table.parseProblems}, ',', '') ~ '^[a-z0-9_:]{1,60}(,[a-z0-9_:]{1,60})*$'))`,
+    ),
+    // §4.3 (0072): an expired-signature row is authenticated (never `rejected`) and never `pending`, so W12 only
+    // ever sees it as `approved` (or `voided`) after the owner's review. review_reason `dkim_expired` implies it.
+    check(
+      "midtrans_payout_emails_dkim_expired_check",
+      sql`(not ${table.dkimExpired} or ${table.status} not in ('rejected', 'pending'))
+        and (${table.reviewReason} is distinct from 'dkim_expired' or (${table.dkimExpired} and ${table.grossSen} is not null))`,
     ),
     check("midtrans_payout_emails_payout_id_check", sql`${table.payoutId} is null or ${table.payoutId} ~ ${PAYOUT_ID_SQL}`),
     // The parsed group (six amounts and the destination) is all set or all null; never alongside parse problems.
