@@ -11,6 +11,7 @@ import {
 import type { Database } from "@ammari/accounting/ledger-write";
 import { MidtransPayoutTemporaryError } from "@ammari/accounting/midtrans-payout/verify";
 import { authIpThrottle, MIDTRANS_PAYOUT_RAW_MAX_BYTES } from "@ammari/db/schema";
+import { runMidtransPayoutPosting } from "@/lib/accounting/midtrans-payout";
 
 // POST /api/inbound/midtrans-payout-email (docs/plans/midtrans-payout-email.md §3.3, §9). The Cloudflare Email
 // Worker (infra/cloudflare/payout-email-worker) posts the raw bytes of a candidate Midtrans "Payout Request"
@@ -32,8 +33,10 @@ import { authIpThrottle, MIDTRANS_PAYOUT_RAW_MAX_BYTES } from "@ammari/db/schema
 // ("Perlu dicek"), never lost. This endpoint therefore never queues or defers: it verifies and stores in the
 // request, or answers with an error.
 //
-// Not done here yet: the post-commit W12 posting run (§3.3 step 7). Rule W12 does not exist until Session 4; a
-// `pending` row waits for the runner meanwhile.
+// After the store committed (§3.3 step 7): a `pending` row (or a `payout_conflict` duplicate, which holds its live
+// row) schedules a posting run scoped to W12 through `deps.afterIngest` (route.ts passes Next's `after`, so it runs
+// once the answer is sent). The run is the one the cron and "Posting sekarang" use, under the same run lock; a busy
+// or failed run leaves the row `pending` for the 15-minute cron. Ingest never fails because of posting.
 
 export const MIDTRANS_PAYOUT_INBOUND_PATH = "/api/inbound/midtrans-payout-email";
 export const TIMESTAMP_SKEW_SECONDS = 300;
@@ -61,6 +64,10 @@ export interface InboundDeps {
   resolver?: IngestMidtransPayoutInput["resolver"];
   verifyTimeoutMs?: number;
   log?: (event: InboundLogEvent) => void;
+  /** Schedules work after the answer (route.ts: Next's `after`). Unset: no post-commit posting run (the cron posts). */
+  afterIngest?: (task: () => Promise<void>) => void;
+  /** Test seam: the post-commit W12 run (default runMidtransPayoutPosting). */
+  postPayouts?: (db: Database) => Promise<unknown>;
 }
 
 export interface InboundLogEvent {
@@ -160,6 +167,22 @@ async function handle(request: Request, deps: InboundDeps, log: (event: InboundL
   }
 
   const status = result.status;
+  if (deps.afterIngest && (status === "pending" || (result.status === "duplicate" && result.reason === "payout_conflict"))) {
+    const post = deps.postPayouts ?? runMidtransPayoutPosting;
+    const payoutId = result.payoutId;
+    try {
+      deps.afterIngest(async () => {
+        try {
+          await post(deps.db);
+        } catch (error) {
+          log({ event: "midtrans_payout_inbound", httpStatus: 200, outcome: "posting_failed", payoutId, error: errorLabel(error) });
+        }
+      });
+    } catch (error) {
+      // Scheduling itself failed (e.g. outside a request scope): the row is stored, the cron posts it.
+      log({ event: "midtrans_payout_inbound", httpStatus: 200, outcome: "posting_not_scheduled", payoutId, error: errorLabel(error) });
+    }
+  }
   return answer(
     200,
     { status },

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { comparableActiveHash, planEvent } from "../src/plan";
-import { mdrRule, midtransSettlementRule, type MdrFeeSnapshot } from "../src/rules/midtrans";
+import { mdrRule, type MdrFeeSnapshot } from "../src/rules/midtrans";
 import { SALES_RULE_VERSION, salesEvents, salesRule, type OrderPaymentSnapshot, type OrderSnapshot } from "../src/rules/sales";
 import { orderAccountMovements } from "../src/sales-balances";
 import type { PostingEvent, PostingOutcome } from "../src/rules/types";
@@ -618,20 +618,6 @@ describe("W2 / W5 (fee work A/B fixtures) [D-8]", () => {
 
   test("any other component is not W2", () => {
     expect(mdrRule.events(fee({ component: "admin_fee" }), defaultContext())).toEqual([]);
-  });
-
-  test("W5 books only the net payout: Dr Bank (cash.midtrans_payout) / Cr 1-1301", () => {
-    const [event] = midtransSettlementRule.events({ id: "set-1", orderId: "ord-web", orderNo: "ORD-202612-0001", settledAt: at("2026-12-05T10:00:00Z"), netAmount: 259_560 }, defaultContext());
-    expect(event?.sourceDate).toBe("2026-12-05");
-    expect(sides(event?.outcome)).toEqual(["Dr 1-1201 259560", "Cr 1-1301 259560"]);
-  });
-
-  test("W1 + W2 + W5 leave 1-1301 at 0 for the order", () => {
-    const context = defaultContext();
-    const w1 = find(salesEvents(webOrder(), context), "payment", "paid");
-    const w2 = mdrRule.events(fee({ amount: 4_440 }), context)[0]!;
-    const w5 = midtransSettlementRule.events({ id: "set-1", orderId: "ord-web", orderNo: "x", settledAt: at("2026-12-05T10:00:00Z"), netAmount: 264_000 - 4_440 }, context)[0]!;
-    expect(net([w1, w2, w5]).get("1-1301")).toBe(0);
   });
 });
 

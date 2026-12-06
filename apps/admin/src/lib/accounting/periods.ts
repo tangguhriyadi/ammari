@@ -9,6 +9,7 @@ import { ActionError, FieldError } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { isContributionPending } from "./opening-balance";
+import { midtransPayoutCloseWarnings } from "./midtrans-payout";
 import { postPeriodCloseJournals, pphFinalWarning, proposePphFinalFor } from "./period-close-postings";
 import type { PphFinalProposal } from "@ammari/accounting";
 import {
@@ -132,11 +133,13 @@ export function estimatedFeesWarning(found: { count: number; orderNos: string[] 
 }
 
 /** D-20: the PPh final setting in force for the month has ended (or there is none). TikTok fees still
- * estimated (Q9). (The 1 Oct contribution's October blocker is a refusal, periodCloseRefusal.) */
+ * estimated (Q9). Midtrans payouts not received or held (midtrans-payout-email.md §9.5). (The 1 Oct
+ * contribution's October blocker is a refusal, periodCloseRefusal.) */
 async function periodWarnings(db: Database, month: string): Promise<{ warnings: string[]; proposal: PphFinalProposal | null }> {
   const warnings: string[] = [];
   const estimateWarning = estimatedFeesWarning(await tiktokOrdersOnEstimatedFees(db, month));
   if (estimateWarning) warnings.push(estimateWarning);
+  warnings.push(...(await midtransPayoutCloseWarnings(db, month)));
   const proposal = await proposePphFinalFor(month, db);
   const taxWarning = proposal ? pphFinalWarning(proposal) : null;
   return { warnings: taxWarning ? [...warnings, taxWarning] : warnings, proposal };

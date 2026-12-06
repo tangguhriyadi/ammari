@@ -390,7 +390,8 @@ Dr 5-1101 / Cr 1-1505: the goods left the shelf at to_ship but stay in inventory
 | W2 | MDR (`order_channel_fee`,id,`mdr`) — reads the `order_channel_fees` row `component = payment_gateway_fee` written by fee work **A** | the order's `paid_at` | Dr 6-1203 Biaya payment gateway / Cr 1-1301 Piutang Midtrans — the row's `amount` (percent + flat + PPN on `gross_amount`, buyer ongkir included; PPN is part of the cost because Ammari is not PKP, [D-21]). The journal keeps the row's `source`. When **B** overwrites the estimate with the actual fee (`source = actual`), the engine reverses the estimate journal and posts the actual one; if the paid month is already closed, the difference lands in the first open month ([D-8], [D-23]). Not reversed by any refund (Midtrans keeps the MDR). Until A ships there is no W2; the whole fee then surfaces as a difference at payout (W5). |
 | W3 | Paid order cancelled (`order`,id,`cancelled_paid`) | `cancelled_at` | Dr 2-1201 / Cr 2-1202 Utang pengembalian dana — amount paid and not yet recognised. |
 | W4 | Refund recorded (`payment`,id,`refunded`) | `audit_log.created_at` of `record_refund` (manual) or `payments.updated_at` (gateway `partially_refunded`/`chargeback`) | Manual refund: Dr 2-1202 / Cr 1-1201 Bank utama [D-9] (the accountant reclasses by manual journal if it actually went through the Midtrans dashboard). Gateway refund/chargeback: Dr 2-1202 / Cr 1-1301. Amount = `refunded_amount` delta (the full amount the buyer paid back; the MDR is **not** returned, so W2 stays [D-8]). |
-| W5 | Midtrans settlement (`order_settlement`,id,`settled`) — fee work **B** fills `order_settlements` | `settled_at` | Dr Bank (mapping `cash.midtrans_payout`, default 1-1201) `net_amount` / Cr 1-1301 Piutang Midtrans `net_amount`. D-1's "settlement → Dr Bank + Biaya payment gateway / Cr Piutang Midtrans" is W2 + W5 together; per D-8 the fee half is dated at payment (W2), so W5 books only the net, and the fee is never taken from `order_settlements.fee_amount` (no double count). After W2(actual) + W5 the order's 1-1301 balance is 0; any rest shows on the Rekonsiliasi page. Before B ships: manual journal Dr Bank / Cr 1-1301 from the Midtrans payout email, with the difference to 6-1203. **Decided 3 Dec 2026 (owner, [D-28]; [midtrans-payout-email.md](midtrans-payout-email.md), not built yet):** a new rule **W12** books every payout automatically from Midtrans' "Payout Request" email (Dr Bank net · Dr 6-1203 fees / Cr 1-1301 gross, held for the owner on any failed check). W12 becomes the only rule that books Midtrans money into the bank, and W5 is retired as a posting rule (`order_settlements` then feeds check 3a only). Payouts already booked by hand (P784240377) are marked covered and never posted again. Until W12 is built and live, this manual-journal note stands. |
+| W5 | ~~Midtrans settlement (`order_settlement`,id,`settled`)~~ — **retired as a posting rule** ([D-28], Session 4 of [midtrans-payout-email.md](midtrans-payout-email.md)) | — | **Never journals.** `midtransSettlementRule` is deleted. W12 is the only rule that books Midtrans money into the bank. When fee work **B** fills `order_settlements`, it feeds only Rekonsiliasi check 3a. |
+| W12 | Midtrans payout from the "Payout Request" email (`midtrans_payout`,payout id,`paid_out`), rule version 1 — a `midtrans_payout_emails` row with a valid Midtrans DKIM signature ([D-28], [midtrans-payout-email.md](midtrans-payout-email.md) §6) | the email `Date`, Asia/Jakarta (first open month when closed, [D-23]) | Dr Bank (mapping `cash.midtrans_payout`, default 1-1201) `net` · Dr 6-1203 Biaya payment gateway `gross − refund − net` (MDR + transaction fee + transfer fee, with the email's rounding; only when > 0) / Cr 1-1301 Piutang Midtrans `gross − refund − remainder` · Cr owner-chosen account `remainder` (approved rows only). Posts only `pending` rows that pass every check c1–c8, or rows the owner approved ("Bukukan setelah dicek"); a `dkim_expired` row only after approval. Anything else is a posting issue (`midtrans_payout_*`), never a guess: a gross above the open 1-1301 of paid web orders is held with the remainder shown. A covered payout (booked by hand, e.g. P784240377) is never posted (0071 trigger); a void reverses the journal. Until W2 ships, the MDR is booked here on the payout date (D-28); W12 v2 drops the MDR line once W2 is switched on at a zero 1-1301 balance. Live since Session 4. |
 | W6 | Buyer ongkir at recognition (inside S3) | `shipped_at` | [D-6] buyer's `shipping_amount` → Cr 2-1203 Titipan ongkir pembeli (liability, never revenue). |
 | W9 | Biteship booking charged (`shipment`,id,`charged`) — a shipment attempt with `cost_amount` set and `booked_at` set | `booked_at` | Dr 2-1203 Titipan ongkir the order's whole `shipping_amount` · Dr 6-1302 Subsidi ongkir website the order's `shipping_subsidy_amount` · Dr/Cr 6-1301 Beban ongkos kirim the rest, `cost_amount − shipping_amount − subsidy`, either sign (courier price above or below the quote) / Cr 1-1603 Saldo Biteship `cost_amount`. **Decided (owner, 27 Nov 2026): no "at most" caps**; the buyer's whole titipan is used at booking (Session 9). A later change of `cost_amount` → reverse + repost. A manual order booked through Biteship has no subsidy: everything above its `shipping_amount` → 6-1301 [D-10]. |
 | W10 | Biteship booking cancelled after it was charged (`shipment`,id,`cancelled`) | `cancelled_at` | Exact negation of W9 (Biteship puts the money back on the balance). The re-booked next attempt posts its own W9. |
@@ -575,7 +576,12 @@ report-xlsx.ts), every figure drillable to the journal and its source document.
 3. Uang muka pelanggan = paid web and manual orders not yet recognised and not refunded.
 3a. **Piutang Midtrans** per order: paid − MDR − settled − refunded via gateway = 0 once settled;
    list orders still open and the count of MDR rows still `source = estimate` ("belum lengkap") for
-   the month. Closing a month with estimates left is allowed but warned [D-8].
+   the month. Closing a month with estimates left is allowed but warned [D-8]. **Since D-28 (W12):**
+   the ledger's 1-1301 is cleared per *payout* by W12 from the Midtrans payout email, not per order;
+   `order_settlements` (fee work B) is never journaled and feeds only this check, which compares the
+   per-order settled amounts with the W12 payouts. Until B ships, the check is the 1-1301 balance and
+   the close warning "Payout Midtrans belum masuk" (1-1301 at month end above the last 7 days of W1,
+   midtrans-payout-email.md §9.5).
 3b. **Saldo Biteship:** ledger 1-1603 vs the balance typed from the Biteship dashboard at month end;
    the difference (missing top-up journal, return charges) is listed for a manual journal.
 3c. **Titipan ongkir 2-1203** per order: buyer ongkir received − ongkir paid to the courier = 0 once
@@ -1023,8 +1029,8 @@ A's `source` column and lands with Session 11.
   lifetime edit applies only to assets saved or moved to it afterwards (approved); PPh final is never negative (changed, above).
 - **W2/W5 and check 3a stay OFF; the MDR "still an estimate" close warning stays dormant (D-8).** Fee work A/B is not built: no
   `payment_gateway_fee` component in `CHANNEL_FEE_COMPONENTS` (the `source` column on `order_channel_fees` exists since 0061, TikTok T7), and nothing writes
-  `order_settlements`. Turn them on (add `mdrRule`/`midtransSettlementRule` loaders to `defaultPostingSources`, the warning to
-  `periodWarnings`) in the fee-work feature.
+  `order_settlements`. Turn W2 on (add the `mdrRule` loader to `defaultPostingSources`, the warning to
+  `periodWarnings`) in the fee-work feature. W5 is retired since D-28 (its rule is deleted; W12 books every payout).
 - PT conversion (D-24) is not in this session's scope (§5.8: multi-entity out of scope).
 - Tests: `packages/accounting/test/fixed-assets.test.ts`, `period-close.test.ts`, `apps/admin/src/lib/accounting/fixed-asset-input.test.ts`,
   `session11.test.ts` (runner idempotent, edit after close → first open month, void, disposal, pre-books asset, PPh crossing the
@@ -1423,7 +1429,7 @@ January to November 2027 are closed; reopen only newest first.
   `marketplace_ship_date_missing` (no revenue journal is guessed). January cannot close cleanly without 7c or a
   reasoned close override.
 - **MDR fee work A/B (D-8):** not built. W2/W5 and Rekonsiliasi check 3a stay off and the MDR "still an estimate" close
-  warning is dormant; Midtrans payouts and fees go in by manual journal (W5 note in §4.2). Turning them on is part of that
-  feature (add the loaders to `defaultPostingSources`, the warning to `periodWarnings`), plus the check 4 fix noted in
-  Session 10.
+  warning is dormant. Midtrans payouts and their fees are booked by W12 from the payout email (D-28, §4.2), no longer by
+  manual journal; W5 is retired. Turning W2 on is part of that feature (add its loader to `defaultPostingSources`, the
+  warning to `periodWarnings`, W12 v2), plus the check 4 fix noted in Session 10.
 - The accountant's open items in §10: the PP 55 revision, the mapping review, the PT's accounting standard (D-24).
