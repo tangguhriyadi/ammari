@@ -10,7 +10,7 @@ import { DKIM_EXPIRED_NOTICE } from "@/lib/accounting/midtrans-payout-input";
 import { getMidtransPayoutDetail, listCoverageJournalChoices, listRemainderAccounts, type PayoutCheckState, type PayoutDetail } from "@/lib/accounting/midtrans-payout-queries";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
 import { MarkManualButton } from "../_components/mark-manual-button";
-import { ApproveButton, RejectButton, UnrejectButton, VoidButton } from "../_components/review-actions";
+import { ApproveButton, RejectButton, ReparseButton, UnrejectButton, VoidButton } from "../_components/review-actions";
 
 // One payout email (docs/plans/midtrans-payout-email.md §8): the parsed numbers, checks c1–c8 in plain words, the
 // destination (never more than its last 4 digits), journals and history. Read with accounting.view; the actions and
@@ -62,7 +62,7 @@ function Destination({ detail }: { detail: PayoutDetail }) {
       <Fields
         rows={[
           { label: "Di email", value: `${destination.bankName}, ${destination.accountName}, ••••${destination.last4}` },
-          { label: "Cabang", value: destination.branch },
+          { label: "Cabang", value: destination.branch ?? "Kosong di email" },
           { label: "Di pengaturan", value: settings ? `${settings.bankName}, ${settings.accountName}, ••••${settings.last4}` : "Belum diisi" },
           {
             label: "Hasil",
@@ -125,7 +125,7 @@ export default async function MidtransPayoutDetailPage({ params }: { params: Pro
   const { id } = await params;
   const detail = await getMidtransPayoutDetail(id);
   if (!detail) notFound();
-  const { approval, canVoid, canReject, canMarkManual, canUnreject } = detail.actions;
+  const { approval, canVoid, canReject, canMarkManual, canUnreject, canReparse } = detail.actions;
   const [accounts, choices] = canManage
     ? await Promise.all([approval.ok && approval.remainder > 0 ? listRemainderAccounts() : Promise.resolve([]), canMarkManual ? listCoverageJournalChoices() : Promise.resolve([])])
     : [[], []];
@@ -168,6 +168,7 @@ export default async function MidtransPayoutDetailPage({ params }: { params: Pro
               {canVoid && detail.payoutId && <VoidButton emailId={detail.id} payoutId={detail.payoutId} />}
               {canReject && <RejectButton emailId={detail.id} payoutId={detail.payoutId} />}
               {canUnreject && detail.payoutId && <UnrejectButton emailId={detail.id} payoutId={detail.payoutId} />}
+              {canReparse && <ReparseButton emailId={detail.id} manual={detail.status === "manual"} />}
             </div>
             {waitingOnApproval && !approval.ok && <p className="text-pretty text-sm text-neutral-600">{approval.message}</p>}
           </div>

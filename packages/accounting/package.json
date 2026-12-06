@@ -11,7 +11,8 @@
     "./midtrans-payout/verify": "./src/midtrans-payout/verify.ts",
     "./midtrans-payout/parse": "./src/midtrans-payout/parse.ts",
     "./midtrans-payout/eligibility": "./src/midtrans-payout/eligibility.ts",
-    "./midtrans-payout/coverage": "./src/midtrans-payout/coverage.ts"
+    "./midtrans-payout/coverage": "./src/midtrans-payout/coverage.ts",
+    "./midtrans-payout/reparse": "./src/midtrans-payout/reparse.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

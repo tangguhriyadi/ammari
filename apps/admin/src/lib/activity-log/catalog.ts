@@ -387,6 +387,7 @@ export const AUDIT_CATALOG: Record<string, EntityTypeEntry> = {
       mark_manual: { label: "Payout ditandai sudah dicatat manual" },
       move_coverage_link: { label: "Kaitan jurnal payout dipindah karena jurnalnya diubah" },
       download_email: { label: "Email asli payout diunduh" },
+      reparse_email: { label: "Email payout dibaca ulang" },
     },
   },
   midtrans_payout_settings: {

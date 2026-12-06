@@ -397,13 +397,24 @@ there is no HTML part. TDD (`tdd-workflow`, payments scope).
     MDR is shown negative. The parser stores **every deduction as a non-negative magnitude**, so
     `-Rp 4.440,00` → `444000` sen, and an unsigned `Rp 0,00` → `0`.
   - Gross and Net must be unsigned, and Net must be > 0.
-- **Destination Account block:** account number, account name, bank name and branch must all be
-  present.
-  - The account number must look masked: it contains a mask character (`*`, `x` or `•`) and ends in
-    4 or more digits. A number shown in full (no mask characters) is a problem. The app never stores
-    or wants the full number.
-  - Only the **last 4 digits** are kept. The masked string itself is not stored.
-  - Bank name and branch are trimmed text. Account name is trimmed and whitespace-collapsed.
+- **Destination Account block:** account number, account name, bank name and branch labels must all be
+  present, each exactly once. Account number, account name and bank name need a value.
+  - **Live test, 6 Dec 2026 (P784240377):** the real email's "Branch Name" row is present with an
+    **empty** value, and the account number is shown **in full**. Both are valid: an empty branch is
+    stored as NULL (migration 0075 relaxes `parsed_check`); a missing Branch label is still
+    `missing:branch`.
+  - The account number is either masked (a mask character `*`, `x` or `•`, ending in 4 digits) or
+    in full (6–30 digits, optionally grouped by spaces or dashes). Anything else is
+    `bad_account_number`.
+  - Only the **last 4 digits** are kept (check c4). The full or masked number is never stored,
+    logged, returned, audited or rendered; the raw `.eml` keeps it only under §9.3 retention and
+    the download permission.
+  - Bank name is trimmed text. Account name and branch are trimmed and whitespace-collapsed.
+  - **"Baca ulang email"** (detail page, `accounting.manage`, audited as `reparse_email`): re-parses a
+    stored `needs_review` / `manual` row from its raw_mime (no re-verification, no DNS) after a parser
+    fix, under the per-payout lock. A covered payout stays `manual`; a rejected payout id is refused;
+    otherwise the row goes where ingest would put it (`pending`, or `needs_review` for an expired
+    signature or a parse that still fails). The parse must yield the row's own payout id.
 - **Date:** the `Date` header converted to Asia/Jakarta (`email_date` timestamptz, `entry date` =
   its Jakarta date).
 

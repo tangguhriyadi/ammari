@@ -16,6 +16,7 @@ import {
   type IngestMidtransPayoutInput,
   type IngestMidtransPayoutResult,
 } from "@ammari/accounting/midtrans-payout/ingest";
+import { MidtransPayoutReparseError, reparseMidtransPayoutEmail, type MidtransPayoutReparseOutcome } from "@ammari/accounting/midtrans-payout/reparse";
 import { MidtransPayoutTemporaryError } from "@ammari/accounting/midtrans-payout/verify";
 import { hasActiveMidtransPayoutJournal, loadMidtransPayoutSnapshots, loadPostingContext, lockMidtransPayout, postMidtransPayoutNow } from "@ammari/accounting/runner";
 import {
@@ -437,6 +438,48 @@ export async function markMidtransPayoutManual(input: MarkMidtransPayoutManualIn
 function withoutParameters(what: string, error: unknown): Error {
   const { error: name, code } = errorLogFields(error);
   return new Error(`${what} failed: ${name}${typeof code === "string" ? `:${code}` : ""}`);
+}
+
+// ---------- "Baca ulang email" ----------
+
+const REPARSE_MESSAGES: Record<MidtransPayoutReparseError["code"], string> = {
+  not_found: PAYOUT_MESSAGES.notFound,
+  not_reparsable: PAYOUT_MESSAGES.notReparsable,
+  raw_purged: PAYOUT_MESSAGES.rawGone,
+  payout_id_changed: PAYOUT_MESSAGES.reparsePayoutIdChanged,
+  owner_rejected: PAYOUT_MESSAGES.reparseRejected,
+  would_lose_parse: PAYOUT_MESSAGES.reparseWouldLoseParse,
+  changed: PAYOUT_MESSAGES.changed,
+};
+
+/** Parses a stored needs_review/manual email again after a parser fix (@ammari/accounting/midtrans-payout/reparse),
+ * under the per-payout lock, audited in the same transaction. A covered payout stays `manual` and a rejected one is
+ * refused, so neither ever posts; an uncovered one that now parses goes where ingest would have put it (pending, or
+ * needs_review for an expired signature). The audit row and the result carry statuses and codes only: never an
+ * amount, a name or an account digit. */
+export async function reparseMidtransPayoutEmailForStaff(
+  input: { emailId: string },
+  actorStaffUserId: string,
+  db: Database = defaultDb,
+): Promise<MidtransPayoutReparseOutcome> {
+  if (!UUID.test(input.emailId)) throw new ActionError(PAYOUT_MESSAGES.notFound);
+  try {
+    return await reparseMidtransPayoutEmail(db, input.emailId, {
+      onReparsed: async (tx, outcome) => {
+        await writeAuditLog(tx, {
+          actorStaffUserId,
+          action: "reparse_email",
+          entityType: AUDIT_ENTITY,
+          entityId: outcome.payoutId ?? outcome.emailId,
+          before: outcome.before,
+          after: { ...outcome.after, parsed: outcome.parsed, emailId: outcome.emailId },
+        });
+      },
+    });
+  } catch (error) {
+    if (error instanceof MidtransPayoutReparseError) throw new ActionError(REPARSE_MESSAGES[error.code]);
+    throw withoutParameters("midtrans payout re-parse", error);
+  }
 }
 
 // ---------- "Pengaturan rekening tujuan" ----------

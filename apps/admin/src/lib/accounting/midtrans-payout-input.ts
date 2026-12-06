@@ -41,6 +41,10 @@ export const PAYOUT_MESSAGES = {
   emlTooLarge: "File terlalu besar, maksimal 512 KB.",
   verifyRetry: "Tanda tangan email belum bisa diperiksa (DNS lambat atau bermasalah). Coba unggah lagi sebentar lagi.",
   rawGone: "Email asli sudah tidak disimpan.",
+  notReparsable: "Hanya email yang perlu dicek atau sudah dicatat manual yang bisa dibaca ulang.",
+  reparsePayoutIdChanged: "Nomor payout hasil baca ulang berbeda dari yang tersimpan, jadi email ini tidak diubah. Hubungi pengembang.",
+  reparseWouldLoseParse: "Email ini sekarang tidak terbaca padahal sebelumnya terbaca, jadi angkanya tidak diubah. Hubungi pengembang.",
+  reparseRejected: "Payout ini sudah ditolak, jadi emailnya tidak dibaca ulang. Batalkan tolakan dulu bila keliru.",
 } as const;
 
 /** The detail page's warning for an expired Midtrans signature (§4.3), the owner's own wording. */

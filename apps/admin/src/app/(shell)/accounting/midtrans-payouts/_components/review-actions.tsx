@@ -6,10 +6,10 @@ import { Button, Dialog, Label, Select, Textarea, useToast } from "@ammari/ui";
 import { formatBalance } from "@/lib/accounting/format";
 import { PAYOUT_NOTE_MAX } from "@/lib/accounting/midtrans-payout-input";
 import type { ActionResult } from "@/lib/action-result";
-import { approvePayoutAction, rejectPayoutAction, unrejectPayoutAction, voidPayoutAction } from "../actions";
+import { approvePayoutAction, rejectPayoutAction, reparsePayoutEmailAction, unrejectPayoutAction, voidPayoutAction } from "../actions";
 
-// "Bukukan setelah dicek", "Batalkan pembukuan", "Tolak" and "Batalkan tolakan" (docs/plans/midtrans-payout-email.md
-// §8). The server decides again, under the payout's lock, whether each still applies.
+// "Bukukan setelah dicek", "Batalkan pembukuan", "Tolak", "Batalkan tolakan" (docs/plans/midtrans-payout-email.md
+// §8) and "Baca ulang email" (after a parser fix). The server decides again, under the payout's lock, whether each still applies.
 
 const CONNECTION_ERROR = "Gagal menyimpan. Periksa koneksi lalu coba lagi.";
 
@@ -259,5 +259,74 @@ export function UnrejectButton({ emailId, payoutId }: { emailId: string; payoutI
             : { tone: "success", message: `Tolakan ${payoutId} dibatalkan. Email ini tidak bisa dipakai lagi (sudah ada email aktif atau isinya sudah dihapus); unggah ulang emailnya bila perlu.` }
       }
     />
+  );
+}
+
+/** "Baca ulang email": parses the stored email again with the current parser. No reason needed: it changes only what
+ * was read from the email, never a decision. A covered payout stays "Sudah dicatat manual". */
+export function ReparseButton({ emailId, manual }: { emailId: string; manual: boolean }) {
+  const router = useRouter();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, startTransition] = useTransition();
+
+  function confirm() {
+    setError(null);
+    startTransition(async () => {
+      try {
+        const result = await reparsePayoutEmailAction({ emailId });
+        if (!result.ok) return setError(result.error);
+        setOpen(false);
+        const { parsed, status, booked } = result.data;
+        if (!parsed) toast.error("Email dibaca ulang, tapi isinya masih belum terbaca. Lihat daftar masalahnya.");
+        else if (status === "manual") toast.success("Email dibaca ulang. Payout ini tetap sudah dicatat manual dan tidak dibukukan.");
+        else if (booked) toast.success("Email dibaca ulang dan payout dibukukan.");
+        else if (status === "needs_review") toast.success("Email dibaca ulang. Payout ini masih perlu dicek.");
+        else toast.success("Email dibaca ulang. Payout dibukukan pada posting berikutnya bila semua pemeriksaan lolos.");
+        router.refresh();
+      } catch {
+        setError(CONNECTION_ERROR);
+      }
+    });
+  }
+
+  return (
+    <>
+      <Button
+        type="button"
+        variant="secondary"
+        onClick={() => {
+          setError(null);
+          setOpen(true);
+        }}
+      >
+        Baca ulang email
+      </Button>
+      {open && (
+        <Dialog
+          open={open}
+          onOpenChange={(next) => {
+            if (!pending) setOpen(next);
+          }}
+          title="Baca ulang email ini?"
+          description={
+            manual
+              ? "Angka dan rekening tujuan dibaca lagi dari email yang tersimpan. Payout ini tetap sudah dicatat manual dan tidak dibukukan otomatis."
+              : "Angka dan rekening tujuan dibaca lagi dari email yang tersimpan. Bila sekarang terbaca dan semua pemeriksaan lolos, payout dibukukan otomatis seperti email baru."
+          }
+          confirmLabel="Baca ulang"
+          confirmVariant="primary"
+          onConfirm={confirm}
+          loading={pending}
+        >
+          {error && (
+            <p role="alert" className="text-sm text-danger-700">
+              {error}
+            </p>
+          )}
+        </Dialog>
+      )}
+    </>
   );
 }

@@ -1,6 +1,6 @@
 import { createHash, randomInt } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { beforeAll, describe, expect, test } from "vitest";
+import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { midtransPayoutCoverage, midtransPayoutEmails, midtransPayoutRejections } from "@ammari/db/schema";
 import { insertStaffUser } from "@ammari/db/test-fixtures";
 import { withRollback, type TestTx } from "@ammari/db/test-utils";
@@ -10,6 +10,7 @@ import type { Database } from "../../src/ledger-write";
 import {
   buildPayoutMime,
   DEFAULT_SUMMARY,
+  FAKE_FULL_ACCOUNT_NUMBER,
   generateTestKey,
   keyName,
   MIDTRANS_SIGNING_DOMAIN,
@@ -100,7 +101,7 @@ describe("ingestMidtransPayoutEmail: new emails", () => {
         netSen: 23_456_000,
         destBankName: "BCA",
         destAccountName: "Toko Contoh Sejahtera",
-        destBranch: "KCP Contoh Raya",
+        destBranch: null,
         destAccountLast4: "5678",
         rejectReason: null,
         parseProblems: null,
@@ -180,6 +181,38 @@ describe("ingestMidtransPayoutEmail: new emails", () => {
   test("route and uploader must agree", async () => {
     const raw = await payoutEmail();
     await expect(ingestMidtransPayoutEmail({} as Database, { raw, route: "upload", now: NOW })).rejects.toThrow(/requires an uploader/);
+  });
+});
+
+describe("ingestMidtransPayoutEmail: the real layout (live test 6 Dec 2026) never stores the full account number", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test("empty Branch Name + full account number: pending, branch NULL, last 4 only, the number in no stored field or log line", async () => {
+    const logged: string[] = [];
+    for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        logged.push(args.map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg) ?? String(arg))).join(" "));
+      });
+    }
+    await withRollback(async (tx) => {
+      const payoutId = freshPayoutId();
+      const raw = await payoutEmail({ payoutId });
+      expect(raw.toString("utf8")).toContain(FAKE_FULL_ACCOUNT_NUMBER); // the fixture really carries it
+      const result = await ingest(tx, raw);
+      expect(result).toMatchObject({ status: "pending", payoutId });
+      expect(JSON.stringify(result)).not.toContain(FAKE_FULL_ACCOUNT_NUMBER);
+      const row = await rowById(tx, result.status === "pending" ? result.id : "");
+      expect(row).toMatchObject({ destBranch: null, destAccountLast4: "5678", parseProblems: null, reviewReason: null });
+      // Every stored column but the raw email itself (kept as-is under its retention and permission rules).
+      const { rawMime, ...stored } = row;
+      expect(rawMime).not.toBeNull();
+      const serialized = JSON.stringify(stored);
+      expect(serialized).not.toContain(FAKE_FULL_ACCOUNT_NUMBER);
+      expect(serialized).not.toContain(FAKE_FULL_ACCOUNT_NUMBER.slice(0, -4));
+    });
+    for (const line of logged) expect(line).not.toContain(FAKE_FULL_ACCOUNT_NUMBER);
   });
 });
 

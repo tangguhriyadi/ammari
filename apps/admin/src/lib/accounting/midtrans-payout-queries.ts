@@ -309,6 +309,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   mark_manual: "Ditandai sudah dicatat manual",
   move_coverage_link: "Kaitan jurnal dipindah karena jurnalnya diubah",
   download_email: "Email asli diunduh",
+  reparse_email: "Email dibaca ulang",
 };
 
 export interface PayoutHistoryRow {
@@ -348,7 +349,8 @@ export interface PayoutDetail {
   parseProblems: string[];
   amounts: { label: string; value: string }[];
   recomputedNet: string | null;
-  destination: { bankName: string; accountName: string; branch: string; last4: string; matches: boolean | null } | null;
+  /** `branch` is null when the email's Branch Name was empty (the real layout). Never more than the last 4 digits. */
+  destination: { bankName: string; accountName: string; branch: string | null; last4: string; matches: boolean | null } | null;
   settings: { bankName: string; accountName: string; last4: string } | null;
   openReceivable: number | null;
   checks: PayoutCheck[];
@@ -369,6 +371,8 @@ export interface PayoutDetail {
     canMarkManual: boolean;
     /** "Batalkan tolakan": a copy the owner rejected, while its payout id is still rejected. */
     canUnreject: boolean;
+    /** "Baca ulang email": a needs_review or manual row whose raw email is still stored. */
+    canReparse: boolean;
   };
   /** The owner's rejection of this payout id ("Tolak"), while it stands. */
   rejection: { reason: string; at: Date } | null;
@@ -478,7 +482,7 @@ export async function getMidtransPayoutDetail(id: string, db: Database = default
     : [];
 
   const destination =
-    row.destBankName !== null && row.destAccountName !== null && row.destBranch !== null && row.destAccountLast4 !== null
+    row.destBankName !== null && row.destAccountName !== null && row.destAccountLast4 !== null
       ? {
           bankName: row.destBankName,
           accountName: row.destAccountName,
@@ -533,6 +537,7 @@ export async function getMidtransPayoutDetail(id: string, db: Database = default
       canReject: !hasActiveJournal && (row.status === "pending" || row.status === "needs_review"),
       canMarkManual: payoutId !== null && !hasActiveJournal && (row.status === "needs_review" || row.status === "pending" || row.status === "approved" || row.status === "voided"),
       canUnreject: payoutId !== null && row.status === "duplicate" && row.rejectReason === "owner_rejected" && rejection !== undefined,
+      canReparse: row.hasRaw && (row.status === "needs_review" || row.status === "manual") && rejection === undefined,
     },
     rejection: rejection ?? null,
   };
