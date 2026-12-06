@@ -31,6 +31,9 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/api/auth") ||
     pathname.startsWith("/api/test") ||
     pathname === "/api/health" ||
+    // The Cloudflare Email Worker's Midtrans payout ingest (docs/plans/midtrans-payout-email.md §3.3). Exact
+    // path, never a prefix: the route's HMAC + timestamp check is its authorization, not a staff session.
+    pathname === "/api/inbound/midtrans-payout-email" ||
     pathname.startsWith("/logos/")
   ) {
     return NextResponse.next();

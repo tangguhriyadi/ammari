@@ -13,7 +13,7 @@ import type { DNSResolver } from "mailauth";
 import { getBooksStart } from "../books-start";
 import { inReadCommitted, type Database, type Tx } from "../ledger-write";
 import { parseMidtransPayoutEmail, type MidtransPayoutFields } from "./parse";
-import { verifyMidtransPayoutEmail, type MidtransPayoutRejectReason } from "./verify";
+import { isMidtransDomain, verifyMidtransPayoutEmail, type MidtransPayoutRejectReason } from "./verify";
 
 // Ingest of one Midtrans "Payout Request" email (docs/plans/midtrans-payout-email.md §3.3 steps 5–6, §5.2, §5.4,
 // §7), shared by the Worker endpoint and the "Unggah email (.eml)" upload (Session 3/5). verify → parse →
@@ -45,6 +45,29 @@ export interface IngestMidtransPayoutInput {
   /** Test seam: a stubbed DNS resolver. */
   resolver?: DNSResolver;
   now?: Date;
+  /** Overall limit on verification (every DKIM key lookup included, §3.3 carry-over). Past it the call throws
+   * MidtransPayoutVerifyTimeoutError and stores nothing; the caller answers with a retryable error. Unset: no
+   * overall limit (the default resolver still times out each lookup). */
+  verifyTimeoutMs?: number;
+  /** Called once with the verdict, after verification and before anything is stored. A throw stops the ingest
+   * with nothing stored and propagates (the endpoint's per-verdict rate limit, so junk that fails DKIM never
+   * spends the budget of authenticated emails). */
+  admit?: (verdict: MidtransPayoutAdmissionVerdict) => Promise<void>;
+}
+
+/** "authenticated": a Midtrans signature verified (fresh or dkim_expired), whatever the later rules say.
+ * "rejected": no acceptable Midtrans signature at all (junk). */
+export type MidtransPayoutAdmissionVerdict = "authenticated" | "rejected";
+
+/** Verification did not finish within `verifyTimeoutMs`. Not a verdict: nothing is stored and the same bytes
+ * can be sent again. */
+export class MidtransPayoutVerifyTimeoutError extends Error {
+  readonly code = "verify_timeout";
+  readonly retryable = true;
+  constructor(timeoutMs: number) {
+    super(`Midtrans payout email verification did not finish within ${timeoutMs} ms; retry later`);
+    this.name = "MidtransPayoutVerifyTimeoutError";
+  }
 }
 
 export type MidtransPayoutDuplicateReason = "same_email" | "payout_duplicate" | "payout_conflict";
@@ -70,12 +93,28 @@ export async function ingestMidtransPayoutEmail(db: Database, input: IngestMidtr
   }
   const now = input.now ?? new Date();
   const booksStart = await getBooksStart(db);
-  const verified = await verifyMidtransPayoutEmail(input.raw, { resolver: input.resolver, now, booksStart });
+  const verified = await withDeadline(verifyMidtransPayoutEmail(input.raw, { resolver: input.resolver, now, booksStart }), input.verifyTimeoutMs);
+  const rawSha256 = createHash("sha256").update(verified.message).digest("hex");
+
+  // The identical bytes again (a replay, a sender retry after a lost answer) are answered as a duplicate before
+  // the rate limit is charged, so replaying one genuine email can never spend the budget of the next one. This
+  // read only skips the charge: the insert below stays atomic (ON CONFLICT) and handles a concurrent first copy.
+  const [existing] = await db
+    .select({ id: midtransPayoutEmails.id, status: midtransPayoutEmails.status, payoutId: midtransPayoutEmails.payoutId })
+    .from(midtransPayoutEmails)
+    .where(eq(midtransPayoutEmails.rawSha256, rawSha256));
+  if (existing) {
+    return { status: "duplicate", reason: "same_email", id: null, existingId: existing.id, existingStatus: existing.status, payoutId: existing.payoutId };
+  }
+
+  // "rejected" is only junk without any acceptable Midtrans signature; a genuine Midtrans email that fails a later
+  // rule (From/Subject/Date) is charged like an authenticated one, so junk can never lock it out.
+  await input.admit?.(verified.kind === "rejected" && verified.dkimDomain === null ? "rejected" : "authenticated");
 
   const base: NewRow = {
     ingestRoute: input.route,
     uploadedByStaffUserId: uploadedBy,
-    rawSha256: createHash("sha256").update(verified.message).digest("hex"),
+    rawSha256,
     rawMime: verified.message,
     authDetails: verified.authDetails,
     dkimDomain: verified.dkimDomain,
@@ -84,8 +123,13 @@ export async function ingestMidtransPayoutEmail(db: Database, input: IngestMidtr
   };
 
   if (verified.kind === "rejected") {
-    // Never parsed (§4.2: a rejected row's fields are not computed).
-    const row: NewRow = { ...base, status: "rejected", rejectReason: verified.reason };
+    // Never parsed (§4.2: a rejected row's fields are not computed). With no Midtrans-domain DKIM signature at all
+    // (dkim_missing, dkim_wrong_domain) the bytes are anyone's junk and are not kept (§9.3): the row holds only
+    // raw_sha256 (idempotency), the reason and the allowlisted auth_details, and is stored as already purged.
+    // When a d=…midtrans.com signature is present but failed (a key rotation, a body changed in forwarding), or
+    // passed and a later rule failed, the bytes are kept for 90 days so the owner can diagnose it.
+    const junk = !verified.authDetails.dkim.some((entry) => entry.domain !== null && isMidtransDomain(entry.domain));
+    const row: NewRow = { ...base, status: "rejected", rejectReason: verified.reason, ...(junk ? { rawMime: null, rawPurgedAt: now } : {}) };
     return inReadCommitted(db, async (tx) => {
       const id = await insertIgnoringConflicts(tx, row);
       if (id !== null) return { status: "rejected", id, reason: verified.reason };
@@ -149,6 +193,21 @@ export async function ingestMidtransPayoutEmail(db: Database, input: IngestMidtr
     }
     return { status: "duplicate", id: duplicateId, reason, existingId: live.id, payoutId };
   });
+}
+
+/** Races `promise` against a timer. The losing verification keeps running in the background until its own DNS
+ * timeouts end; its result is dropped (Promise.race keeps a handler on it, so a late rejection is not unhandled). */
+async function withDeadline<T>(promise: Promise<T>, timeoutMs: number | undefined): Promise<T> {
+  if (timeoutMs === undefined) return promise;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new MidtransPayoutVerifyTimeoutError(timeoutMs)), timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** INSERT … ON CONFLICT DO NOTHING RETURNING id, with no conflict target: it covers both raw_sha256 and the

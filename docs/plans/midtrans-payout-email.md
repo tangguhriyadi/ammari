@@ -1,11 +1,12 @@
 # Plan: automatic journal for Midtrans payouts, from the "Payout Request" email
 
-Status (2026-12-03): **approved, nothing built yet.** Policy is **D-28, DIPUTUSKAN (owner, 3 Dec
+Status (2026-12-06): **approved; Sessions 1–3 built** (migrations 0071/0072, verify/parse/ingest, the inbound
+endpoint and the Email Worker). Sessions 4–6 to do. Policy is **D-28, DIPUTUSKAN (owner, 3 Dec
 2026, all choices as written)** in
 [accounting-decisions.md](accounting-decisions.md#28-pencairan-midtrans-dari-email-payout-request--diputuskan-3-desember-2026).
 Until W2 ships, D-28 supersedes D-8's timing for the Midtrans fee: the fee is booked on the payout date
 from the email (§6.3). Runbook R0 is done: Midtrans signs with `d=reporting.mp.midtrans.com` (§4.2),
-and its signatures carry an `x=` expiry (R0 addendum, 5 Dec 2026), handled in §4.3.
+and its signatures carry an `x=` expiry **only 2 hours** after `t=` (R0 addendum, 5–6 Dec 2026), handled in §4.3.
 Ledger context: [accounting.md](accounting.md) §4.2 (W1, W2, W4, W5), §6.3 check 3a.
 
 Goal: every Midtrans payout lands in the books **without anyone typing a journal**, driven by the
@@ -140,19 +141,32 @@ when forwarding breaks, and an easy way to load old payouts.
        not parse deeper. The app decides.
 
      Candidates are POSTed (step 3). Everything else is forwarded unchanged to `OWNER_FORWARD_TO`,
-     with an added `X-Ammari-Payout-Worker: forwarded`.
+     with an added `X-Ammari-Payout-Worker: forwarded`. As built, "ends in `@midtrans.com`" also accepts a
+     subdomain (`@reporting.mp.midtrans.com`) on a label boundary; it is only a routing hint, and it keeps the
+     loop guard (step 5) wide.
   3. **POST:**
      - Body: the raw bytes, `Content-Type: message/rfc822`, `Content-Length`.
      - `X-Ammari-Timestamp: <unix seconds>`.
      - `X-Ammari-Signature: v1=<hex HMAC-SHA256(key, timestamp + "." + hex SHA-256(body))>`.
 
-     A 10 s timeout, **one** retry after 2 s on a network error or 5xx.
-  4. **Endpoint result:**
+     A 10 s timeout, **one** retry after 2 s on a network error, timeout or 5xx. Nothing is queued or
+     deferred anywhere on the path (§4.3: the signature is valid for 2 hours).
+  4. **Endpoint result** (Session 3, checked against Cloudflare's Email Workers docs, 6 Dec 2026:
+     `setReject()` answers the sending server with a **permanent 5xx**; an error that propagates out of
+     `email()` answers with a **temporary 4xx**, and the sender retries on its own schedule):
      - `2xx` → done. This includes "stored as rejected" and "duplicate", because both were
        received.
-     - `4xx`/`5xx`/timeout after the retry → `message.setReject("Ammari payout ingest failed: <status>")`.
-       Gmail returns a bounce to the owner's inbox. That bounce is the alert, and the fix is
-       "Unggah email (.eml)".
+     - **Retryable** — `5xx` or network error/timeout after the retry, or `429`/`408`/`425`/`403`/`404`/`3xx`
+       (rate limit; a WAF challenge, deploy or route window; no in-Worker retry) → the Worker **throws** (`TemporaryDeliveryError`), so Cloudflare answers 4xx and Gmail
+       retries the forward later. A retry that arrives after the signature's `x=` is stored as
+       `dkim_expired` (*Perlu dicek*, §4.3), never lost. If Gmail gives up, it bounces to the owner's
+       inbox, and the fix is "Unggah email (.eml)". No fallback forward to Gmail is needed: the temporary
+       failure is supported, and the original stays in the owner's Gmail anyway.
+     - **Permanent** — `400`, `401`, `411`, `413` only → `message.setReject("Ammari payout
+       ingest failed: <status>")`. Gmail returns a bounce to the owner's inbox. That bounce is the alert
+       (a key or size problem to look at), and the fix is "Unggah email (.eml)".
+     - A failed `forward()` (non-candidates) and a Worker with a missing secret/var also throw (temporary),
+       so nothing is dropped while the configuration is fixed.
   5. **Loop guard:** a message whose `From` is `@midtrans.com` is **never** forwarded to Gmail. The
      Gmail filter would forward it straight back, forever. The same applies to a message that
      already carries `X-Ammari-Payout-Worker` (rejected instead).
@@ -166,36 +180,57 @@ each one fails closed:
 
 1. **Feature switch:** `MIDTRANS_PAYOUT_EMAIL_HMAC_KEY` empty or missing → `503`. This follows the
    pattern of the cron secret in deploy-prod.md §3.4, so nothing happens in an environment that has
-   no key.
-2. **Size:** `Content-Length` is required and must be ≤ 524 288. The body is read with a hard cap
-   that aborts at the limit, so a missing or lying `Content-Length` cannot get around it. Over the
-   cap → `413`.
+   no key. The key is the secret's text, trimmed, on both sides; shorter than 32 characters → `503`
+   too (48 random bytes in base64 are 64).
+2. **Size:** `Content-Length` is required (missing → `411`) and must be ≤ 524 288. The body is read
+   with a hard cap that aborts at the limit, so a missing or lying `Content-Length` cannot get around
+   it. Over the cap → `413` (verify's own oversize `RangeError` maps to `413` too). A body shorter or
+   longer than its `Content-Length` → `400`.
 3. **HMAC:**
    - `X-Ammari-Timestamp` must be within **±300 s** of server time, else `401`.
    - Recompute the signature over the bytes actually read and compare with
      `crypto.timingSafeEqual`, else `401`.
    - Nothing is stored for a `401`. Only a counter and a log line without the body.
-4. **Rate limit:** at most **30 accepted requests per rolling hour**, endpoint-wide (a payout email
-   comes about once a day), else `429`. It uses the same fixed-window table pattern as
-   `packages/db/src/schema/auth-throttle.ts`, with a new key `inbound:midtrans_payout`. Invalid HMAC
-   requests count in a separate window and never consume the accepted budget.
+4. **Verify with a deadline, then rate limit per verdict** (Session 3, carry-overs from the Session 2
+   review):
+   - Verification (§4, every DKIM key lookup included) has an overall limit of **6 s**, below the
+     Worker's 10 s timeout. Past it → `503` (retryable), nothing stored. A temporary DNS failure
+     (`MidtransPayoutTemporaryError`) is `503` too.
+   - Identical bytes already stored are answered `duplicate` **before** any charge, so replaying one
+     genuine email never spends the budget of the next.
+   - The rate limit is charged **after** the verdict and before anything is stored, in separate
+     rolling-hour buckets of `auth_ip_throttle` (its `ip` column holds the key):
+     `inbound:midtrans_payout:authenticated` (any valid Midtrans signature, fresh or `dkim_expired`, even if
+     From/Subject/Date then fail) at most **30**, `inbound:midtrans_payout:rejected` (no valid Midtrans
+     signature: junk) at most **60**. Over → `429`, nothing stored. The charge is atomic (per-key advisory
+     lock + `INSERT … SELECT … WHERE count < max RETURNING`) and writes only when admitted, so a flood
+     past the limit neither keeps the window full nor adds rows. Spoofed junk sent to
+     `payout@in.ammari.id` can never spend the budget of genuine Midtrans mail.
+   - Invalid HMAC requests are only counted in `inbound:midtrans_payout:unauthorized` (log line) and
+     never touch either email bucket.
 5. **Idempotency:** `raw_sha256` = SHA-256 of the **message used** (§4.2: the top-level message, or
    the attached original). It goes through `INSERT … ON CONFLICT (raw_sha256) DO NOTHING RETURNING id`.
    A replay inside the window, or the same email arriving twice, returns `200 {status:"duplicate"}`
    and creates no new row.
 6. **Verify (§4), parse (§5), store (§7)** in one transaction. Returns `200 {status}`, where status is
    `rejected | needs_review | pending | manual | duplicate`. The response carries no parsed values.
-7. **After commit:** the endpoint triggers a posting run scoped to the W12 source (the same
+7. **After commit** (deferred to Session 4, where rule W12 is built; until then a `pending` row waits
+   for the runner): the endpoint triggers a posting run scoped to the W12 source (the same
    `runPosting` entry the "Posting sekarang" button uses, limited to `midtrans_payout`). If the run
    fails, the row stays `pending` and the next cron run picks it up. Ingest never fails because of
    posting.
 
+Built as `apps/admin/src/lib/inbound/midtrans-payout-email.ts` (handler, tested in the same folder) and a
+thin `route.ts`. Answers are `{status}` or `{error: <generic code>}` with `Cache-Control: no-store`; logs
+carry outcome, HTTP status, byte size, row id, payout id and codes only.
+
 **Proxy:** `apps/admin/src/proxy.ts` must let `/api/inbound/midtrans-payout-email` through without a
 staff session. The HMAC check in the route is the authorization, the same way `/api/test` works there.
 The path is exact and is not a prefix. **Caddy:** admin is already Cloudflare-only with Authenticated
-Origin Pulls, and the Worker's `fetch` goes through Cloudflare, so nothing changes. Session 3 checks
-that Cloudflare's WAF/Bot Fight does not challenge a Worker subrequest. If it does, add a WAF skip
-rule for this exact path, method POST.
+Origin Pulls, and the Worker's `fetch` goes through Cloudflare, so nothing changes. Whether Cloudflare's
+WAF/Bot Fight challenges the Worker subrequest can only be seen live (no agent touches Cloudflare):
+it is checked in R5. A challenge shows as a `403` (permanent bounce) in the Worker log; then add a WAF
+skip rule for this exact path, method POST.
 
 The upload path (`"Unggah email (.eml)"`) is a server action that requires `accounting.manage`, with
 the same 512 KiB cap. It calls the same verify → parse → store function, with
@@ -291,7 +326,8 @@ computed, and they are **never** posted, approved or marked manual. They are lis
 
 ### 4.3 Expired signatures (`x=`), added 5 Dec 2026
 
-Midtrans signs with an `x=` (signature expiration) tag (R0 addendum). Once `x=` has passed, mailauth
+Midtrans signs with an `x=` (signature expiration) tag **2 hours after `t=`** (R0 addendum: `t=2026-11-19T21:12:01Z`,
+`x=2026-11-19T23:12:01Z` on the 20 Nov email). Once `x=` has passed, mailauth
 reports the otherwise valid signature as `neutral` with the reason `expired`. Any email that reaches us
 after the window, or is uploaded or forwarded as an attachment later, would otherwise be `dkim_fail`.
 
@@ -720,7 +756,13 @@ through the existing posting-issue count (no separate widget).
 - **Raw MIME of an email linked to a posted journal or coverage** (`approved`, posted `pending`,
   `manual`, `voided`): kept **10 years**. It is the bukti for the journal (UU KUP Pasal 28 ayat 11),
   so it is never purged by the job.
-- **`rejected` and `duplicate`:** the raw MIME is nulled after **90 days** by the existing daily
+- **`rejected` with no Midtrans-domain DKIM signature at all** (`dkim_missing`, `dkim_wrong_domain`;
+  Session 3): the raw MIME is **never stored**. A `d=…midtrans.com` signature that is present but fails
+  (a rotated key, a body changed in forwarding) keeps its bytes under the 90-day rule below. The row keeps `raw_sha256` (idempotency), the reason code and the allowlisted
+  `auth_details`, and is written as already purged (`raw_mime` null, `raw_purged_at` = receipt). Such bytes
+  are anyone's junk, and the owner's Gmail still holds any genuine original.
+- **Other `rejected` (a valid Midtrans signature, then From/Subject/Date failed) and `duplicate`:** the raw
+  MIME is nulled after **90 days** by the existing daily
   retention job (`apps/web/src/app/api/internal/retention`, a new step: `UPDATE … SET raw_mime =
   null, raw_purged_at = now() WHERE status IN ('rejected','duplicate') AND received_at < now() -
   interval '90 days' AND raw_mime IS NOT NULL`). The rows and codes stay.
@@ -774,9 +816,14 @@ the account name.
     looked up for non-Midtrans domains.
 - **Consequence:** §4.3. An expired but otherwise valid Midtrans signature is re-verified as of its
   `t=` and held as *Perlu dicek* (`dkim_expired`). It is never rejected and never auto-posted.
-- **Not yet confirmed:** the exact `x=` window. Rerun `--diagnose` and record its `t=`/`x=` window
-  line here. If it is shorter than the Gmail → Worker delay, every live email will arrive expired and
-  need "Bukukan setelah dicek". Decide then whether to accept that or widen the rule.
+- **Window confirmed (6 Dec 2026): 2 hours.** The 20 Nov email carries `t=2026-11-19T21:12:01Z`,
+  `x=2026-11-19T23:12:01Z`. Gmail's filter forward normally reaches the endpoint within seconds, so a live
+  email arrives fresh. Design consequences (Session 3):
+  - Gmail → Worker → endpoint never queues or delays (one 2 s in-Worker retry at most); the endpoint
+    verifies and stores within the request or answers an error.
+  - A retryable failure makes the Worker fail the delivery **temporarily** (§3.2 step 4), so Gmail retries;
+    anything that arrives after `x=` (a late retry, an upload, a forward-as-attachment) is stored as
+    `dkim_expired` (*Perlu dicek*), never lost and never auto-posted.
 
 **R1. Email Routing on `in.ammari.id`.**
 
@@ -861,7 +908,7 @@ listed reviewers, one session per conversation, and the owner commits.
 |---|---|---|---|---|
 | 1 | **Opus** | Migration: the 4 tables, CHECKs, partial uniques, coverage-link trigger, `journal_entries` guard trigger, seed of P784240377 (links only on exact match). Drizzle schema in `packages/db/src/schema/midtrans-payouts.ts`. `db:generate`, then **read the SQL**. | `packages/db/test/midtrans-payouts.test.ts` against `ammari_e2e`/scratch DB: uniques, CHECKs, trigger blocks a covered insert, seed idempotent, seed links nothing on mismatched JU rows. | database-reviewer, typescript-reviewer |
 | 2 | **Opus** | `packages/accounting/src/midtrans-payout/`: `verify.ts` (server-only, mailauth, the §4.2 rules, wrapped-message pick), `parse.ts` (§5, TDD), `ingest.ts` (verify → parse → coverage → store, one transaction). Fixtures: **synthetic** emails modelled on the real layout (fake name/digits), signed with a test DKIM key served by a stubbed resolver. The real `.eml` is never in the repo. Owner-run local check against R0's file: a script that prints only `dkim pass/fail`, `parse ok/problems`, and the payout id. | `pnpm --filter @ammari/accounting test -- midtrans-payout` (parse: every label missing/extra/duplicated, negative on gross, unmasked number, `Rp 1.234,50`; verify: `d=reporting.mp.midtrans.com` passes, foreign or look-alike `d=` → `dkim_wrong_domain`, l= tag, sha1, unsigned date, wrapped vs inline forward; ingest: duplicate, conflict, covered → manual) | typescript-reviewer, security-reviewer, silent-failure-hunter |
-| 3 | **Opus** | Endpoint route + proxy exemption + throttle key + Worker (`infra/cloudflare/payout-email-worker`, its own vitest with a fake `ForwardableEmailMessage`). | `pnpm --filter @ammari/admin test -- inbound/midtrans-payout-email` (503 without key, 401 bad/old signature, 413, 429, duplicate replay, body never logged), `pnpm --filter payout-email-worker test` (candidate routing, loop guard, setReject on failure, size cap) | security-reviewer, typescript-reviewer, silent-failure-hunter |
+| 3 ✅ | **Opus** | Endpoint route + proxy exemption + throttle key + Worker (`infra/cloudflare/payout-email-worker`, its own vitest with a fake `ForwardableEmailMessage`). | `pnpm --filter @ammari/admin test -- inbound/midtrans-payout-email` (503 without key, 401 bad/old signature, 413, 429, duplicate replay, body never logged), `pnpm --filter payout-email-worker test` (candidate routing, loop guard, setReject on failure, size cap) | security-reviewer, typescript-reviewer, silent-failure-hunter |
 | 4 | **Opus** | Rule W12 v1 + loader (open 1-1301 SQL) + `defaultPostingSources` + issue codes + close warnings; the loader and rule call `midtransPayoutPostingEligibility` first (§6.1 Eligibility: `dkim_expired` posts only when approved by the owner); delete `midtransSettlementRule`; accounting.md §4.2 W5/W12 rows and §6.3 check 3a text. | `packages/accounting/test/midtrans-payout-rule.test.ts` (c1 to c8, rounding edges, remainder, refund hold, void → reversal, closed month → first open month), `apps/admin/src/lib/accounting/midtrans-payout.test.ts` (DB: covered never posts even with a forced snapshot; a `dkim_expired` row never posts unless approved; P784240377 replay posts nothing; ledger balances unchanged) | database-reviewer, typescript-reviewer |
 | 5 | **Sonnet** | Admin UI: list (CardList + TableContainer), detail, the four actions, upload, settings, journal-detail "Tandai menutup payout Midtrans", nav entry, Indonesian issue texts. | One e2e spec `apps/admin/e2e/midtrans-payouts.spec.ts` at **390 and 1280** (tabs, detail, approve with remainder, mark manual, permission denied for view-only). Action unit tests for permission + refusal paths. | react-reviewer, typescript-reviewer, security-reviewer |
 | 6 | **Sonnet** | Docs: runbook into `docs/deploy-prod.md` (new §), `docs/deploy.md` env var line, `.env.example` key (empty), this plan's status. | none (docs) | — |
@@ -875,7 +922,7 @@ listed reviewers, one session per conversation, and the owner commits.
 | **Midtrans changes the email template** | Parse fails | Strict parser → *Perlu dicek* with codes and nothing posted. The owner marks it manual or uploads after a parser fix. Never a guess. |
 | **Midtrans changes its DKIM domain or signing ESP** | Every email lands in *Ditolak* (`dkim_*`) | It shows in the list, and the 1-1301 aging warning catches it at close. A fix is a code change to the allowed domain list, after the owner confirms with *Show original*. |
 | **Gmail stops forwarding** (filter deleted, forwarding disabled, account security change) | Nothing arrives, silently | "Email terakhir diterima" on the page, and the close warning **"Payout Midtrans belum masuk"** from 1-1301 aging (§9.5). The fix is "Unggah email (.eml)". |
-| **Endpoint or VPS down when mail arrives** | Worker gets an error | The Worker rejects, Gmail bounces to the owner's inbox (visible), and the owner re-sends with forward-as-attachment or upload. |
+| **Endpoint or VPS down when mail arrives** | Worker gets an error | The Worker fails the delivery temporarily (4xx) and Gmail retries; a retry after the 2-hour `x=` lands as `dkim_expired` (*Perlu dicek*). If Gmail gives up, it bounces to the owner's inbox (visible), and the owner re-sends by upload. |
 | **Test or payment-link money hidden inside gross ≤ open** | 1-1301 understated until a later payout | Accepted (§6.2). The aging warning surfaces the gap, and the accountant corrects it by manual journal. |
 | **Payout mixes orders before and after W2's switch** | MDR double or missing | The switch is allowed only at an open 1-1301 of 0 (§6.3). |
 | **Hand journal and W12 both book the same payout** | Double bank inflow | Coverage + DB trigger. Marking manual is refused while W12 is active. The P784240377 seed. Remaining case: the owner books a *new* payout by hand **and** the email posts. Process rule from go-live (R6): Midtrans payouts are never booked by hand. If one is, mark it with "Tandai menutup payout Midtrans" before the email arrives; afterwards, "Batalkan pembukuan" on one of the two. |

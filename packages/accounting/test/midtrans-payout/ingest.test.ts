@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, test } from "vitest";
 import { midtransPayoutCoverage, midtransPayoutEmails } from "@ammari/db/schema";
 import { insertStaffUser } from "@ammari/db/test-fixtures";
 import { withRollback, type TestTx } from "@ammari/db/test-utils";
-import { ingestMidtransPayoutEmail, type IngestMidtransPayoutResult } from "../../src/midtrans-payout/ingest";
+import { ingestMidtransPayoutEmail, MidtransPayoutVerifyTimeoutError, type IngestMidtransPayoutResult } from "../../src/midtrans-payout/ingest";
 import { MidtransPayoutTemporaryError } from "../../src/midtrans-payout/verify";
 import type { Database } from "../../src/ledger-write";
 import {
@@ -127,6 +127,31 @@ describe("ingestMidtransPayoutEmail: new emails", () => {
       expect(result).toMatchObject({ status: "rejected", reason: "dkim_missing" });
       const row = await rowById(tx, result.status === "rejected" ? result.id : "");
       expect(row).toMatchObject({ status: "rejected", rejectReason: "dkim_missing", payoutId: null, grossSen: null, emailDate: null, rawSha256: sha256(raw) });
+      // No acceptable Midtrans signature: the bytes are junk and are never kept (stored as already purged).
+      expect(row.rawMime).toBeNull();
+      expect(row.rawPurgedAt).toEqual(NOW);
+    });
+  });
+
+  test("a failed Midtrans-domain signature (e.g. a rotated key) keeps its bytes for diagnosis", async () => {
+    await withRollback(async (tx) => {
+      const raw = await payoutEmail({ payoutId: freshPayoutId() });
+      const result = await ingest(tx, raw, { resolver: stubResolver({ [keyName()]: generateTestKey() }) });
+      expect(result).toMatchObject({ status: "rejected", reason: "dkim_fail" });
+      const row = await rowById(tx, result.status === "rejected" ? result.id : "");
+      expect(row.rawMime?.equals(raw)).toBe(true);
+      expect(row.rawPurgedAt).toBeNull();
+    });
+  });
+
+  test("a rejection after a valid Midtrans signature keeps its bytes (from_mismatch)", async () => {
+    await withRollback(async (tx) => {
+      const raw = await payoutEmail({ from: "Midtrans <someone@midtrans.com>" });
+      const result = await ingest(tx, raw);
+      expect(result).toMatchObject({ status: "rejected", reason: "from_mismatch" });
+      const row = await rowById(tx, result.status === "rejected" ? result.id : "");
+      expect(row.rawMime?.equals(raw)).toBe(true);
+      expect(row.rawPurgedAt).toBeNull();
     });
   });
 
@@ -297,6 +322,55 @@ describe("ingestMidtransPayoutEmail: temporary verification failures are retryab
       expect(await tx.select().from(midtransPayoutEmails).where(eq(midtransPayoutEmails.rawSha256, sha256(raw)))).toHaveLength(0);
 
       expect(await ingest(tx, raw)).toMatchObject({ status: "pending", payoutId });
+    });
+  });
+
+  test("verification past verifyTimeoutMs throws MidtransPayoutVerifyTimeoutError and stores nothing", async () => {
+    await withRollback(async (tx) => {
+      const raw = await payoutEmail({ payoutId: freshPayoutId() });
+      const hanging = () => new Promise<string[][]>(() => {});
+      await expect(
+        ingestMidtransPayoutEmail(tx as Database, { raw, route: "email_worker", resolver: hanging, now: NOW, verifyTimeoutMs: 50 }),
+      ).rejects.toBeInstanceOf(MidtransPayoutVerifyTimeoutError);
+      expect(await tx.select().from(midtransPayoutEmails).where(eq(midtransPayoutEmails.rawSha256, sha256(raw)))).toHaveLength(0);
+    });
+  });
+
+  test("admit sees the verdict before anything is stored; a throw stores nothing", async () => {
+    await withRollback(async (tx) => {
+      const verdicts: string[] = [];
+      const refuse = async (verdict: string) => {
+        verdicts.push(verdict);
+        throw new Error("throttled");
+      };
+      const good = await payoutEmail({ payoutId: freshPayoutId() });
+      const junk = Buffer.from(buildPayoutMime());
+      for (const raw of [good, junk]) {
+        await expect(
+          ingestMidtransPayoutEmail(tx as Database, { raw, route: "email_worker", resolver: goodResolver(), now: NOW, admit: refuse }),
+        ).rejects.toThrow("throttled");
+        expect(await tx.select().from(midtransPayoutEmails).where(eq(midtransPayoutEmails.rawSha256, sha256(raw)))).toHaveLength(0);
+      }
+      expect(verdicts).toEqual(["authenticated", "rejected"]);
+    });
+  });
+
+  test("identical bytes already stored: duplicate without calling admit (a replay never spends the budget)", async () => {
+    await withRollback(async (tx) => {
+      const raw = await payoutEmail({ payoutId: freshPayoutId() });
+      expect(await ingest(tx, raw)).toMatchObject({ status: "pending" });
+      let admitted = 0;
+      const result = await ingestMidtransPayoutEmail(tx as Database, {
+        raw,
+        route: "email_worker",
+        resolver: goodResolver(),
+        now: NOW,
+        admit: async () => {
+          admitted++;
+        },
+      });
+      expect(result).toMatchObject({ status: "duplicate", reason: "same_email" });
+      expect(admitted).toBe(0);
     });
   });
 

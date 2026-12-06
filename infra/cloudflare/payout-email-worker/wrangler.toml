@@ -1,0 +1,13 @@
+# Cloudflare Email Worker for Midtrans payout emails (docs/plans/midtrans-payout-email.md §3.2, runbook R2).
+# Deployed by the owner with `npx wrangler deploy`; never part of the app deploy pipeline.
+# Secrets (never in this file): `wrangler secret put PAYOUT_HMAC_KEY` and `wrangler secret put OWNER_FORWARD_TO`.
+name = "ammari-payout-email"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+[vars]
+INGEST_URL = "https://admin.ammari.id/api/inbound/midtrans-payout-email"
+
+[observability]
+enabled = true

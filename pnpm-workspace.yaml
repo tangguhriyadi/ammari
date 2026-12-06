@@ -1,6 +1,9 @@
 packages:
   - "apps/*"
   - "packages/*"
+  # The Cloudflare Email Worker (docs/plans/midtrans-payout-email.md §3.2): its own tests, deployed by the owner
+  # with wrangler, never part of the app deploy pipeline.
+  - "infra/cloudflare/*"
 
 # pnpm blocks dependency install/postinstall scripts by default. Only allow the
 # packages below to run them — each needs to download/compile a native binary
