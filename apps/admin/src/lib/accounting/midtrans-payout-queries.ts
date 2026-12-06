@@ -21,6 +21,7 @@ import {
   midtransPayoutCoverage,
   midtransPayoutCoverageJournals,
   midtransPayoutEmails,
+  midtransPayoutRejections,
   midtransPayoutSettings,
   orders,
   postingIssues,
@@ -243,6 +244,9 @@ export function payoutChecks(snapshot: MidtransPayoutSnapshot, context: Paramete
   return (Object.keys(CHECK_LABELS) as PayoutCheck["id"][]).map((id): PayoutCheck => {
     const check = (state: PayoutCheckState, reason: string | null = null) => ({ id, label: CHECK_LABELS[id], state, reason });
     if (id === "c8") return accountIssue ? check("fail", reasonOf(accountIssue.issueCode, accountIssue.details)) : check("pass");
+    // Not re-checked once booked (rules/midtrans-payout.ts decision 3): a later change of the settings never flags it.
+    if (id === "c4" && snapshot.hasActiveJournal) return check("skipped", "Sudah dibukukan, tidak diperiksa lagi.");
+    if (id === "c4" && snapshot.covered) return check("skipped", "Sudah dicatat manual, tidak diperiksa.");
     if (id === "c6") {
       if (snapshot.hasActiveJournal) return check("skipped", "Sudah dibukukan, tidak diperiksa lagi.");
       if (grossSen % 100 !== 0 || refundSen % 100 !== 0) return check("skipped", "Tidak bisa diperiksa: jumlahnya memuat sen.");
@@ -300,7 +304,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   upload_email: "Email diunggah",
   approve: "Disetujui lewat Bukukan setelah dicek",
   void: "Pembukuan dibatalkan",
-  reject: "Ditolak",
+  reject: "Ditolak (ID payout)",
+  unreject: "Tolakan dibatalkan",
   mark_manual: "Ditandai sudah dicatat manual",
   move_coverage_link: "Kaitan jurnal dipindah karena jurnalnya diubah",
   download_email: "Email asli diunduh",
@@ -362,7 +367,11 @@ export interface PayoutDetail {
     canVoid: boolean;
     canReject: boolean;
     canMarkManual: boolean;
+    /** "Batalkan tolakan": a copy the owner rejected, while its payout id is still rejected. */
+    canUnreject: boolean;
   };
+  /** The owner's rejection of this payout id ("Tolak"), while it stands. */
+  rejection: { reason: string; at: Date } | null;
 }
 
 export const PAYOUT_STATUS_LABELS: Record<MidtransPayoutEmailStatus, string> = {
@@ -439,6 +448,13 @@ export async function getMidtransPayoutDetail(id: string, db: Database = default
     if (covered) coverage = { ...covered, journals: (await coverageJournals(db, [payoutId])).get(payoutId) ?? [] };
   }
 
+  const [rejection] = payoutId
+    ? await db
+        .select({ reason: midtransPayoutRejections.reason, at: midtransPayoutRejections.rejectedAt })
+        .from(midtransPayoutRejections)
+        .where(eq(midtransPayoutRejections.payoutId, payoutId))
+    : [];
+
   const siblings = payoutId
     ? await db
         .select({ id: midtransPayoutEmails.id, status: midtransPayoutEmails.status, reason: midtransPayoutEmails.rejectReason, receivedAt: midtransPayoutEmails.receivedAt })
@@ -514,9 +530,11 @@ export async function getMidtransPayoutDetail(id: string, db: Database = default
     actions: {
       approval: midtransPayoutApprovalPlan(row, snapshot, context),
       canVoid: row.status === "approved" || (row.status === "pending" && hasActiveJournal),
-      canReject: !hasActiveJournal && (row.status === "pending" || row.status === "needs_review") && (payoutId !== null || !row.dkimExpired),
+      canReject: !hasActiveJournal && (row.status === "pending" || row.status === "needs_review"),
       canMarkManual: payoutId !== null && !hasActiveJournal && (row.status === "needs_review" || row.status === "pending" || row.status === "approved" || row.status === "voided"),
+      canUnreject: payoutId !== null && row.status === "duplicate" && row.rejectReason === "owner_rejected" && rejection !== undefined,
     },
+    rejection: rejection ?? null,
   };
 }
 

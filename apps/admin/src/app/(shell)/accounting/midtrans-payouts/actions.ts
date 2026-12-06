@@ -13,9 +13,11 @@ import {
   markMidtransPayoutManual,
   rejectMidtransPayout,
   saveMidtransPayoutSettings,
+  unrejectMidtransPayout,
   uploadMidtransPayoutEmail,
   voidMidtransPayout,
 } from "@/lib/accounting/midtrans-payout-review";
+import type { MidtransPayoutEmailStatus } from "@ammari/db/schema";
 import { uploadedFile } from "@/lib/supplier-payments/form-input";
 
 // Akuntansi › Payout Midtrans (docs/plans/midtrans-payout-email.md §8): every action needs accounting.view +
@@ -39,7 +41,13 @@ function invalid(error: z.ZodError): { ok: false; error: string } {
   return { ok: false, error: error.issues[0]?.message ?? INVALID };
 }
 
-const approveSchema = z.object({ emailId: id, note: text, remainderAccountCode: z.string().max(20).nullable(), expectedRemainder: z.number().int().min(0) });
+const approveSchema = z.object({
+  emailId: id,
+  note: text,
+  remainderAccountCode: z.string().max(20).nullable(),
+  expectedRemainder: z.number().int().min(0),
+  expectedWaived: z.array(z.string().max(60)).max(20),
+});
 
 /** "Bukukan setelah dicek". `booked` false: approved, and the next posting run books it. */
 export async function approvePayoutAction(input: z.input<typeof approveSchema>): Promise<ActionResult<{ booked: boolean }>> {
@@ -54,14 +62,16 @@ export async function approvePayoutAction(input: z.input<typeof approveSchema>):
 
 const reasonSchema = z.object({ emailId: id, reason: text });
 
-/** "Batalkan pembukuan". `booked` true: the reversal is still to be posted. */
-export async function voidPayoutAction(input: z.input<typeof reasonSchema>): Promise<ActionResult<{ booked: boolean }>> {
+/** "Batalkan pembukuan". The reversal is written in the same transaction as the void, so `reversed` is the real
+ * outcome: false with `hadJournal` true only when the runner's guard holds the journal (shown as "menunggu posting"). */
+export async function voidPayoutAction(input: z.input<typeof reasonSchema>): Promise<ActionResult<{ hadJournal: boolean; reversed: boolean }>> {
   const session = await requireAllPermissions(KEYS);
   const parsed = reasonSchema.safeParse(input);
   if (!parsed.success) return invalid(parsed.error);
   return runAction(async () => {
-    const { payoutId } = await voidMidtransPayout(parsed.data, session.staffUser.id);
-    return afterWrite(payoutId);
+    const { hadJournal, reversed } = await voidMidtransPayout(parsed.data, session.staffUser.id);
+    revalidateAdmin("/accounting");
+    return { hadJournal, reversed };
   });
 }
 
@@ -74,6 +84,17 @@ export async function rejectPayoutAction(input: z.input<typeof reasonSchema>): P
     const { payoutId } = await rejectMidtransPayout(parsed.data, session.staffUser.id);
     await afterWrite(payoutId);
     return undefined;
+  });
+}
+
+/** "Batalkan tolakan": lifts the rejection of the payout id; the copy goes back for review or posting when it can. */
+export async function unrejectPayoutAction(input: z.input<typeof reasonSchema>): Promise<ActionResult<{ restored: MidtransPayoutEmailStatus | null; booked: boolean }>> {
+  const session = await requireAllPermissions(KEYS);
+  const parsed = reasonSchema.safeParse(input);
+  if (!parsed.success) return invalid(parsed.error);
+  return runAction(async () => {
+    const { payoutId, restored } = await unrejectMidtransPayout(parsed.data, session.staffUser.id);
+    return { restored, ...(await afterWrite(payoutId)) };
   });
 }
 
@@ -116,6 +137,8 @@ export interface UploadPayoutOutcome {
   /** The stored row (for a repeat, the row stored the first time). */
   emailId: string;
   message: string;
+  /** How the page shows it: only a stored email is a success; a rejected one is an error, a repeat neutral. */
+  tone: "success" | "neutral" | "error";
 }
 
 /** "Unggah email (.eml)": the original message downloaded from Gmail, through the same ingest as the endpoint. */
@@ -132,17 +155,26 @@ export async function uploadPayoutEmailAction(formData: FormData): Promise<Actio
     revalidateAdmin("/accounting");
     switch (result.status) {
       case "rejected":
-        return { emailId: result.id, message: `Email ditolak. ${rejectReasonLabel(result.reason)}` };
+        return { emailId: result.id, message: `Email ditolak. ${rejectReasonLabel(result.reason)}`, tone: "error" };
       case "needs_review":
-        return { emailId: result.id, message: "Email tersimpan dan perlu dicek." };
+        return { emailId: result.id, message: "Email tersimpan dan perlu dicek.", tone: "success" };
       case "manual":
-        return { emailId: result.id, message: "Email tersimpan. Payout ini sudah dicatat manual, jadi tidak dibukukan." };
+        return { emailId: result.id, message: "Email tersimpan. Payout ini sudah dicatat manual, jadi tidak dibukukan.", tone: "success" };
       case "pending":
-        return { emailId: result.id, message: "Email tersimpan." };
+        return { emailId: result.id, message: "Email tersimpan.", tone: "success" };
       case "duplicate":
-        return result.reason === "same_email"
-          ? { emailId: result.existingId, message: "Duplikat: email ini sudah pernah diterima. Tidak ada baris baru." }
-          : { emailId: result.id, message: `Duplikat. ${rejectReasonLabel(result.reason)}` };
+        if (result.reason === "same_email") {
+          // A re-upload of an email stored as rejected is still a rejection, not a neutral repeat.
+          if (result.existingStatus === "rejected") return { emailId: result.existingId, message: "Email ini sudah pernah diterima dan ditolak. Tidak ada baris baru.", tone: "error" };
+          if (result.existingRejectReason === "owner_rejected") {
+            return { emailId: result.existingId, message: "Email ini sudah pernah diterima dan payoutnya ditolak, jadi tidak dibukukan. Pakai Batalkan tolakan bila keliru.", tone: "error" };
+          }
+          return { emailId: result.existingId, message: "Duplikat: email ini sudah pernah diterima. Tidak ada baris baru.", tone: "neutral" };
+        }
+        if (result.reason === "owner_rejected") {
+          return { emailId: result.id, message: "Email tersimpan di Ditolak: payout ini sudah ditolak, jadi tidak dibukukan. Pakai Batalkan tolakan bila keliru.", tone: "error" };
+        }
+        return { emailId: result.id, message: `Duplikat. ${rejectReasonLabel(result.reason)}`, tone: "neutral" };
     }
   });
 }

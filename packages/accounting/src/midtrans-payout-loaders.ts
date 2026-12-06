@@ -4,6 +4,7 @@ import { MIDTRANS_PAYOUT_LIVE_STATUSES, MIDTRANS_PAYOUT_SOURCE_TYPE, midtransPay
 import { getBooksStart } from "./books-start";
 import type { Database, Tx } from "./ledger-write";
 import { MIDTRANS_PAYOUT_EVENT, type MidtransPayoutDestinationSetting, type MidtransPayoutSnapshot } from "./rules/midtrans-payout";
+import { PAID_LIKE_STATUSES, PAYMENT_SOURCE_TYPE } from "./rules/sales";
 
 // Snapshot loader for rule W12 (docs/plans/midtrans-payout-email.md §6, §6.2). Read-only. Every live row for a
 // payout id (needs_review, pending, approved, manual, voided): the rule's eligibility gate (eligibility.ts) decides
@@ -14,7 +15,11 @@ import { MIDTRANS_PAYOUT_EVENT, type MidtransPayoutDestinationSetting, type Midt
 //   - open 1-1301 (§6.2): Σ debit − credit on the account holding system key `receivable.midtrans`, over ACTIVE
 //     journals (not reversed, not a reversal) in the main books (entry_date from the books start) dated on or before
 //     the email's Jakarta date, this payout's own W12 journals excluded;
-//   - coverage, a `payout_conflict` duplicate, other live rows, an active W12 journal for the key;
+//   - coverage, the owner's rejection (0074), a `payout_conflict` duplicate, other live rows, an active W12 journal
+//     for the key;
+//   - paid web payments (W1's paid states, rules/sales.ts PAID_LIKE) from the books start through the email's
+//     Jakarta date whose W1 journal (payment, id, paid) is not active: a remainder is never offered or posted while
+//     any exists (rules/midtrans-payout.ts decision 4);
 //   - the destination settings (one row or none).
 
 /** The per-payout advisory lock shared with ingest, the admin actions and the 0071/0073 triggers (§7). */
@@ -49,7 +54,10 @@ interface Row {
   conflict: boolean;
   other_live_rows: number;
   has_active_journal: boolean;
+  owner_rejected: boolean;
   open_receivable: string | number;
+  unposted_paid_count: number;
+  unposted_paid_amount: string | number;
 }
 
 function num(value: string | number | null): number | null {
@@ -61,6 +69,9 @@ function num(value: string | number | null): number | null {
 
 export async function loadMidtransPayoutSnapshots(db: Database, options: { payoutId?: string } = {}): Promise<MidtransPayoutSnapshot[]> {
   const booksStart = await getBooksStart(db);
+  // Only rows that can post need c6's inputs, so a run reads them for pending / approved rows only. A read of one
+  // payout (the admin review page, "Bukukan setelah dicek") needs them for any parsed row.
+  const needsC6 = sql`(e.status in ('pending', 'approved') or (${options.payoutId !== undefined}::boolean and e.gross_sen is not null))`;
   const rows = (await db.execute(sql`
     select
       e.id, e.payout_id, e.status, e.dkim_expired, e.reviewed_by_staff_user_id, e.email_date,
@@ -81,9 +92,10 @@ export async function loadMidtransPayoutSnapshots(db: Database, options: { payou
         where j.source_type = ${MIDTRANS_PAYOUT_SOURCE_TYPE} and j.source_id = e.payout_id and j.source_event = ${MIDTRANS_PAYOUT_EVENT}
           and j.kind = 'system' and j.reversed_by_entry_id is null
       ) as has_active_journal,
-      -- Only rows that can post need it (c6), so a run scans for pending / approved rows only. A read of one
-      -- payout (the admin review page, "Bukukan setelah dicek") needs it for any parsed row.
-      case when e.status in ('pending', 'approved') or (${options.payoutId !== undefined}::boolean and e.gross_sen is not null) then (
+      exists (select 1 from midtrans_payout_rejections r where r.payout_id = e.payout_id) as owner_rejected,
+      coalesce(u.unposted_paid_count, 0) as unposted_paid_count,
+      coalesce(u.unposted_paid_amount, 0) as unposted_paid_amount,
+      case when ${needsC6} then (
         select coalesce(sum(l.debit - l.credit), 0)::bigint
         from journal_lines l
         join journal_entries j on j.id = l.entry_id
@@ -95,6 +107,24 @@ export async function loadMidtransPayoutSnapshots(db: Database, options: { payou
           and not (j.source_type is not distinct from ${MIDTRANS_PAYOUT_SOURCE_TYPE} and j.source_id is not distinct from e.payout_id)
       ) else 0 end as open_receivable
     from midtrans_payout_emails e
+    left join lateral (
+      select count(*)::int as unposted_paid_count, coalesce(sum(p.gross_amount), 0)::bigint as unposted_paid_amount
+      from payments p
+      where ${needsC6}
+        -- Only read while the payout has no active W12 journal: the rule ignores it afterwards.
+        and not exists (
+          select 1 from journal_entries b
+          where b.source_type = ${MIDTRANS_PAYOUT_SOURCE_TYPE} and b.source_id = e.payout_id and b.source_event = ${MIDTRANS_PAYOUT_EVENT}
+            and b.kind = 'system' and b.reversed_by_entry_id is null
+        )
+        and p.paid_at is not null and p.status in (${sql.join(PAID_LIKE_STATUSES.map((status) => sql`${status}`), sql`, `)})
+        and (p.paid_at at time zone 'Asia/Jakarta')::date between ${booksStart}::date and (e.email_date at time zone 'Asia/Jakarta')::date
+        and not exists (
+          select 1 from journal_entries w
+          where w.source_type = ${PAYMENT_SOURCE_TYPE} and w.source_id = p.id::text and w.source_event = 'paid'
+            and w.kind <> 'reversal' and w.reversed_by_entry_id is null
+        )
+    ) u on true
     where e.status in (${LIVE_STATUSES_SQL})
       and e.payout_id is not null and e.email_date is not null
       ${options.payoutId === undefined ? sql`` : sql`and e.payout_id = ${options.payoutId}`}
@@ -129,6 +159,9 @@ export async function loadMidtransPayoutSnapshots(db: Database, options: { payou
     conflict: row.conflict,
     otherLiveRows: row.other_live_rows,
     hasActiveJournal: row.has_active_journal,
+    ownerRejected: row.owner_rejected,
+    unpostedPaidCount: row.unposted_paid_count,
+    unpostedPaidAmount: num(row.unposted_paid_amount) ?? 0,
     openReceivable: num(row.open_receivable) ?? 0,
     settings,
   }));

@@ -3,8 +3,8 @@ import { inArray } from "drizzle-orm";
 import { describe, expect, test, vi } from "vitest";
 import { withRollback, type TestDatabase } from "@ammari/db/test-utils";
 import { insertCustomer, insertOrder, insertProductVariant } from "@ammari/db/test-fixtures";
-import { cartItems, carts, claimRateLimits, customerLoginLinks, orderAccessTokens, paymentNotifications, shippingRateCache, shippingWebhookEvents, tiktokWebhookEvents } from "@ammari/db/schema";
-import { runRetention } from "./retention";
+import { cartItems, carts, claimRateLimits, customerLoginLinks, midtransPayoutEmails, midtransPayoutRejections, orderAccessTokens, paymentNotifications, shippingRateCache, shippingWebhookEvents, tiktokWebhookEvents } from "@ammari/db/schema";
+import { purgeMidtransPayoutRawEmails, runRetention } from "./retention";
 
 // docs/plans/cart-checkout.md §11, session 12: each rule deletes exactly the rows past their
 // retention and keeps the ones just inside it.
@@ -146,6 +146,71 @@ describe("runRetention", () => {
       // A second run has nothing of these left to delete.
       await runRetention(tx);
       expect(await remaining(tx, carts, cartRows)).toHaveLength(2);
+    });
+  });
+
+  test("Midtrans payout emails: raw email nulled after 90 days only for rejected and duplicate rows (§9.3)", async () => {
+    await withRollback(async (tx) => {
+      const authenticated = { emailDate: ago(100 * DAY), dkimDomain: "reporting.mp.midtrans.com", dkimSelector: "s1" };
+      const parsed = (payoutId: string) => ({
+        payoutId,
+        grossSen: 23_900_000,
+        mdrSen: 444_000,
+        transactionFeeSen: 0,
+        refundSen: 0,
+        transferFeeSen: 0,
+        netSen: 23_456_000,
+        destBankName: "BCA",
+        destAccountName: "Contoh Nama",
+        destBranch: "Bandung",
+        destAccountLast4: "1234",
+      });
+      const payoutId = () => `P${String(Date.now()).slice(-9)}${Math.floor(Math.random() * 1_000)}`;
+      const insert = async (values: Partial<typeof midtransPayoutEmails.$inferInsert>) => {
+        const [row] = await tx
+          .insert(midtransPayoutEmails)
+          .values({ ingestRoute: "email_worker", rawSha256: randomBytes(32).toString("hex"), rawMime: Buffer.from("synthetic"), status: "rejected", ...values })
+          .returning({ id: midtransPayoutEmails.id });
+        return row!.id;
+      };
+      const live = payoutId();
+      const stillRejected = payoutId();
+      await tx.insert(midtransPayoutRejections).values({ payoutId: stillRejected, reason: "Bukan payout kita" });
+      const purged = [
+        await insert({ status: "rejected", rejectReason: "from_mismatch", receivedAt: ago(91 * DAY), ...authenticated }),
+        await insert({ status: "duplicate", rejectReason: "owner_rejected", receivedAt: ago(91 * DAY), ...authenticated, ...parsed(payoutId()) }),
+      ];
+      const kept = [
+        // Inside the 90 days.
+        await insert({ status: "rejected", rejectReason: "from_mismatch", receivedAt: ago(89 * DAY), ...authenticated }),
+        await insert({ status: "duplicate", rejectReason: "payout_duplicate", receivedAt: ago(89 * DAY), ...authenticated, ...parsed(payoutId()) }),
+        // A copy of a payout id that is still rejected: "Batalkan tolakan" may restore it.
+        await insert({ status: "duplicate", rejectReason: "owner_rejected", receivedAt: ago(91 * DAY), ...authenticated, ...parsed(stillRejected) }),
+        // Old, but the bukti of a journal or a coverage, or still waiting for review: never purged.
+        await insert({ status: "pending", receivedAt: ago(200 * DAY), ...authenticated, ...parsed(live) }),
+        await insert({ status: "manual", receivedAt: ago(200 * DAY), ...authenticated, ...parsed(payoutId()) }),
+        await insert({ status: "needs_review", reviewReason: "parse_failed", parseProblems: ["missing:mdr"], receivedAt: ago(200 * DAY), ...authenticated, payoutId: payoutId() }),
+      ];
+      // Junk stored already purged at receipt (§9.3): untouched, raw_purged_at keeps its receipt time.
+      const junkPurgedAt = ago(120 * DAY);
+      const junk = await insert({ status: "rejected", rejectReason: "dkim_missing", receivedAt: junkPurgedAt, rawMime: null, rawPurgedAt: junkPurgedAt });
+
+      expect((await purgeMidtransPayoutRawEmails(tx)).purged).toBeGreaterThanOrEqual(2);
+      const rows = await tx
+        .select({ id: midtransPayoutEmails.id, rawMime: midtransPayoutEmails.rawMime, rawPurgedAt: midtransPayoutEmails.rawPurgedAt, status: midtransPayoutEmails.status, rejectReason: midtransPayoutEmails.rejectReason })
+        .from(midtransPayoutEmails)
+        .where(inArray(midtransPayoutEmails.id, [...purged, ...kept, junk]));
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      for (const id of purged) expect(byId.get(id)).toMatchObject({ rawMime: null, rawPurgedAt: expect.any(Date) });
+      // The row and its codes stay.
+      expect(byId.get(purged[1]!)).toMatchObject({ status: "duplicate", rejectReason: "owner_rejected" });
+      for (const id of kept) expect(byId.get(id)).toMatchObject({ rawMime: Buffer.from("synthetic"), rawPurgedAt: null });
+      expect(byId.get(junk)!.rawPurgedAt!.getTime()).toBe(junkPurgedAt.getTime());
+
+      // Part of the daily run, reported apart from the deletes.
+      const summary = await runRetention(tx);
+      expect(summary.purged.midtrans_payout_raw_emails).toBe(0);
+      expect(summary.failed).toEqual([]);
     });
   });
 

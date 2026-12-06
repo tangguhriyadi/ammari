@@ -3,7 +3,7 @@ import { midtransPayoutPostingEligibility, type MidtransPayoutEligibilityRow } f
 
 // The W12 eligibility contract (plan §6.1): which stored rows may be posted at all, before checks c1–c8.
 
-const base: MidtransPayoutEligibilityRow = { status: "pending", dkimExpired: false, reviewedByStaffUserId: null, grossSen: 23_900_000 };
+const base: MidtransPayoutEligibilityRow = { status: "pending", dkimExpired: false, reviewedByStaffUserId: null, grossSen: 23_900_000, ownerRejected: false };
 
 describe("midtransPayoutPostingEligibility", () => {
   test("a fresh, parsed pending row and an approved row are eligible", () => {
@@ -13,6 +13,11 @@ describe("midtransPayoutPostingEligibility", () => {
 
   test.each([["needs_review"], ["manual"], ["rejected"], ["duplicate"], ["voided"]] as const)("%s is never posted", (status) => {
     expect(midtransPayoutPostingEligibility({ ...base, status })).toEqual({ eligible: false, reason: "status_not_postable" });
+  });
+
+  test("a payout id the owner rejected is never posted, pending or approved, until the rejection is lifted", () => {
+    expect(midtransPayoutPostingEligibility({ ...base, ownerRejected: true })).toEqual({ eligible: false, reason: "owner_rejected" });
+    expect(midtransPayoutPostingEligibility({ ...base, ownerRejected: true, status: "approved", reviewedByStaffUserId: "u1" })).toEqual({ eligible: false, reason: "owner_rejected" });
   });
 
   test("an unparsed row is never posted", () => {

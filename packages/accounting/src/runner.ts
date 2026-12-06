@@ -38,7 +38,7 @@ import { marketplaceRefundRule, type MarketplaceRefundSnapshot } from "./rules/m
 import { tiktokAdjustmentRule, tiktokPayoutRule, type TikTokAdjustmentSnapshot, type TikTokPayoutSnapshot } from "./rules/tiktok-finance";
 import { loadMarketplaceRefundSnapshots, loadTikTokAdjustmentSnapshots, loadTikTokPayoutSnapshots } from "./tiktok-loaders";
 import { loadDefectDisposalSnapshots, loadFinishedGoodsAdjustmentSnapshots, loadProductionBatchSnapshots } from "./production-loaders";
-import { midtransPayoutRule, type MidtransPayoutSnapshot } from "./rules/midtrans-payout";
+import { midtransPayoutKey, midtransPayoutRule, type MidtransPayoutSnapshot } from "./rules/midtrans-payout";
 import { loadMidtransPayoutSnapshots, lockMidtransPayout } from "./midtrans-payout-loaders";
 import { ENGINE_ENTRY_KINDS, type AccountInfo, type PostingContext, type PostingEvent, type PostingKey, type PostingRule } from "./rules/types";
 
@@ -241,6 +241,34 @@ export function midtransPayoutSource(rule: PostingRule<MidtransPayoutSnapshot> =
       return samePlan(planned, snapshots.flatMap((snapshot) => rule.events(snapshot, context)), rule.ruleVersion, context);
     },
   };
+}
+
+export interface MidtransPayoutNowResult {
+  /** What W12 says for the payout now. */
+  outcome: "journal" | "none" | "issue";
+  inserted: number;
+  reversed: number;
+  /** The runner's guard left the active journal alone (books-from-october.md §4.1): nothing was written. */
+  held: GuardHold | null;
+  issueCode: string | null;
+}
+
+/** W12 for ONE payout, right now, inside the caller's transaction (midtrans-payout-email.md §6.5): the same plan and
+ * write a posting run makes for the key, in the same lock order. The caller must already hold lockMidtransPayout
+ * (the source lock), so the order is "payout → posting key → month", as in a run's beforeWrite. Used by "Batalkan
+ * pembukuan", so the reversal commits together with the void or not at all. An issue is only reported: the next run
+ * records it (an issue never writes a journal). */
+export async function postMidtransPayoutNow(tx: Tx, payoutId: string, rule: PostingRule<MidtransPayoutSnapshot> = midtransPayoutRule): Promise<MidtransPayoutNowResult> {
+  const context = await loadPostingContext(tx);
+  const keyText = keyString(midtransPayoutKey(payoutId));
+  const snapshots = await loadMidtransPayoutSnapshots(tx, { payoutId });
+  const event = snapshots.flatMap((snapshot) => rule.events(snapshot, context)).find((candidate) => keyString(candidate.key) === keyText);
+  if (!event) return { outcome: "none", inserted: 0, reversed: 0, held: null, issueCode: null };
+  const planned = planEvent(event, rule.ruleVersion, context);
+  if (planned.kind === "issue") return { outcome: "issue", inserted: 0, reversed: 0, held: null, issueCode: planned.issueCode };
+  const written = await writePlanned(tx, planned, event, { ruleVersion: rule.ruleVersion, booksStart: context.postingStartDate });
+  if (!written.held) await resolveIssues(tx, planned.key, null);
+  return { outcome: planned.kind, inserted: written.inserted, reversed: written.reversed, held: written.held, issueCode: null };
 }
 
 /** The fixed asset register (Session 11, D-19). `now` fixes the current Jakarta month, the last
@@ -469,29 +497,35 @@ async function applyPlanned(
 ): Promise<WriteResult> {
   return inReadCommitted(db, async (tx) => {
     if (source.beforeWrite && !(await source.beforeWrite(tx, planned, context))) return { inserted: 0, reversed: 0, unchanged: 0, held: null, stale: true };
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('ammari.posting'), hashtext(${keyString(planned.key)}))`);
-    // Re-checked inside the transaction: the original's own reverse + repost is atomic, so a
-    // committed original always has exactly one active journal.
-    if (!(await dependencyAllows(tx, dependency, planned.sourceDate, guard.booksStart))) return { inserted: 0, reversed: 0, unchanged: 0, held: null };
-    const active = await loadActiveEntry(tx, planned.key);
-    // Re-checked against the journal as it is now (another run may have written it since the pre-read).
-    const held = guardHold(planned, active, guard.ruleVersion, guard.booksStart);
-    if (held) return { inserted: 0, reversed: 0, unchanged: 0, held };
-    const action = decideAction(planned, comparableActiveHash(planned, active));
-    if (action === "unchanged" || action === "skip" || action === "issue") return { inserted: 0, reversed: 0, unchanged: action === "unchanged" ? 1 : 0, held: null };
-    const closedMonths = await loadClosedMonths(tx);
-    let reversed = 0;
-    if ((action === "reverse" || action === "reverse_and_insert") && active) {
-      await reverseEntry(tx, planned.key, active);
-      reversed = 1;
-    }
-    let inserted = 0;
-    if ((action === "insert" || action === "reverse_and_insert") && planned.kind === "journal") {
-      await insertEntry(tx, planned, closedMonths);
-      inserted = 1;
-    }
-    return { inserted, reversed, unchanged: 0, held: null };
+    return writePlanned(tx, planned, dependency, guard);
   });
+}
+
+/** The write half proper, inside the caller's transaction: the per-key posting lock, then the month locks. A
+ * source lock (beforeWrite, or the caller's own) must already be held, so the order stays "source → key → month". */
+async function writePlanned(tx: Tx, planned: PlannedOutcome, dependency: Dependency, guard: { ruleVersion: number; booksStart: string }): Promise<WriteResult> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('ammari.posting'), hashtext(${keyString(planned.key)}))`);
+  // Re-checked inside the transaction: the original's own reverse + repost is atomic, so a
+  // committed original always has exactly one active journal.
+  if (!(await dependencyAllows(tx, dependency, planned.sourceDate, guard.booksStart))) return { inserted: 0, reversed: 0, unchanged: 0, held: null };
+  const active = await loadActiveEntry(tx, planned.key);
+  // Re-checked against the journal as it is now (another run may have written it since the pre-read).
+  const held = guardHold(planned, active, guard.ruleVersion, guard.booksStart);
+  if (held) return { inserted: 0, reversed: 0, unchanged: 0, held };
+  const action = decideAction(planned, comparableActiveHash(planned, active));
+  if (action === "unchanged" || action === "skip" || action === "issue") return { inserted: 0, reversed: 0, unchanged: action === "unchanged" ? 1 : 0, held: null };
+  const closedMonths = await loadClosedMonths(tx);
+  let reversed = 0;
+  if ((action === "reverse" || action === "reverse_and_insert") && active) {
+    await reverseEntry(tx, planned.key, active);
+    reversed = 1;
+  }
+  let inserted = 0;
+  if ((action === "insert" || action === "reverse_and_insert") && planned.kind === "journal") {
+    await insertEntry(tx, planned, closedMonths);
+    inserted = 1;
+  }
+  return { inserted, reversed, unchanged: 0, held: null };
 }
 
 function countHold(result: PostingRunResult, held: GuardHold): void {

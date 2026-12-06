@@ -5,14 +5,28 @@ import { useId, useState, useTransition } from "react";
 import { Button, Dialog, Label, Select, Textarea, useToast } from "@ammari/ui";
 import { formatBalance } from "@/lib/accounting/format";
 import { PAYOUT_NOTE_MAX } from "@/lib/accounting/midtrans-payout-input";
-import { approvePayoutAction, rejectPayoutAction, voidPayoutAction } from "../actions";
+import type { ActionResult } from "@/lib/action-result";
+import { approvePayoutAction, rejectPayoutAction, unrejectPayoutAction, voidPayoutAction } from "../actions";
 
-// "Bukukan setelah dicek", "Batalkan pembukuan" and "Tolak" (docs/plans/midtrans-payout-email.md §8). The server
-// decides again, under the payout's lock, whether each still applies.
+// "Bukukan setelah dicek", "Batalkan pembukuan", "Tolak" and "Batalkan tolakan" (docs/plans/midtrans-payout-email.md
+// §8). The server decides again, under the payout's lock, whether each still applies.
 
 const CONNECTION_ERROR = "Gagal menyimpan. Periksa koneksi lalu coba lagi.";
 
-export function ApproveButton({ emailId, payoutId, remainder, accounts }: { emailId: string; payoutId: string; remainder: number; accounts: { code: string; name: string }[] }) {
+export function ApproveButton({
+  emailId,
+  payoutId,
+  remainder,
+  waived,
+  accounts,
+}: {
+  emailId: string;
+  payoutId: string;
+  remainder: number;
+  /** The failing checks this page shows as waived: a new one at submit time is refused by the server. */
+  waived: string[];
+  accounts: { code: string; name: string }[];
+}) {
   const router = useRouter();
   const toast = useToast();
   const baseId = useId();
@@ -33,7 +47,7 @@ export function ApproveButton({ emailId, payoutId, remainder, accounts }: { emai
     setErrors({});
     startTransition(async () => {
       try {
-        const result = await approvePayoutAction({ emailId, note, remainderAccountCode: remainder > 0 ? account || null : null, expectedRemainder: remainder });
+        const result = await approvePayoutAction({ emailId, note, remainderAccountCode: remainder > 0 ? account || null : null, expectedRemainder: remainder, expectedWaived: waived });
         if (!result.ok) {
           const fields = result.fieldErrors ?? {};
           return setErrors(fields.note || fields.remainderAccountCode ? fields : { form: result.error });
@@ -101,22 +115,27 @@ export function ApproveButton({ emailId, payoutId, remainder, accounts }: { emai
   );
 }
 
-function ReasonButton({
+type Outcome = { tone: "success" | "error"; message: string };
+
+function ReasonButton<T>({
   emailId,
   label,
   title,
   description,
   confirmLabel,
+  confirmVariant = "danger",
   action,
-  success,
+  outcome,
 }: {
   emailId: string;
   label: string;
   title: string;
   description: string;
   confirmLabel: string;
-  action: typeof rejectPayoutAction | typeof voidPayoutAction;
-  success: string;
+  confirmVariant?: "danger" | "primary";
+  action: (input: { emailId: string; reason: string }) => Promise<ActionResult<T>>;
+  /** The toast for what the server actually did. */
+  outcome: (data: T) => Outcome;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -139,7 +158,9 @@ function ReasonButton({
         const result = await action({ emailId, reason });
         if (!result.ok) return setErrors(result.fieldErrors?.reason ? { reason: result.fieldErrors.reason } : { form: result.error });
         setOpen(false);
-        toast.success(success);
+        const done = outcome(result.data);
+        if (done.tone === "success") toast.success(done.message);
+        else toast.error(done.message);
         router.refresh();
       } catch {
         setErrors({ form: CONNECTION_ERROR });
@@ -161,7 +182,7 @@ function ReasonButton({
           title={title}
           description={description}
           confirmLabel={confirmLabel}
-          confirmVariant="danger"
+          confirmVariant={confirmVariant}
           onConfirm={confirm}
           loading={pending}
         >
@@ -188,10 +209,16 @@ export function VoidButton({ emailId, payoutId }: { emailId: string; payoutId: s
       emailId={emailId}
       label="Batalkan pembukuan"
       title={`Batalkan pembukuan ${payoutId}?`}
-      description="Jurnal payout ini dibalik. Bila bulannya sudah ditutup, pembalik masuk ke bulan pertama yang masih terbuka. Sesudahnya bisa ditandai manual atau dibukukan ulang."
+      description="Jurnal payout ini langsung dibalik. Bila bulannya sudah ditutup, pembalik masuk ke bulan pertama yang masih terbuka. Sesudahnya bisa ditandai manual atau dibukukan ulang."
       confirmLabel="Batalkan pembukuan"
       action={voidPayoutAction}
-      success={`Pembukuan ${payoutId} dibatalkan`}
+      outcome={({ hadJournal, reversed }) =>
+        reversed
+          ? { tone: "success", message: `Pembukuan ${payoutId} dibatalkan, jurnal pembalik sudah dibuat` }
+          : hadJournal
+            ? { tone: "error", message: `Pembukuan ${payoutId} dibatalkan, tetapi jurnalnya tidak bisa dibalik otomatis (jurnal versi aturan lebih baru, atau sebelum awal pembukuan). Balik manual lewat Jurnal umum.` }
+            : { tone: "success", message: `Persetujuan ${payoutId} dibatalkan. Belum ada jurnal, jadi tidak ada yang dibalik.` }
+      }
     />
   );
 }
@@ -201,11 +228,36 @@ export function RejectButton({ emailId, payoutId }: { emailId: string; payoutId:
     <ReasonButton
       emailId={emailId}
       label="Tolak"
-      title={payoutId ? `Tolak email payout ${payoutId}?` : "Tolak email ini?"}
-      description="Email ini pindah ke Ditolak dan tidak pernah dibukukan. Tidak bisa dikembalikan; bila payoutnya sudah Anda catat sendiri, pakai Tandai sudah dicatat manual."
-      confirmLabel="Tolak email"
+      title={payoutId ? `Tolak payout ${payoutId}?` : "Tolak email ini?"}
+      description={
+        payoutId
+          ? `Yang ditolak adalah ID payout ${payoutId}, bukan hanya email ini. Email ini dan setiap email berikutnya untuk ${payoutId} masuk ke Ditolak dan tidak pernah dibukukan, sampai Anda memakai Batalkan tolakan. Bila payoutnya sudah Anda catat sendiri, pakai Tandai sudah dicatat manual.`
+          : "Email ini pindah ke Ditolak dan tidak pernah dibukukan."
+      }
+      confirmLabel={payoutId ? "Tolak payout" : "Tolak email"}
       action={rejectPayoutAction}
-      success="Email payout ditolak"
+      outcome={() => ({ tone: "success", message: payoutId ? `Payout ${payoutId} ditolak` : "Email payout ditolak" })}
+    />
+  );
+}
+
+export function UnrejectButton({ emailId, payoutId }: { emailId: string; payoutId: string }) {
+  return (
+    <ReasonButton
+      emailId={emailId}
+      label="Batalkan tolakan"
+      title={`Batalkan tolakan payout ${payoutId}?`}
+      description={`Email untuk ${payoutId} boleh diperiksa dan dibukukan lagi. Email ini kembali ke Perlu dicek atau langsung dibukukan bila semua pemeriksaan lolos.`}
+      confirmLabel="Batalkan tolakan"
+      confirmVariant="primary"
+      action={unrejectPayoutAction}
+      outcome={({ restored, booked }) =>
+        booked
+          ? { tone: "success", message: `Tolakan ${payoutId} dibatalkan dan payout dibukukan` }
+          : restored
+            ? { tone: "success", message: `Tolakan ${payoutId} dibatalkan` }
+            : { tone: "success", message: `Tolakan ${payoutId} dibatalkan. Email ini tidak bisa dipakai lagi (sudah ada email aktif atau isinya sudah dihapus); unggah ulang emailnya bila perlu.` }
+      }
     />
   );
 }

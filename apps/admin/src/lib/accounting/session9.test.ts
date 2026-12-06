@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { runPosting, type Database as LedgerDatabase } from "@ammari/accounting/runner";
 import { cancelCheckoutOrderByStaff, recordManualRefund, applyPaymentStatus } from "@ammari/commerce/payments";
 import { createOrder, transitionOrderStatus } from "@ammari/commerce/orders";
-import { auditLog, fiscalPeriods, paymentNotifications, journalEntries, journalLines, orderItems, payments, postingIssues, shipments, stockMovements } from "@ammari/db/schema";
+import { auditLog, fiscalPeriods, paymentNotifications, journalEntries, journalLines, orderItems, orders, payments, postingIssues, shipments, stockMovements } from "@ammari/db/schema";
 import { checkoutOrderValues, insertOrder, insertProductVariant, insertStaffUser } from "@ammari/db/test-fixtures";
 import { withRollback, type TestTx } from "@ammari/db/test-utils";
 import { createOrderWithManualPayment, recordManualOrderPayment } from "@/lib/orders/manual-payment";
@@ -103,6 +103,12 @@ async function paidCheckoutOrder(tx: TestTx, sku: string) {
     snapshot: { transaction_status: "settlement" },
   });
   expect(applied?.outcome).toBe("paid");
+  // applyPaymentStatus stamps paid_at with the database's now() (the real day the suite runs), while every later
+  // step of a test follows the faked clock. Pin it to the faked "now" too, so a test that cancels on a faked date
+  // never sees the payment as paid after the cancel (W1's paid_after_cancel) just because the calendar moved on.
+  const paidAt = new Date();
+  await tx.update(payments).set({ paidAt }).where(eq(payments.id, attempt!.id));
+  await tx.update(orders).set({ paidAt }).where(eq(orders.id, order.id));
   return { order, payment: attempt! };
 }
 

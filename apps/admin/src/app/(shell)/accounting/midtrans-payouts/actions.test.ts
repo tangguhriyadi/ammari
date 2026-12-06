@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   approveMidtransPayout: vi.fn(),
   markMidtransPayoutManual: vi.fn(),
   rejectMidtransPayout: vi.fn(),
+  unrejectMidtransPayout: vi.fn(),
   saveMidtransPayoutSettings: vi.fn(),
   uploadMidtransPayoutEmail: vi.fn(),
   voidMidtransPayout: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock("@/lib/accounting/midtrans-payout-review", () => ({
   approveMidtransPayout: mocks.approveMidtransPayout,
   markMidtransPayoutManual: mocks.markMidtransPayoutManual,
   rejectMidtransPayout: mocks.rejectMidtransPayout,
+  unrejectMidtransPayout: mocks.unrejectMidtransPayout,
   saveMidtransPayoutSettings: mocks.saveMidtransPayoutSettings,
   uploadMidtransPayoutEmail: mocks.uploadMidtransPayoutEmail,
   voidMidtransPayout: mocks.voidMidtransPayout,
@@ -52,18 +54,29 @@ function emlForm(name = "payout.eml", size = 10): FormData {
 }
 
 const calls = {
-  approve: () => actions.approvePayoutAction({ emailId: ID, note: "Sudah dicek", remainderAccountCode: null, expectedRemainder: 0 }),
+  approve: () => actions.approvePayoutAction({ emailId: ID, note: "Sudah dicek", remainderAccountCode: null, expectedRemainder: 0, expectedWaived: [] }),
   void: () => actions.voidPayoutAction({ emailId: ID, reason: "Salah" }),
   reject: () => actions.rejectPayoutAction({ emailId: ID, reason: "Salah" }),
+  unreject: () => actions.unrejectPayoutAction({ emailId: ID, reason: "Keliru tolak" }),
   mark: () => actions.markPayoutManualAction({ emailId: ID, payoutId: null, entryNos: "ju-202611-0001, JU-202611-0001", note: "Dicatat", acknowledgeNoPayoutAccount: false }),
   settings: () => actions.savePayoutSettingsAction({ bankName: "BCA", accountName: "Toko Contoh", accountLast4: "5678" }),
   upload: () => actions.uploadPayoutEmailAction(emlForm()),
 };
-const writes = [mocks.approveMidtransPayout, mocks.voidMidtransPayout, mocks.rejectMidtransPayout, mocks.markMidtransPayoutManual, mocks.saveMidtransPayoutSettings, mocks.uploadMidtransPayoutEmail];
+const writes = [
+  mocks.approveMidtransPayout,
+  mocks.voidMidtransPayout,
+  mocks.rejectMidtransPayout,
+  mocks.unrejectMidtransPayout,
+  mocks.markMidtransPayoutManual,
+  mocks.saveMidtransPayoutSettings,
+  mocks.uploadMidtransPayoutEmail,
+];
 
 beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
-  for (const mock of [mocks.approveMidtransPayout, mocks.voidMidtransPayout, mocks.rejectMidtransPayout, mocks.markMidtransPayoutManual]) mock.mockResolvedValue({ payoutId: "P123456789", emailId: ID });
+  for (const mock of [mocks.approveMidtransPayout, mocks.rejectMidtransPayout, mocks.markMidtransPayoutManual]) mock.mockResolvedValue({ payoutId: "P123456789", emailId: ID });
+  mocks.voidMidtransPayout.mockResolvedValue({ payoutId: "P123456789", hadJournal: true, reversed: true });
+  mocks.unrejectMidtransPayout.mockResolvedValue({ payoutId: "P123456789", restored: "pending" });
   mocks.uploadMidtransPayoutEmail.mockResolvedValue({ status: "pending", id: ID, payoutId: "P123456789" });
 });
 
@@ -122,6 +135,25 @@ describe("refusals", () => {
   test("a malformed id never reaches the write", async () => {
     await expect(actions.voidPayoutAction({ emailId: "x", reason: "Salah" })).resolves.toMatchObject({ ok: false });
     expect(mocks.voidMidtransPayout).not.toHaveBeenCalled();
+  });
+
+  test("void reports the real outcome of the reversal, without a separate posting run", async () => {
+    await expect(calls.void()).resolves.toEqual({ ok: true, data: { hadJournal: true, reversed: true } });
+    mocks.voidMidtransPayout.mockResolvedValue({ payoutId: "P123456789", hadJournal: true, reversed: false });
+    await expect(calls.void()).resolves.toEqual({ ok: true, data: { hadJournal: true, reversed: false } });
+    expect(mocks.runMidtransPayoutPosting).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["stored", { status: "pending", id: ID, payoutId: "P123456789" }, "success"],
+    ["rejected", { status: "rejected", id: ID, reason: "dkim_missing" }, "error"],
+    ["a copy of a rejected payout", { status: "duplicate", reason: "owner_rejected", id: ID, existingId: null, payoutId: "P123456789" }, "error"],
+    ["a repeat of a rejected email", { status: "duplicate", reason: "same_email", id: null, existingId: ID, existingStatus: "rejected", existingRejectReason: "dkim_missing", payoutId: null }, "error"],
+    ["a repeat of a rejected payout's email", { status: "duplicate", reason: "same_email", id: null, existingId: ID, existingStatus: "duplicate", existingRejectReason: "owner_rejected", payoutId: "P123456789" }, "error"],
+    ["a repeat of a stored email", { status: "duplicate", reason: "same_email", id: null, existingId: ID, existingStatus: "pending", existingRejectReason: null, payoutId: "P123456789" }, "neutral"],
+  ])("upload: %s is reported as %s, never as a plain success otherwise", async (_name, result, tone) => {
+    mocks.uploadMidtransPayoutEmail.mockResolvedValue(result);
+    await expect(calls.upload()).resolves.toMatchObject({ ok: true, data: { emailId: ID, tone } });
   });
 
   test.each([

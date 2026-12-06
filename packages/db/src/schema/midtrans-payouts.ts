@@ -165,11 +165,14 @@ export const midtransPayoutEmails = pgTable(
              or (cardinality(${table.parseProblems}) between 1 and 50
                  and array_to_string(${table.parseProblems}, ',', '') ~ '^[a-z0-9_:]{1,60}(,[a-z0-9_:]{1,60})*$'))`,
     ),
-    // §4.3 (0072): an expired-signature row is authenticated (never `rejected`) and never `pending`, so W12 only
-    // ever sees it as `approved` (or `voided`) after the owner's review. review_reason `dkim_expired` implies it.
+    // §4.3 (0072): an expired-signature row is authenticated and never `pending`, so W12 only ever sees it as
+    // `approved` (or `voided`) after the owner's review. review_reason `dkim_expired` implies it. 0074: it may be
+    // `rejected` only through the owner's "Tolak" (reject_reason owner_rejected), for a row without a payout id,
+    // which cannot be `duplicate`; ingest still never stores it as `rejected`.
     check(
       "midtrans_payout_emails_dkim_expired_check",
-      sql`(not ${table.dkimExpired} or ${table.status} not in ('rejected', 'pending'))
+      sql`(not ${table.dkimExpired} or ${table.status} <> 'pending')
+        and (not ${table.dkimExpired} or ${table.status} <> 'rejected' or ${table.rejectReason} = 'owner_rejected')
         and (${table.reviewReason} is distinct from 'dkim_expired' or (${table.dkimExpired} and ${table.grossSen} is not null))`,
     ),
     check("midtrans_payout_emails_payout_id_check", sql`${table.payoutId} is null or ${table.payoutId} ~ ${PAYOUT_ID_SQL}`),
@@ -276,5 +279,28 @@ export const midtransPayoutCoverageJournals = pgTable(
   (table) => [
     primaryKey({ columns: [table.payoutId, table.journalEntryId], name: "midtrans_payout_coverage_journals_pkey" }),
     index("midtrans_payout_coverage_journals_journal_entry_id_idx").on(table.journalEntryId),
+  ],
+);
+
+/** The owner's "Tolak" of a payout id (migration 0074; owner decision 6 Dec 2026): the rejection applies to the
+ * PAYOUT ID, not to one copy. While a row exists, every email for the payout is stored as `duplicate` with
+ * reject_reason `owner_rejected` and never posts; W12's eligibility refuses it, and 0074's version of the
+ * journal_entries guard refuses a W12 journal for it in the database. "Batalkan tolakan" deletes the row (audited). */
+export const midtransPayoutRejections = pgTable(
+  "midtrans_payout_rejections",
+  {
+    payoutId: text("payout_id").primaryKey(),
+    reason: text("reason").notNull(),
+    // NULL only for rows 0074 backfilled from earlier rejections (their actor is in audit_log).
+    rejectedByStaffUserId: uuid("rejected_by_staff_user_id").references(() => staffUsers.id, { onDelete: "restrict" }),
+    rejectedAt: timestamp("rejected_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("midtrans_payout_rejections_rejected_by_staff_user_id_idx").on(table.rejectedByStaffUserId),
+    check("midtrans_payout_rejections_payout_id_check", sql`${table.payoutId} ~ ${PAYOUT_ID_SQL}`),
+    check(
+      "midtrans_payout_rejections_reason_check",
+      sql`char_length(btrim(${table.reason})) between ${sql.raw(String(MIDTRANS_PAYOUT_NOTE_MIN))} and ${sql.raw(String(MIDTRANS_PAYOUT_NOTE_MAX))}`,
+    ),
   ],
 );

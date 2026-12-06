@@ -5,6 +5,7 @@ import {
   MIDTRANS_PAYOUT_LIVE_STATUSES,
   midtransPayoutCoverage,
   midtransPayoutEmails,
+  midtransPayoutRejections,
   type MidtransPayoutEmailStatus,
   type MidtransPayoutReviewReason,
   type MidtransPayoutIngestRoute,
@@ -35,6 +36,9 @@ import { isMidtransDomain, verifyMidtransPayoutEmail, type MidtransPayoutRejectR
 //       * a live row for the payout → a different email for the same payout: stored as status `duplicate`
 //         with reject_reason `payout_duplicate` (same parsed values) or `payout_conflict` (they differ; the
 //         W12 rule then holds the live row, §7).
+//   - a payout id the owner rejected ("Tolak", midtrans_payout_rejections, 0074; owner decision 6 Dec 2026: the
+//     rejection applies to the payout id, not one copy): every copy is stored as `duplicate` with reject_reason
+//     `owner_rejected`, checked under the same lock, and never posts until "Batalkan tolakan" lifts it.
 // The result never carries parsed values (§3.3 step 6); callers log only id, payout id, status and codes.
 
 export interface IngestMidtransPayoutInput {
@@ -79,10 +83,21 @@ export type IngestMidtransPayoutResult =
   | { status: "manual"; id: string; payoutId: string }
   /** The identical bytes again: no row is added. `existingStatus` is the stored row's status, so a re-send of
    * an email that was `rejected` (a stored verdict is never re-evaluated) is visible as such, not as success. */
-  | { status: "duplicate"; reason: "same_email"; id: null; existingId: string; existingStatus: MidtransPayoutEmailStatus; payoutId: string | null }
+  | {
+      status: "duplicate";
+      reason: "same_email";
+      id: null;
+      existingId: string;
+      existingStatus: MidtransPayoutEmailStatus;
+      /** The stored row's reject_reason (e.g. owner_rejected for a copy of a rejected payout), null when live. */
+      existingRejectReason: string | null;
+      payoutId: string | null;
+    }
   /** A different email for a payout that already has a live row: stored as a new `duplicate` row (`id`).
    * `payout_conflict` (the values differ) holds the live row in W12 and must be surfaced, not treated as noise. */
-  | { status: "duplicate"; reason: "payout_duplicate" | "payout_conflict"; id: string; existingId: string; payoutId: string };
+  | { status: "duplicate"; reason: "payout_duplicate" | "payout_conflict"; id: string; existingId: string; payoutId: string }
+  /** A copy of a payout the owner rejected: stored as a new `duplicate` row, never posted, no live row exists. */
+  | { status: "duplicate"; reason: "owner_rejected"; id: string; existingId: null; payoutId: string };
 
 type NewRow = typeof midtransPayoutEmails.$inferInsert;
 
@@ -100,11 +115,11 @@ export async function ingestMidtransPayoutEmail(db: Database, input: IngestMidtr
   // the rate limit is charged, so replaying one genuine email can never spend the budget of the next one. This
   // read only skips the charge: the insert below stays atomic (ON CONFLICT) and handles a concurrent first copy.
   const [existing] = await db
-    .select({ id: midtransPayoutEmails.id, status: midtransPayoutEmails.status, payoutId: midtransPayoutEmails.payoutId })
+    .select({ id: midtransPayoutEmails.id, status: midtransPayoutEmails.status, rejectReason: midtransPayoutEmails.rejectReason, payoutId: midtransPayoutEmails.payoutId })
     .from(midtransPayoutEmails)
     .where(eq(midtransPayoutEmails.rawSha256, rawSha256));
   if (existing) {
-    return { status: "duplicate", reason: "same_email", id: null, existingId: existing.id, existingStatus: existing.status, payoutId: existing.payoutId };
+    return { status: "duplicate", reason: "same_email", id: null, existingId: existing.id, existingStatus: existing.status, existingRejectReason: existing.rejectReason, payoutId: existing.payoutId };
   }
 
   // "rejected" is only junk without any acceptable Midtrans signature; a genuine Midtrans email that fails a later
@@ -156,6 +171,14 @@ export async function ingestMidtransPayoutEmail(db: Database, input: IngestMidtr
     const covered =
       payoutId !== null &&
       (await tx.select({ payoutId: midtransPayoutCoverage.payoutId }).from(midtransPayoutCoverage).where(eq(midtransPayoutCoverage.payoutId, payoutId))).length > 0;
+    if (payoutId !== null) {
+      const [rejection] = await tx.select({ payoutId: midtransPayoutRejections.payoutId }).from(midtransPayoutRejections).where(eq(midtransPayoutRejections.payoutId, payoutId));
+      if (rejection) {
+        const id = await insertIgnoringConflicts(tx, { ...authenticated, status: "duplicate", rejectReason: "owner_rejected" });
+        if (id === null) return sameEmailOrThrow(tx, authenticated);
+        return { status: "duplicate", reason: "owner_rejected", id, existingId: null, payoutId };
+      }
+    }
     // An expired signature is never `pending` (§4.3): it waits for the owner's review.
     const status: MidtransPayoutEmailStatus = covered ? "manual" : parsed.ok && !dkimExpired ? "pending" : "needs_review";
     const reviewReason: MidtransPayoutReviewReason | null = !parsed.ok ? "parse_failed" : status === "needs_review" ? "dkim_expired" : null;
@@ -169,10 +192,10 @@ export async function ingestMidtransPayoutEmail(db: Database, input: IngestMidtr
 
     // Held back by a unique constraint: which one?
     const [same] = await tx
-      .select({ id: midtransPayoutEmails.id, status: midtransPayoutEmails.status, payoutId: midtransPayoutEmails.payoutId })
+      .select({ id: midtransPayoutEmails.id, status: midtransPayoutEmails.status, rejectReason: midtransPayoutEmails.rejectReason, payoutId: midtransPayoutEmails.payoutId })
       .from(midtransPayoutEmails)
       .where(eq(midtransPayoutEmails.rawSha256, row.rawSha256));
-    if (same) return { status: "duplicate", reason: "same_email", id: null, existingId: same.id, existingStatus: same.status, payoutId: same.payoutId };
+    if (same) return { status: "duplicate", reason: "same_email", id: null, existingId: same.id, existingStatus: same.status, existingRejectReason: same.rejectReason, payoutId: same.payoutId };
     if (payoutId === null) {
       throw new Error("midtrans payout ingest: insert conflicted, but no row has this raw_sha256 and there is no payout id");
     }
@@ -219,11 +242,11 @@ async function insertIgnoringConflicts(tx: Tx, row: NewRow): Promise<string | nu
 
 async function sameEmailOrThrow(tx: Tx, row: NewRow): Promise<IngestMidtransPayoutResult> {
   const [same] = await tx
-    .select({ id: midtransPayoutEmails.id, status: midtransPayoutEmails.status, payoutId: midtransPayoutEmails.payoutId })
+    .select({ id: midtransPayoutEmails.id, status: midtransPayoutEmails.status, rejectReason: midtransPayoutEmails.rejectReason, payoutId: midtransPayoutEmails.payoutId })
     .from(midtransPayoutEmails)
     .where(eq(midtransPayoutEmails.rawSha256, row.rawSha256));
   if (!same) throw new Error("midtrans payout ingest: insert conflicted, but no row has this raw_sha256");
-  return { status: "duplicate", reason: "same_email", id: null, existingId: same.id, existingStatus: same.status, payoutId: same.payoutId };
+  return { status: "duplicate", reason: "same_email", id: null, existingId: same.id, existingStatus: same.status, existingRejectReason: same.rejectReason, payoutId: same.payoutId };
 }
 
 function fieldColumns(fields: MidtransPayoutFields) {

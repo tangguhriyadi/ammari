@@ -503,6 +503,14 @@ akhir bulan bisa masuk bulan berikutnya.
 secara otomatis (tidak ada API resmi); menebak akun untuk selisih bruto; membukukan email yang
 tanda tangannya tidak terbukti.
 
+**Catatan (6 Desember 2026, keputusan pemilik): "Tolak" berlaku untuk ID payout, bukan satu email.**
+Setelah sebuah payout ditolak, setiap salinan email berikutnya dengan ID payout yang sama disimpan di
+*Ditolak* (`duplicate` / `owner_rejected`) dan tidak pernah dibukukan, sampai pemilik memakai
+**"Batalkan tolakan"** (hak `accounting.manage`, alasan wajib, tercatat di riwayat). Tolakan disimpan
+per ID payout (tabel `midtrans_payout_rejections`, migrasi 0074) dan database juga menolak jurnal
+otomatis untuk ID yang ditolak. Rinciannya di
+[midtrans-payout-email.md §8](midtrans-payout-email.md#8-admin-ui-akuntansi--payout-midtrans).
+
 ### 29. Tombol "Ubah" untuk jurnal manual dan lampiran — DIPUTUSKAN (3 Desember 2026)
 
 **Aturan:** "Ubah" **tidak pernah menimpa** jurnal yang sudah dibukukan dan **tidak pernah

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useId, useState, useTransition } from "react";
 import { Button, Dialog, Input, Label, useToast } from "@ammari/ui";
@@ -16,16 +17,20 @@ export function UploadEmailButton() {
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A repeat of an email already stored: neither a success nor an error. Shown here, with a link to that row.
+  const [repeat, setRepeat] = useState<{ emailId: string; message: string } | null>(null);
   const [pending, startTransition] = useTransition();
 
   function openDialog() {
     setFile(null);
     setError(null);
+    setRepeat(null);
     setOpen(true);
   }
 
   function confirm() {
     setError(null);
+    setRepeat(null);
     if (!file) return setError(PAYOUT_MESSAGES.emlRequired);
     // Checked here too, so an oversized file is never sent.
     if (file.size > PAYOUT_EML_MAX_BYTES) return setError(PAYOUT_MESSAGES.emlTooLarge);
@@ -35,9 +40,13 @@ export function UploadEmailButton() {
       try {
         const result = await uploadPayoutEmailAction(formData);
         if (!result.ok) return setError(result.error);
+        const { emailId, message, tone } = result.data;
+        if (tone === "neutral") return setRepeat({ emailId, message });
         setOpen(false);
-        toast.success(result.data.message);
-        router.push(`/accounting/midtrans-payouts/${result.data.emailId}`);
+        // Only a stored email is a success; a rejected one is reported as an error.
+        if (tone === "success") toast.success(message);
+        else toast.error(message);
+        router.push(`/accounting/midtrans-payouts/${emailId}`);
       } catch {
         setError("Unggahan gagal. Periksa koneksi lalu coba lagi.");
       }
@@ -62,10 +71,21 @@ export function UploadEmailButton() {
           loading={pending}
         >
           <div className="flex flex-col gap-1.5">
+            {repeat && (
+              <p role="status" className="text-pretty text-sm text-neutral-900">
+                {repeat.message}{" "}
+                <Link href={`/accounting/midtrans-payouts/${repeat.emailId}`} className="font-medium text-brand underline underline-offset-4 hover:no-underline">
+                  Buka email itu
+                </Link>
+              </p>
+            )}
             <Label htmlFor={fileId} required>
               File email
             </Label>
-            <Input id={fileId} type="file" accept=".eml,message/rfc822" disabled={pending} className="py-2" error={error ?? undefined} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+            <Input id={fileId} type="file" accept=".eml,message/rfc822" disabled={pending} className="py-2" error={error ?? undefined} onChange={(event) => {
+                setFile(event.target.files?.[0] ?? null);
+                setRepeat(null);
+              }} />
           </div>
         </Dialog>
       )}

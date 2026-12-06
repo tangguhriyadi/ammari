@@ -161,7 +161,8 @@ export function orderKind(order: Pick<OrderSnapshot, "channelId" | "paymentStatu
 }
 
 /** Attempt states that mean the money arrived (the same set as commerce's PAID_LIKE). */
-const PAID_LIKE: readonly PaymentStatus[] = ["paid", "refunded", "partially_refunded", "chargeback"];
+export const PAID_LIKE_STATUSES: readonly PaymentStatus[] = ["paid", "refunded", "partially_refunded", "chargeback"];
+const PAID_LIKE = PAID_LIKE_STATUSES;
 
 export function isPaidPayment(payment: Pick<OrderPaymentSnapshot, "status" | "paidAt">): payment is OrderPaymentSnapshot & { paidAt: Date } {
   return payment.paidAt !== null && PAID_LIKE.includes(payment.status);

@@ -1,7 +1,7 @@
 import { createHash, randomInt } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, test } from "vitest";
-import { midtransPayoutCoverage, midtransPayoutEmails } from "@ammari/db/schema";
+import { midtransPayoutCoverage, midtransPayoutEmails, midtransPayoutRejections } from "@ammari/db/schema";
 import { insertStaffUser } from "@ammari/db/test-fixtures";
 import { withRollback, type TestTx } from "@ammari/db/test-utils";
 import { ingestMidtransPayoutEmail, MidtransPayoutVerifyTimeoutError, type IngestMidtransPayoutResult } from "../../src/midtrans-payout/ingest";
@@ -220,7 +220,7 @@ describe("ingestMidtransPayoutEmail: identical email (duplicate) vs different em
       const raw = await payoutEmail({ payoutId });
       const first = await ingest(tx, raw);
       const second = await ingest(tx, raw);
-      expect(second).toEqual({ status: "duplicate", id: null, reason: "same_email", existingId: first.status === "pending" ? first.id : "", existingStatus: "pending", payoutId });
+      expect(second).toEqual({ status: "duplicate", id: null, reason: "same_email", existingId: first.status === "pending" ? first.id : "", existingStatus: "pending", existingRejectReason: null, payoutId });
       expect(await rowsForPayout(tx, payoutId)).toHaveLength(1);
     });
   });
@@ -308,6 +308,34 @@ describe("ingestMidtransPayoutEmail: identical email (duplicate) vs different em
       const other = Buffer.concat([Buffer.from("Received: from mx.example.test; Fri, 20 Nov 2026 05:00:00 +0700\r\n"), await payoutEmail({ payoutId })]);
       expect(await ingest(tx, other)).toMatchObject({ status: "duplicate", reason: "payout_duplicate" });
       expect((await rowsForPayout(tx, payoutId)).map((row) => row.status).sort()).toEqual(["duplicate", "manual"]);
+    });
+  });
+});
+
+describe("ingestMidtransPayoutEmail: a payout id the owner rejected (0074) → duplicate owner_rejected", () => {
+  const received = "Received: from mx.example.test; Fri, 20 Nov 2026 05:00:00 +0700\r\n";
+
+  test("every copy, parsed, unparsed or expired, is stored duplicate owner_rejected and none is live", async () => {
+    await withRollback(async (tx) => {
+      const payoutId = freshPayoutId();
+      await tx.insert(midtransPayoutRejections).values({ payoutId, reason: "Bukan payout kita" });
+      const fresh = await ingest(tx, await payoutEmail({ payoutId }));
+      expect(fresh).toMatchObject({ status: "duplicate", reason: "owner_rejected", existingId: null, payoutId });
+      expect(await ingest(tx, Buffer.concat([Buffer.from(received), await expiredPayoutEmail({ payoutId })]))).toMatchObject({ status: "duplicate", reason: "owner_rejected" });
+      expect(await ingest(tx, await payoutEmail({ payoutId, summary: DEFAULT_SUMMARY.slice(1) }))).toMatchObject({ status: "duplicate", reason: "owner_rejected" });
+      const rows = await rowsForPayout(tx, payoutId);
+      expect(rows.map((row) => [row.status, row.rejectReason])).toEqual(Array.from({ length: 3 }, () => ["duplicate", "owner_rejected"]));
+      // The same bytes again are still answered same_email, with no new row.
+      expect(await ingest(tx, await rowById(tx, fresh.status === "duplicate" && fresh.id ? fresh.id : "").then((row) => row.rawMime!))).toMatchObject({ status: "duplicate", reason: "same_email" });
+    });
+  });
+
+  test("the rejection wins over coverage: still owner_rejected", async () => {
+    await withRollback(async (tx) => {
+      const payoutId = freshPayoutId();
+      await tx.insert(midtransPayoutCoverage).values({ payoutId, note: "Dicatat manual (test)" });
+      await tx.insert(midtransPayoutRejections).values({ payoutId, reason: "Bukan payout kita" });
+      expect(await ingest(tx, await payoutEmail({ payoutId }))).toMatchObject({ status: "duplicate", reason: "owner_rejected" });
     });
   });
 });

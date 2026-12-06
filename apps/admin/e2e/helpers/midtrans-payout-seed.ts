@@ -11,6 +11,9 @@ export interface PayoutSeed {
   /** A payout held for its expired signature, marked manual by the spec. */
   expiredPayoutId: string;
   expiredEmailId: string;
+  /** A payout held for its expired signature, rejected and then un-rejected by the spec. */
+  rejectPayoutId: string;
+  rejectEmailId: string;
   /** The manual journal that "booked" the expired one (Dr 1-1201 / Cr 4-1101). */
   manualJournalNo: string;
   manualJournalId: string;
@@ -20,6 +23,7 @@ export interface PayoutSeedPlan {
   tag: string;
   approvePayoutId: string;
   expiredPayoutId: string;
+  rejectPayoutId: string;
   fundedOn: string;
   emailOn: string;
   journalSeq: number;
@@ -31,6 +35,10 @@ function e2eDatabaseUrl(): string {
   url.pathname = "/ammari_e2e";
   if (url.hostname !== "localhost" && url.hostname !== "127.0.0.1") throw new Error(`Refusing to seed e2e payouts on "${url.hostname}"`);
   return url.toString();
+}
+
+function ids(plan: PayoutSeedPlan) {
+  return { approvePayoutId: plan.approvePayoutId, expiredPayoutId: plan.expiredPayoutId, rejectPayoutId: plan.rejectPayoutId };
 }
 
 export async function seedMidtransPayouts(staffEmail: string, plans: PayoutSeedPlan[]): Promise<PayoutSeed[]> {
@@ -55,9 +63,9 @@ export async function seedMidtransPayouts(staffEmail: string, plans: PayoutSeedP
         const find = async (payoutId: string) => (await tx.select({ id: midtransPayoutEmails.id }).from(midtransPayoutEmails).where(eq(midtransPayoutEmails.payoutId, payoutId)))[0]?.id;
         const [existing] = await tx.select({ id: journalEntries.id, entryNo: journalEntries.entryNo }).from(journalEntries).where(eq(journalEntries.entryNo, `JU-202610-${plan.journalSeq + 1}`));
         if (existing) {
-          const [approveEmailId, expiredEmailId] = [await find(plan.approvePayoutId), await find(plan.expiredPayoutId)];
-          if (!approveEmailId || !expiredEmailId) throw new Error("half-seeded e2e payouts");
-          return { approvePayoutId: plan.approvePayoutId, approveEmailId, expiredPayoutId: plan.expiredPayoutId, expiredEmailId, manualJournalNo: existing.entryNo, manualJournalId: existing.id };
+          const [approveEmailId, expiredEmailId, rejectEmailId] = [await find(plan.approvePayoutId), await find(plan.expiredPayoutId), await find(plan.rejectPayoutId)];
+          if (!approveEmailId || !expiredEmailId || !rejectEmailId) throw new Error("half-seeded e2e payouts");
+          return { ...ids(plan), approveEmailId, expiredEmailId, rejectEmailId, manualJournalNo: existing.entryNo, manualJournalId: existing.id };
         }
         const journal = async (seq: number, debit: string, credit: string, amount: number) => {
           const entryNo = `JU-202610-${seq}`;
@@ -104,7 +112,8 @@ export async function seedMidtransPayouts(staffEmail: string, plans: PayoutSeedP
         };
         const approveEmailId = await email(plan.approvePayoutId, {});
         const expiredEmailId = await email(plan.expiredPayoutId, { status: "needs_review", reviewReason: "dkim_expired", dkimExpired: true });
-        return { approvePayoutId: plan.approvePayoutId, approveEmailId, expiredPayoutId: plan.expiredPayoutId, expiredEmailId, manualJournalNo: manual.entryNo, manualJournalId: manual.id };
+        const rejectEmailId = await email(plan.rejectPayoutId, { status: "needs_review", reviewReason: "dkim_expired", dkimExpired: true });
+        return { ...ids(plan), approveEmailId, expiredEmailId, rejectEmailId, manualJournalNo: manual.entryNo, manualJournalId: manual.id };
       }),
     );
   }

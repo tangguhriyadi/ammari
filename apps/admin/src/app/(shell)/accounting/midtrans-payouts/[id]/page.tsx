@@ -10,7 +10,7 @@ import { DKIM_EXPIRED_NOTICE } from "@/lib/accounting/midtrans-payout-input";
 import { getMidtransPayoutDetail, listCoverageJournalChoices, listRemainderAccounts, type PayoutCheckState, type PayoutDetail } from "@/lib/accounting/midtrans-payout-queries";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
 import { MarkManualButton } from "../_components/mark-manual-button";
-import { ApproveButton, RejectButton, VoidButton } from "../_components/review-actions";
+import { ApproveButton, RejectButton, UnrejectButton, VoidButton } from "../_components/review-actions";
 
 // One payout email (docs/plans/midtrans-payout-email.md §8): the parsed numbers, checks c1–c8 in plain words, the
 // destination (never more than its last 4 digits), journals and history. Read with accounting.view; the actions and
@@ -125,7 +125,7 @@ export default async function MidtransPayoutDetailPage({ params }: { params: Pro
   const { id } = await params;
   const detail = await getMidtransPayoutDetail(id);
   if (!detail) notFound();
-  const { approval, canVoid, canReject, canMarkManual } = detail.actions;
+  const { approval, canVoid, canReject, canMarkManual, canUnreject } = detail.actions;
   const [accounts, choices] = canManage
     ? await Promise.all([approval.ok && approval.remainder > 0 ? listRemainderAccounts() : Promise.resolve([]), canMarkManual ? listCoverageJournalChoices() : Promise.resolve([])])
     : [[], []];
@@ -142,6 +142,11 @@ export default async function MidtransPayoutDetailPage({ params }: { params: Pro
       <div className="flex max-w-3xl flex-col gap-4">
         {detail.dkimExpired && <Notice>{DKIM_EXPIRED_NOTICE}</Notice>}
         {detail.rejectReason && <Notice>{detail.rejectReason}</Notice>}
+        {detail.rejection && (
+          <Notice>
+            ID payout {detail.payoutId} ditolak pada {formatDateTime(detail.rejection.at)}: {detail.rejection.reason}. Setiap email untuk ID ini masuk ke Ditolak dan tidak dibukukan sampai tolakannya dibatalkan.
+          </Notice>
+        )}
         {detail.issues.map((issue) => (
           <Notice key={issue}>{issue}</Notice>
         ))}
@@ -158,10 +163,11 @@ export default async function MidtransPayoutDetailPage({ params }: { params: Pro
         {canManage && (
           <div className="flex flex-col gap-2" data-testid="payout-actions">
             <div className="flex flex-wrap gap-3">
-              {approval.ok && detail.payoutId && <ApproveButton emailId={detail.id} payoutId={detail.payoutId} remainder={approval.remainder} accounts={accounts} />}
+              {approval.ok && detail.payoutId && <ApproveButton emailId={detail.id} payoutId={detail.payoutId} remainder={approval.remainder} waived={approval.waived} accounts={accounts} />}
               {canMarkManual && <MarkManualButton label="Tandai sudah dicatat manual" emailId={detail.id} choices={choices} />}
               {canVoid && detail.payoutId && <VoidButton emailId={detail.id} payoutId={detail.payoutId} />}
               {canReject && <RejectButton emailId={detail.id} payoutId={detail.payoutId} />}
+              {canUnreject && detail.payoutId && <UnrejectButton emailId={detail.id} payoutId={detail.payoutId} />}
             </div>
             {waitingOnApproval && !approval.ok && <p className="text-pretty text-sm text-neutral-600">{approval.message}</p>}
           </div>

@@ -147,7 +147,9 @@ export function postingIssueMessage(issueCode: string, details: Record<string, u
       return "Jurnal tidak seimbang atau tidak valid, sehingga tidak dibukukan.";
     // W12 Midtrans payouts (docs/plans/midtrans-payout-email.md §6.1). Never quotes an account name or digits.
     case "midtrans_payout_not_eligible":
-      return `Payout Midtrans ${text("payoutId")} belum boleh dibukukan otomatis (${text("reason") === "dkim_expired_unreviewed" ? "tanda tangan email kedaluwarsa, perlu dicek pemilik" : "status email tidak bisa dibukukan"}).`;
+      return `Payout Midtrans ${text("payoutId")} belum boleh dibukukan otomatis (${
+        text("reason") === "dkim_expired_unreviewed" ? "tanda tangan email kedaluwarsa, perlu dicek pemilik" : text("reason") === "owner_rejected" ? "payout ini ditolak; pakai Batalkan tolakan bila keliru" : "status email tidak bisa dibukukan"
+      }).`;
     case "midtrans_payout_amounts_mismatch":
       return `Angka di email payout Midtrans ${text("payoutId")} tidak saling cocok (bruto, potongan dan bersih). Email tidak dibukukan; tandai sudah dicatat manual setelah dicek.`;
     case "midtrans_payout_fractional_amount":
@@ -168,6 +170,14 @@ export function postingIssueMessage(issueCode: string, details: Record<string, u
     }
     case "midtrans_payout_refund_present":
       return `Payout Midtrans ${text("payoutId")} memuat refund. Periksa jurnal refund-nya (D-9) lalu Bukukan setelah dicek.`;
+    case "midtrans_payout_orders_unposted": {
+      const amount = typeof details.amount === "number" ? formatBalance(details.amount) : "-";
+      return `Payout Midtrans ${text("payoutId")} lebih besar dari Piutang Midtrans yang terbuka, tetapi ${typeof details.count === "number" ? details.count : "beberapa"} pembayaran web (${amount}) sampai tanggal email belum dibukukan (jurnal penjualan). Selisihnya belum bisa dipilih karena pesanan itu bisa terhitung dua kali. Payout ditahan sampai jurnal penjualannya dibukukan; periksa Perlu dicek di Jurnal umum lalu Posting sekarang.`;
+    }
+    case "midtrans_payout_remainder_stale": {
+      const amount = (key: string) => (typeof details[key] === "number" ? formatBalance(details[key] as number) : "-");
+      return `Selisih yang disetujui untuk payout Midtrans ${text("payoutId")} (${amount("chosenRemainder")}) tidak sama lagi dengan bruto dikurangi Piutang Midtrans yang terbuka (${amount("remainder")}), karena pembukuan lain berubah. Bukukan setelah dicek lagi dengan angka baru.`;
+    }
     case "midtrans_payout_remainder_invalid":
       return `Sisa (remainder) yang dipilih untuk payout Midtrans ${text("payoutId")} tidak valid. Periksa lagi lewat Bukukan setelah dicek.`;
     case "posting_failed":

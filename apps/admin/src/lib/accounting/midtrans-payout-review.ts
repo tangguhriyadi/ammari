@@ -17,15 +17,17 @@ import {
   type IngestMidtransPayoutResult,
 } from "@ammari/accounting/midtrans-payout/ingest";
 import { MidtransPayoutTemporaryError } from "@ammari/accounting/midtrans-payout/verify";
-import { hasActiveMidtransPayoutJournal, loadMidtransPayoutSnapshots, loadPostingContext, lockMidtransPayout } from "@ammari/accounting/runner";
+import { hasActiveMidtransPayoutJournal, loadMidtransPayoutSnapshots, loadPostingContext, lockMidtransPayout, postMidtransPayoutNow } from "@ammari/accounting/runner";
 import {
   accountMappings,
   accounts,
   journalEntries,
   journalLines,
   MIDTRANS_PAYOUT_LIVE_STATUSES,
+  midtransPayoutCoverage,
   midtransPayoutCoverageJournals,
   midtransPayoutEmails,
+  midtransPayoutRejections,
   midtransPayoutSettings,
   postingIssues,
   type AccountType,
@@ -136,6 +138,8 @@ export function midtransPayoutApprovalPlan(
     return refuse(PAYOUT_MESSAGES.parseFailed);
   }
   if (snapshot.hasActiveJournal) return refuse(PAYOUT_MESSAGES.activeJournal);
+  // A rejected payout id never posts (eligibility, 0074 guard); never offer an approval that could not post either.
+  if (snapshot.ownerRejected) return refuse(PAYOUT_MESSAGES.notApprovable);
   const amounts = { grossSen, mdrSen, transactionFeeSen, refundSen, transferFeeSen, netSen };
   const facts = midtransPayoutCheckFailures({ ...snapshot, status: "pending", remainderAccountCode: null, remainderAmount: null }, amounts);
   if (row.status === "pending" && facts.length === 0) return refuse(PAYOUT_MESSAGES.nothingToApprove);
@@ -166,6 +170,9 @@ export interface ApproveMidtransPayoutInput {
   remainderAccountCode: string | null;
   /** The remainder the page showed: a different one now is refused, never silently booked. */
   expectedRemainder: number;
+  /** The failing checks the page showed as waived by this approval (issue codes). A check that fails now but was not
+   * shown is refused: the owner never approves a failure they did not see. */
+  expectedWaived: string[];
 }
 
 export async function approveMidtransPayout(input: ApproveMidtransPayoutInput, actorStaffUserId: string, db: Database = defaultDb, now: Date = new Date()) {
@@ -179,6 +186,7 @@ export async function approveMidtransPayout(input: ApproveMidtransPayoutInput, a
     const plan = midtransPayoutApprovalPlan(row, snapshot, await loadPostingContext(tx));
     if (!plan.ok) throw new ActionError(plan.message);
     if (plan.remainder !== input.expectedRemainder) throw new ActionError(PAYOUT_MESSAGES.remainderChanged);
+    if (plan.waived.some((code) => !input.expectedWaived.includes(code))) throw new ActionError(PAYOUT_MESSAGES.checksChanged);
     let remainderAccountCode: string | null = null;
     if (plan.remainder > 0) {
       if (!input.remainderAccountCode) throw new FieldError("remainderAccountCode", PAYOUT_MESSAGES.remainderRequired);
@@ -205,7 +213,20 @@ export async function approveMidtransPayout(input: ApproveMidtransPayoutInput, a
 
 // ---------- "Batalkan pembukuan" ----------
 
-export async function voidMidtransPayout(input: { emailId: string; reason: string }, actorStaffUserId: string, db: Database = defaultDb, now: Date = new Date()) {
+export interface VoidMidtransPayoutResult {
+  payoutId: string;
+  /** The payout had an active W12 journal when it was voided. */
+  hadJournal: boolean;
+  /** Its reversing journal was written in the same transaction as the void. */
+  reversed: boolean;
+}
+
+/** "Batalkan pembukuan" (§6.5). The reversing journal is written in the SAME transaction as the void, through the
+ * runner's own plan-and-write for this one key (postMidtransPayoutNow), after the per-payout lock: the lock order of a
+ * posting run ("payout → posting key → month"). So success is only ever reported once the reversal exists; if it
+ * cannot be written, the void rolls back with it. The one exception is the runner's guard (a journal from a newer
+ * rule version, or dated before the books start), which a run leaves alone too: then `reversed` is false. */
+export async function voidMidtransPayout(input: { emailId: string; reason: string }, actorStaffUserId: string, db: Database = defaultDb, now: Date = new Date()): Promise<VoidMidtransPayoutResult> {
   const reason = requiredText(input.reason, "reason", PAYOUT_MESSAGES.reason);
   const payoutId = await payoutIdOf(db, input.emailId);
   if (payoutId === null) throw new ActionError(PAYOUT_MESSAGES.notVoidable);
@@ -216,16 +237,20 @@ export async function voidMidtransPayout(input: { emailId: string; reason: strin
     if (!(row.status === "approved" || (row.status === "pending" && booked))) throw new ActionError(PAYOUT_MESSAGES.notVoidable);
     const after = { status: "voided" as const, voidedByStaffUserId: actorStaffUserId, voidedAt: now, voidReason: reason };
     await updateRow(tx, row, after);
-    await writeAuditLog(tx, { actorStaffUserId, action: "void", entityType: AUDIT_ENTITY, entityId: payoutId, before: row, after: { ...after, emailId: row.id } });
-    return { payoutId };
+    const posted = await postMidtransPayoutNow(tx, payoutId);
+    const reversed = posted.reversed > 0;
+    await writeAuditLog(tx, { actorStaffUserId, action: "void", entityType: AUDIT_ENTITY, entityId: payoutId, before: row, after: { ...after, emailId: row.id, reversed } });
+    return { payoutId, hadJournal: booked, reversed };
   });
 }
 
 // ---------- "Tolak" ----------
 
-/** The owner discards an email that was never booked. A row with a payout id becomes `duplicate` with reason
- * `owner_rejected` (`rejected` cannot carry parsed values), which frees the payout id; one without a payout id
- * becomes `rejected`. Both are listed under "Ditolak" and are never posted. */
+/** The owner discards an email that was never booked (owner decision 6 Dec 2026: the rejection applies to the PAYOUT
+ * ID, not to one copy). A row with a payout id becomes `duplicate` with reason `owner_rejected` (`rejected` cannot
+ * carry parsed values) and the payout id is recorded in midtrans_payout_rejections: every later copy is stored as
+ * `duplicate` / owner_rejected and never posts until "Batalkan tolakan". A row without a payout id (its parse found
+ * none) becomes `rejected`, also when its signature had expired (0074 allows exactly that). Listed under "Ditolak". */
 export async function rejectMidtransPayout(input: { emailId: string; reason: string }, actorStaffUserId: string, db: Database = defaultDb) {
   const reason = requiredText(input.reason, "reason", PAYOUT_MESSAGES.reason);
   const payoutId = await payoutIdOf(db, input.emailId);
@@ -234,16 +259,71 @@ export async function rejectMidtransPayout(input: { emailId: string; reason: str
     const row = await lockedRow(tx, input.emailId);
     if (row.status !== "pending" && row.status !== "needs_review") throw new ActionError(PAYOUT_MESSAGES.notRejectable);
     if (payoutId !== null && (await hasActiveMidtransPayoutJournal(tx, payoutId))) throw new ActionError(PAYOUT_MESSAGES.activeJournal);
-    // Without a payout id the row cannot be `duplicate`, and `rejected` cannot say its signature had expired.
-    if (payoutId === null && row.dkimExpired) throw new ActionError(PAYOUT_MESSAGES.notRejectable);
     const after =
       payoutId === null
         ? { status: "rejected" as const, rejectReason: "owner_rejected", reviewReason: null, parseProblems: null }
         : { status: "duplicate" as const, rejectReason: "owner_rejected" };
     await updateRow(tx, row, after);
-    if (payoutId !== null) await resolvePayoutIssues(tx, payoutId);
+    if (payoutId !== null) {
+      await tx.insert(midtransPayoutRejections).values({ payoutId, reason, rejectedByStaffUserId: actorStaffUserId }).onConflictDoNothing();
+      await resolvePayoutIssues(tx, payoutId);
+    }
     await writeAuditLog(tx, { actorStaffUserId, action: "reject", entityType: AUDIT_ENTITY, entityId: payoutId ?? row.id, before: row, after: { ...after, reason, emailId: row.id } });
     return { payoutId };
+  });
+}
+
+// ---------- "Batalkan tolakan" ----------
+
+export interface UnrejectMidtransPayoutResult {
+  payoutId: string;
+  /** The status this copy went back to, or null when it could not (another live row, or its raw email purged). */
+  restored: MidtransPayoutEmailStatus | null;
+}
+
+/** Lifts the owner's rejection of a payout id (accounting.manage, reason required, audited). From one rejected copy:
+ * the rejection row is deleted, and that copy goes back to what ingest would have stored for it (manual when the
+ * payout is covered, needs_review for a parse failure or an expired signature, else pending), unless the payout
+ * already has a live row or the copy's raw email was purged by retention (the owner then uploads the email again).
+ * Every other rejected copy stays `duplicate`. Under the per-payout lock, like every write here. */
+export async function unrejectMidtransPayout(input: { emailId: string; reason: string }, actorStaffUserId: string, db: Database = defaultDb): Promise<UnrejectMidtransPayoutResult> {
+  const reason = requiredText(input.reason, "reason", PAYOUT_MESSAGES.reason);
+  const payoutId = await payoutIdOf(db, input.emailId);
+  if (payoutId === null) throw new ActionError(PAYOUT_MESSAGES.notUnrejectable);
+  return inReadCommitted(db, async (tx) => {
+    await lockMidtransPayout(tx, payoutId);
+    const [row] = await tx
+      .select({ ...ROW_COLUMNS, rejectReason: midtransPayoutEmails.rejectReason, hasParseProblems: sql<boolean>`${midtransPayoutEmails.parseProblems} is not null`, hasRaw: sql<boolean>`${midtransPayoutEmails.rawMime} is not null` })
+      .from(midtransPayoutEmails)
+      .where(eq(midtransPayoutEmails.id, input.emailId))
+      .for("update");
+    if (!row) throw new ActionError(PAYOUT_MESSAGES.notFound);
+    if (row.status !== "duplicate" || row.rejectReason !== "owner_rejected") throw new ActionError(PAYOUT_MESSAGES.notUnrejectable);
+    const [rejection] = await tx.delete(midtransPayoutRejections).where(eq(midtransPayoutRejections.payoutId, payoutId)).returning();
+    if (!rejection) throw new ActionError(PAYOUT_MESSAGES.notRejected);
+
+    const [live] = await tx
+      .select({ id: midtransPayoutEmails.id })
+      .from(midtransPayoutEmails)
+      .where(and(eq(midtransPayoutEmails.payoutId, payoutId), inArray(midtransPayoutEmails.status, [...MIDTRANS_PAYOUT_LIVE_STATUSES])));
+    let restored: MidtransPayoutEmailStatus | null = null;
+    if (!live && row.hasRaw) {
+      const covered = (await tx.select({ payoutId: midtransPayoutCoverage.payoutId }).from(midtransPayoutCoverage).where(eq(midtransPayoutCoverage.payoutId, payoutId))).length > 0;
+      // The same choice as ingest: an expired signature is never `pending` (§4.3).
+      const status: MidtransPayoutEmailStatus = covered ? "manual" : row.hasParseProblems || row.dkimExpired ? "needs_review" : "pending";
+      const reviewReason: MidtransPayoutReviewReason | null = row.hasParseProblems ? "parse_failed" : status === "needs_review" ? "dkim_expired" : null;
+      await updateRow(tx, row, { status, rejectReason: null, reviewReason });
+      restored = status;
+    }
+    await writeAuditLog(tx, {
+      actorStaffUserId,
+      action: "unreject",
+      entityType: AUDIT_ENTITY,
+      entityId: payoutId,
+      before: { rejection: { reason: rejection.reason, rejectedByStaffUserId: rejection.rejectedByStaffUserId, rejectedAt: rejection.rejectedAt } },
+      after: { reason, emailId: row.id, restored },
+    });
+    return { payoutId, restored };
   });
 }
 

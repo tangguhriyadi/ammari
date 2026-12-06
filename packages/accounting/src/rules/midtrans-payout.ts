@@ -27,9 +27,15 @@ import { mappedAccount, resolveOrIssue, systemAccount, type PostingContext, type
 //      (refund), the conflict hold, and c6 only through a recorded remainder: c1–c3 (the parse is wrong), c5
 //      (covered/duplicate) and c8 always hold. A remainder is never guessed: gross above the open 1-1301 is held
 //      with the amounts shown until the owner names a remainder account.
-//   3. c6 is checked only while the payout has no active W12 journal. Once posted, the open 1-1301 balance (this
-//      journal excluded) can still move (a late W4 refund dated before the email); that is the aging warning's
-//      job (§9.5), not a reason to hold an already-booked payout.
+//   3. c4 and c6 are checked only while the payout has no active W12 journal (c4 also not for a covered payout, which
+//      c5 holds anyway). Once posted, the destination settings may change (the owner moves banks) and the open
+//      1-1301 balance (this journal excluded) can still move (a late W4 refund dated before the email); neither is a
+//      reason to hold or flag an already-booked payout (the aging warning, §9.5, watches 1-1301).
+//   4. A remainder (gross above the open 1-1301) is never offered or posted while a paid web payment dated on or
+//      before the email has no active W1 journal yet (`midtrans_payout_orders_unposted`, held until W1 catches up):
+//      that order's money would otherwise be booked once as the remainder and again by its own W1. An approved
+//      remainder must still equal gross − refund − open when the journal is written; any other value is
+//      `midtrans_payout_remainder_stale` (the owner approves again with the new figure).
 
 export const MIDTRANS_PAYOUT_RULE_VERSION = 1;
 export const MIDTRANS_PAYOUT_EVENT = "paid_out";
@@ -47,6 +53,8 @@ export const MIDTRANS_PAYOUT_ISSUES = {
   grossExceedsOpen: "midtrans_payout_gross_exceeds_open",
   refundPresent: "midtrans_payout_refund_present",
   remainderInvalid: "midtrans_payout_remainder_invalid",
+  remainderStale: "midtrans_payout_remainder_stale",
+  ordersUnposted: "midtrans_payout_orders_unposted",
 } as const;
 export type MidtransPayoutIssueCode = (typeof MIDTRANS_PAYOUT_ISSUES)[keyof typeof MIDTRANS_PAYOUT_ISSUES];
 
@@ -98,6 +106,12 @@ export interface MidtransPayoutSnapshot {
   otherLiveRows: number;
   /** The payout's W12 key has an active journal. */
   hasActiveJournal: boolean;
+  /** The owner rejected the payout id ("Tolak", 0074 midtrans_payout_rejections). */
+  ownerRejected: boolean;
+  /** Paid web payments (W1's paid states) dated from the books start through the email's Jakarta date whose W1
+   * journal is not active yet: their count and their gross, whole rupiah. Read only for rows that can post. */
+  unpostedPaidCount: number;
+  unpostedPaidAmount: number;
   settings: MidtransPayoutDestinationSetting | null;
 }
 
@@ -171,8 +185,8 @@ export function midtransPayoutCheckFailures(row: MidtransPayoutSnapshot, amounts
   if (row.covered) failures.push({ code: MIDTRANS_PAYOUT_ISSUES.covered, check: "c5" });
   if (row.otherLiveRows > 0) failures.push({ code: MIDTRANS_PAYOUT_ISSUES.duplicate, check: "c5", details: { otherLiveRows: row.otherLiveRows } });
   if (row.conflict && !approved) failures.push({ code: MIDTRANS_PAYOUT_ISSUES.conflict, check: "c5" });
-  // c4: the money went to Bank Ammari. Approval means the owner confirmed it.
-  if (!approved) {
+  // c4: the money went to Bank Ammari. Approval means the owner confirmed it. Never re-checked once booked or covered.
+  if (!approved && !row.hasActiveJournal && !row.covered) {
     if (row.settings === null) failures.push({ code: MIDTRANS_PAYOUT_ISSUES.settingsMissing, check: "c4" });
     else if (!destinationMatches(row, row.settings)) failures.push({ code: MIDTRANS_PAYOUT_ISSUES.destinationMismatch, check: "c4" });
   }
@@ -189,12 +203,19 @@ export function midtransPayoutCheckFailures(row: MidtransPayoutSnapshot, amounts
     } else if (!row.hasActiveJournal) {
       // Pending: gross ≤ open (§6.1 c6). Approved: what is credited to 1-1301 after the owner's remainder.
       const credited = approved ? gross - refund - remainder : gross;
-      if (credited > row.openReceivable) {
+      const exceeds = credited > row.openReceivable;
+      // A remainder is only ever what is left once every paid web order is on 1-1301 (decision 4 above).
+      if ((exceeds || remainder > 0) && row.unpostedPaidCount > 0) {
+        failures.push({ code: MIDTRANS_PAYOUT_ISSUES.ordersUnposted, check: "c6", details: { count: row.unpostedPaidCount, amount: row.unpostedPaidAmount } });
+      }
+      if (exceeds) {
         failures.push({
           code: MIDTRANS_PAYOUT_ISSUES.grossExceedsOpen,
           check: "c6",
           details: { gross, open: row.openReceivable, remainder: gross - row.openReceivable, refund, chosenRemainder: remainder },
         });
+      } else if (remainder > 0 && remainder !== gross - refund - row.openReceivable) {
+        failures.push({ code: MIDTRANS_PAYOUT_ISSUES.remainderStale, check: "c6", details: { chosenRemainder: remainder, remainder: Math.max(0, gross - refund - row.openReceivable), open: row.openReceivable } });
       }
     }
   }

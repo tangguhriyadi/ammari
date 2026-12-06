@@ -48,6 +48,9 @@ function snapshot(overrides: Partial<MidtransPayoutSnapshot> = {}): MidtransPayo
     conflict: false,
     otherLiveRows: 0,
     hasActiveJournal: false,
+    ownerRejected: false,
+    unpostedPaidCount: 0,
+    unpostedPaidAmount: 0,
     settings: SETTINGS,
     ...overrides,
   };
@@ -157,6 +160,16 @@ describe("c4 destination (§6.1)", () => {
     expect(issueOf(outcomeOf(snapshot({ settings: null }))).code).toBe(MIDTRANS_PAYOUT_ISSUES.settingsMissing);
   });
 
+  test("never re-checked once booked: a settings change does not flag a payout with an active journal", () => {
+    const row = snapshot({ openReceivable: 239_000, hasActiveJournal: true, settings: { ...SETTINGS, accountLast4: "9999" } });
+    expect(outcomeOf(row).kind).toBe("journal");
+    expect(outcomeOf({ ...row, settings: null }).kind).toBe("journal");
+  });
+
+  test("a covered payout is held by c5 only, never also by c4", () => {
+    expect(failedChecks(outcomeOf(snapshot({ openReceivable: 239_000, covered: true, settings: { ...SETTINGS, accountLast4: "9999" } })))).toEqual(["c5"]);
+  });
+
   test("the owner's approval confirms the destination", () => {
     expect(outcomeOf(snapshot({ destAccountName: "PT Lain Sekali", ...approved })).kind).toBe("journal");
   });
@@ -203,9 +216,30 @@ describe("c6 gross vs open 1-1301 and the remainder (§6.2)", () => {
     );
   });
 
-  test("a remainder larger than the excess is the owner's call: it posts, crediting 1-1301 less than open", () => {
+  test("a remainder larger than the excess is held as stale: it would leave paid orders open and count them twice", () => {
     const row = snapshot({ openReceivable: 229_000, remainderAccountCode: "4-1101", remainderAmount: 20_000, ...approved });
-    expect(sides(outcomeOf(row))).toEqual(["Dr 1-1201 234560", "Dr 6-1203 4440", "Cr 1-1301 219000", "Cr 4-1101 20000"]);
+    expect(issueOf(outcomeOf(row))).toMatchObject({ code: MIDTRANS_PAYOUT_ISSUES.remainderStale, details: { chosenRemainder: 20_000, remainder: 10_000 } });
+  });
+
+  test("an approved remainder that W1 caught up with since (open grew) is held, never posted as approved", () => {
+    // Approved at open 229.000 (remainder 10.000); a paid order of 4.000 then posted: the real remainder is 6.000.
+    const row = snapshot({ openReceivable: 233_000, remainderAccountCode: "4-1101", remainderAmount: 10_000, ...approved });
+    expect(issueOf(outcomeOf(row)).code).toBe(MIDTRANS_PAYOUT_ISSUES.remainderStale);
+  });
+
+  test("gross above open while a paid web payment has no W1 journal yet: held as orders_unposted, before the remainder", () => {
+    const outcome = outcomeOf(snapshot({ openReceivable: 229_000, unpostedPaidCount: 1, unpostedPaidAmount: 4_000 }));
+    expect(issueOf(outcome)).toMatchObject({ code: MIDTRANS_PAYOUT_ISSUES.ordersUnposted, details: { count: 1, amount: 4_000 } });
+    expect((issueOf(outcome).details.failedChecks as { code: string }[]).map((entry) => entry.code)).toEqual([MIDTRANS_PAYOUT_ISSUES.ordersUnposted, MIDTRANS_PAYOUT_ISSUES.grossExceedsOpen]);
+  });
+
+  test("an approved remainder is never posted while a paid web payment has no W1 journal yet", () => {
+    const row = snapshot({ openReceivable: 229_000, remainderAccountCode: "4-1101", remainderAmount: 10_000, unpostedPaidCount: 2, unpostedPaidAmount: 7_000, ...approved });
+    expect(issueOf(outcomeOf(row)).code).toBe(MIDTRANS_PAYOUT_ISSUES.ordersUnposted);
+  });
+
+  test("no remainder involved: an unposted W1 payment does not hold the payout (nothing can be counted twice)", () => {
+    expect(outcomeOf(snapshot({ openReceivable: 239_000, unpostedPaidCount: 1, unpostedPaidAmount: 4_000 })).kind).toBe("journal");
   });
 
   test("a remainder above gross − refund is invalid", () => {
@@ -261,6 +295,11 @@ describe("eligibility first (§6.1, eligibility.ts)", () => {
 
   test("voided, manual and needs_review rows post nothing (voided: the runner reverses)", () => {
     for (const status of ["voided", "manual", "needs_review"] as const) expect(outcomeOf(snapshot({ status }))).toEqual({ kind: "none" });
+  });
+
+  test("a payout the owner rejected never posts, even from a forced live snapshot; it is held, never reversed", () => {
+    expect(issueOf(outcomeOf(snapshot({ openReceivable: 239_000, ownerRejected: true })))).toMatchObject({ code: MIDTRANS_PAYOUT_ISSUES.notEligible, details: { reason: "owner_rejected" } });
+    expect(issueOf(outcomeOf(snapshot({ openReceivable: 239_000, ownerRejected: true, ...approved }))).code).toBe(MIDTRANS_PAYOUT_ISSUES.notEligible);
   });
 
   test("an unparsed pending row is held", () => {

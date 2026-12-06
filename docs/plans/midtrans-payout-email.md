@@ -1,8 +1,11 @@
 # Plan: automatic journal for Midtrans payouts, from the "Payout Request" email
 
-Status (2026-12-06): **approved; Sessions 1–4 built** (migrations 0071/0072/0073, verify/parse/ingest, the inbound
-endpoint and the Email Worker, rule W12 v1 with its loader, the post-commit posting run and the close warnings).
-Sessions 5–6 to do. Policy is **D-28, DIPUTUSKAN (owner, 3 Dec
+Status (2026-12-06): **approved; Sessions 1–5 built** (migrations 0071/0072/0073, verify/parse/ingest, the inbound
+endpoint and the Email Worker, rule W12 v1 with its loader, the post-commit posting run and the close warnings, the
+admin UI). **Review fixes (6 Dec 2026, migration 0074):** c4 is never re-checked once booked (§6.1); a remainder is
+never offered or posted while a paid web order's W1 is unposted (§6.2); "Tolak" rejects the payout id, lifted only
+by "Batalkan tolakan" (§8, D-28 note); "Batalkan pembukuan" writes the reversal in the same transaction (§6.5); the
+90-day raw-email purge is in the daily retention job (§9.3). Session 6 (docs) to do. Policy is **D-28, DIPUTUSKAN (owner, 3 Dec
 2026, all choices as written)** in
 [accounting-decisions.md](accounting-decisions.md#28-pencairan-midtrans-dari-email-payout-request--diputuskan-3-desember-2026).
 Until W2 ships, D-28 supersedes D-8's timing for the Midtrans fee: the fee is booked on the payout date
@@ -474,6 +477,9 @@ All values are in sen:
 - **c6 re-evaluates each run.** A false hold caused by W1 journals not yet posted clears on its own
   at the next run.
 - **c1 to c5 and c7 are static** for a given email.
+- **c4 and c6 are checked only while the payout has no active W12 journal** (c4 also not for a covered payout, which
+  c5 holds anyway). Saving new destination settings re-runs W12 for held rows only: a booked payout is never flagged
+  or re-checked by a settings change (review fix, 6 Dec 2026).
 
 **Eligibility (before c1 to c8), added 5 Dec 2026.** The loader and the rule call
 `midtransPayoutPostingEligibility` (`packages/accounting/src/midtrans-payout/eligibility.ts`) on every
@@ -505,6 +511,23 @@ journals on 1-1301. It cannot see *which* transactions Midtrans grouped into thi
 - The excess then simply shows up later: 1-1301 stays short and the aging warning (§9) points at it.
 
 This is the accepted residual risk without per-transaction data.
+
+**A remainder never includes an unposted order (review fix, 6 Dec 2026).** If a web payment is paid but its W1
+journal is not posted yet (W1 held by an issue, or the run has not reached it), the open balance is short by that
+order, and `gross − open` would put the order's money into the remainder account. When W1 then posts, the order is
+counted twice (once as the remainder, once as its own sale) and 1-1301 stays open by that amount. So:
+
+- The loader counts paid web payments (W1's paid states) dated from the books start through the email's Jakarta date
+  with no active W1 journal.
+- While any exist, a payout that needs a remainder (pending with gross above open, or approved with a remainder) is
+  **held** with `midtrans_payout_orders_unposted` (count and amount shown). It is not approvable, and "Bukukan
+  setelah dicek" offers no remainder. The hold clears on its own once W1 posts.
+- An approved remainder must still equal `gross − refund − open` when the journal is written; any other value
+  (W1 posted since the approval, or a W4 refund changed 1-1301) is held as `midtrans_payout_remainder_stale`, and the
+  owner approves again with the new figure. A remainder larger than the excess is never posted.
+
+Holding was chosen over only blocking the approval: an approval given before the order showed up would otherwise
+still post with the old remainder.
 
 ### 6.3 Journal
 
@@ -568,8 +591,12 @@ A refund in the payout means Midtrans returned money to a buyer out of this payo
 
 - **"Batalkan pembukuan"** (requires `accounting.manage`, a written reason of 3 to 500 characters)
   sets `status = 'voided'`, `voided_by/at/reason`.
-- The rule outcome becomes `none`, and the runner reverses the active journal into the first open
-  month if its month is closed (D-23).
+- The rule outcome becomes `none`, and the reversing journal is written **in the same transaction as the void**
+  (review fix, 6 Dec 2026), through the runner's own plan-and-write for that one key, in the runner's lock order
+  (payout → posting key → month). It goes into the first open month if its month is closed (D-23). The page reports
+  success only once the reversal exists; if it cannot be written, the void rolls back. Only the runner's guard (a
+  journal from a newer rule version, or dated before the books start) can leave it unreversed, and the page then
+  says "menunggu posting".
 - The reason is in the row and in `audit_log`.
 - A voided row can afterwards be marked manual (§8) **or** re-approved, which posts again as a new
   journal. It never goes back to `pending`.
@@ -627,6 +654,11 @@ Indexes and constraints:
   they are personal data and differ per environment.
 
 **`midtrans_payout_coverage`** and **`midtrans_payout_coverage_journals`**: §5.4.
+
+**`midtrans_payout_rejections`** (migration 0074, expand-only): `payout_id pk` (`^P[0-9]{6,20}$`), `reason` (3 to
+500 characters), `rejected_by_staff_user_id null` (null only for rows the migration backfilled from earlier
+rejections; their actor is in `audit_log`), `rejected_at`. One row = the owner rejected that payout id (§8 "Tolak").
+0074 backfills it for every payout with an `owner_rejected` copy and no live row.
 `journal_entry_id` → `journal_entries(id)` `ON DELETE RESTRICT`. A CHECK through a trigger allows
 only `kind = 'manual'` journals that are not reversed at link time.
 
@@ -722,6 +754,23 @@ Every page, action and the download route checks permissions on the server (`req
   - Also available with no email at all: **"Tandai payout manual"** with a typed payout id. The
     same action is on a manual journal's detail page: "Tandai menutup payout Midtrans".
 - **"Batalkan pembukuan"**: §6.5.
+- **"Tolak"** (owner decision 6 Dec 2026, D-28 note): available for `pending` and `needs_review` rows with no active
+  journal, reason required. The rejection applies to the **payout id**, not to one copy:
+  - the row becomes `duplicate` with `reject_reason = 'owner_rejected'`, and the payout id is written to
+    `midtrans_payout_rejections` (migration 0074);
+  - every later copy with that payout id (a re-forward, an upload, different bytes) is stored as `duplicate` /
+    `owner_rejected` under the per-payout lock, and never posts;
+  - W12's eligibility refuses a rejected payout id, and 0074's version of the `journal_entries` guard refuses a W12
+    journal for it in the database;
+  - a row with no payout id (its parse found none) becomes `rejected` / `owner_rejected`, also when its signature
+    had expired (0074 widens the `dkim_expired` CHECK for exactly that).
+- **"Batalkan tolakan"** (requires `accounting.manage`, reason required, audited as `unreject`): on a rejected copy
+  while its payout id is still rejected. Deletes the rejection; that copy goes back to what ingest would have stored
+  (`manual` if covered, `needs_review` for a parse failure or an expired signature, else `pending`, which the next
+  run posts), unless the payout already has a live row or the copy's raw email was purged (§9.3): then only the
+  rejection is lifted and the owner uploads the email again.
+- **"Bukukan setelah dicek"** is refused when a check fails that the page did not show as waived when it was
+  opened (review fix, 6 Dec 2026): the owner never approves a failure they did not see.
 - **"Pengaturan rekening tujuan"**: bank name, account name, last 4 digits. Changes are recorded in
   `audit_log` (old/new value, who, when). Saving re-runs W12 so held c4 rows re-evaluate.
 
@@ -762,8 +811,10 @@ through the existing posting-issue count (no separate widget).
   (a rotated key, a body changed in forwarding) keeps its bytes under the 90-day rule below. The row keeps `raw_sha256` (idempotency), the reason code and the allowlisted
   `auth_details`, and is written as already purged (`raw_mime` null, `raw_purged_at` = receipt). Such bytes
   are anyone's junk, and the owner's Gmail still holds any genuine original.
-- **Other `rejected` (a valid Midtrans signature, then From/Subject/Date failed) and `duplicate`:** the raw
-  MIME is nulled after **90 days** by the existing daily
+- **Other `rejected` (a valid Midtrans signature, then From/Subject/Date failed) and `duplicate`** (owner-rejected
+  copies included): the raw MIME is nulled after **90 days** (built 6 Dec 2026, `purgeMidtransPayoutRawEmails` in
+  `packages/commerce/src/maintenance/retention.ts`, batched like the other steps; a copy of a payout id that is
+  still rejected is kept until "Batalkan tolakan", which may restore it) by the existing daily
   retention job (`apps/web/src/app/api/internal/retention`, a new step: `UPDATE … SET raw_mime =
   null, raw_purged_at = now() WHERE status IN ('rejected','duplicate') AND received_at < now() -
   interval '90 days' AND raw_mime IS NOT NULL`). The rows and codes stay.

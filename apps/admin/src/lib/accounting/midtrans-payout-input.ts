@@ -23,6 +23,9 @@ export const PAYOUT_MESSAGES = {
   remainderRequired: "Pilih akun untuk selisih yang bukan pesanan aplikasi.",
   remainderAccount: "Akun selisih harus akun pendapatan, pendapatan lain-lain atau modal yang aktif.",
   remainderChanged: "Selisihnya berubah sejak halaman dibuka. Muat ulang halaman lalu periksa lagi.",
+  checksChanged: "Ada pemeriksaan baru yang gagal sejak halaman dibuka. Muat ulang halaman lalu periksa lagi.",
+  notUnrejectable: "Hanya email yang ditolak lewat Tolak yang bisa dibatalkan tolakannya.",
+  notRejected: "Payout ini sudah tidak ditolak. Muat ulang halaman.",
   notVoidable: "Hanya payout yang sudah dibukukan atau sudah disetujui yang bisa dibatalkan.",
   notRejectable: "Hanya payout yang belum dibukukan dan masih perlu dicek yang bisa ditolak.",
   notMarkable: "Payout ini tidak bisa ditandai dicatat manual.",
@@ -87,7 +90,7 @@ const REJECT_REASON_LABELS: Record<string, string> = {
   mime_invalid: "Format email tidak bisa dibaca.",
   payout_duplicate: "Email lain untuk payout yang sama sudah ada (angkanya sama).",
   payout_conflict: "Email lain untuk payout yang sama sudah ada, tetapi angkanya berbeda.",
-  owner_rejected: "Ditolak oleh staf.",
+  owner_rejected: "Ditolak oleh staf (Tolak).",
 };
 
 export function rejectReasonLabel(code: string | null): string {

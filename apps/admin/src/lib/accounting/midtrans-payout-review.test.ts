@@ -11,10 +11,12 @@ import {
   midtransPayoutCoverage,
   midtransPayoutCoverageJournals,
   midtransPayoutEmails,
+  midtransPayoutRejections,
   midtransPayoutSettings,
+  payments,
   postingIssues,
 } from "@ammari/db/schema";
-import { insertStaffUser } from "@ammari/db/test-fixtures";
+import { insertOrder, insertStaffUser } from "@ammari/db/test-fixtures";
 import { testDb, withRollback, type TestTx } from "@ammari/db/test-utils";
 import { buildPayoutMime, generateTestKey, keyName, signMessage, stubResolver, type TestKey } from "../../../../../packages/accounting/test/midtrans-payout/fixtures";
 import type { CopyPrivateFile } from "@/lib/attachments/copy-file";
@@ -29,6 +31,7 @@ import {
   markMidtransPayoutManual,
   rejectMidtransPayout,
   saveMidtransPayoutSettings,
+  unrejectMidtransPayout,
   uploadMidtransPayoutEmail,
   voidMidtransPayout,
 } from "./midtrans-payout-review";
@@ -144,7 +147,7 @@ describe("Bukukan setelah dicek", () => {
       const detail = await getMidtransPayoutDetail(id, tx);
       expect(detail!.actions.approval).toMatchObject({ ok: true, remainder: 10_000 });
 
-      const base = { emailId: id, note: "Transaksi uji, cocok dengan mutasi", expectedRemainder: 10_000 };
+      const base = { emailId: id, note: "Transaksi uji, cocok dengan mutasi", expectedRemainder: 10_000, expectedWaived: [] };
       expect(await refusal(approveMidtransPayout({ ...base, remainderAccountCode: null }, staff.id, tx, NOW))).toBeInstanceOf(FieldError);
       expect((await refusal(approveMidtransPayout({ ...base, remainderAccountCode: "1-1201" }, staff.id, tx, NOW))).message).toBe(PAYOUT_MESSAGES.remainderAccount);
       expect((await refusal(approveMidtransPayout({ ...base, remainderAccountCode: "4-1101", expectedRemainder: 9_000 }, staff.id, tx, NOW))).message).toBe(PAYOUT_MESSAGES.remainderChanged);
@@ -175,7 +178,7 @@ describe("Bukukan setelah dicek", () => {
       const staff = await setup(tx);
       await fundTo(tx, staff.id, 239_000);
       const { id } = await emailRow(tx, values);
-      const error = await refusal(approveMidtransPayout({ emailId: id, note: "Sudah dicek", remainderAccountCode: null, expectedRemainder: 0 }, staff.id, tx, NOW));
+      const error = await refusal(approveMidtransPayout({ emailId: id, note: "Sudah dicek", remainderAccountCode: null, expectedRemainder: 0, expectedWaived: [] }, staff.id, tx, NOW));
       expect(error).toBeInstanceOf(ActionError);
       expect((await rowOf(tx, id)).status).not.toBe("approved");
     });
@@ -187,7 +190,7 @@ describe("Bukukan setelah dicek", () => {
       await fundTo(tx, staff.id, 239_000);
       const { id, payoutId } = await emailRow(tx, { destAccountLast4: "1111" });
       await tx.insert(midtransPayoutCoverage).values({ payoutId, note: "Dicatat manual (uji)", markedByStaffUserId: staff.id });
-      expect(await refusal(approveMidtransPayout({ emailId: id, note: "Sudah dicek", remainderAccountCode: null, expectedRemainder: 0 }, staff.id, tx, NOW))).toBeInstanceOf(ActionError);
+      expect(await refusal(approveMidtransPayout({ emailId: id, note: "Sudah dicek", remainderAccountCode: null, expectedRemainder: 0, expectedWaived: [] }, staff.id, tx, NOW))).toBeInstanceOf(ActionError);
     });
   });
 
@@ -196,7 +199,7 @@ describe("Bukukan setelah dicek", () => {
       const staff = await setup(tx);
       await fundTo(tx, staff.id, 239_000);
       const { id, payoutId } = await emailRow(tx, { status: "needs_review", reviewReason: "dkim_expired", dkimExpired: true });
-      const approve = () => approveMidtransPayout({ emailId: id, note: "Cocok dengan mutasi", remainderAccountCode: null, expectedRemainder: 0 }, staff.id, tx, NOW);
+      const approve = () => approveMidtransPayout({ emailId: id, note: "Cocok dengan mutasi", remainderAccountCode: null, expectedRemainder: 0, expectedWaived: [] }, staff.id, tx, NOW);
       await approve();
       await runW12(tx);
       expect(await activeJournals(tx, payoutId)).toHaveLength(1);
@@ -419,6 +422,233 @@ describe("Pengaturan rekening tujuan and Unggah email (.eml)", () => {
       expect(row).toMatchObject({ ingestRoute: "upload", uploadedByStaffUserId: staff.id });
       expect(await uploadMidtransPayoutEmail(raw, staff.id, options)).toMatchObject({ status: "duplicate", reason: "same_email" });
       expect((await refusal(uploadMidtransPayoutEmail(Buffer.alloc(524_289, 97), staff.id, options))).message).toBe(PAYOUT_MESSAGES.emlTooLarge);
+    });
+  });
+});
+
+// ---------- Open findings of the Session 1–5 review (6 Dec 2026) ----------
+
+describe("destination settings never re-check a booked payout (finding 1)", () => {
+  test("book a payout, change the settings: it stays booked with no new issue", async () => {
+    await withRollback(async (tx) => {
+      const staff = await setup(tx);
+      await fundTo(tx, staff.id, 239_000);
+      const { id, payoutId } = await emailRow(tx);
+      await runW12(tx);
+      const [journal] = await activeJournals(tx, payoutId);
+      expect(journal).toBeDefined();
+
+      await saveMidtransPayoutSettings({ ...SETTINGS, bankName: "Mandiri", accountLast4: "9999" }, staff.id, tx);
+      await runW12(tx);
+      expect(await activeJournals(tx, payoutId)).toEqual([journal]);
+      expect(await openIssueCodes(tx, payoutId)).toEqual([]);
+      const detail = await getMidtransPayoutDetail(id, tx);
+      expect(detail!.checks.find((check) => check.id === "c4")).toMatchObject({ state: "skipped" });
+      expect((await listMidtransPayouts("booked", undefined, "100", tx)).rows.map((row) => row.payoutId)).toContain(payoutId);
+    });
+  });
+
+  test("an unbooked payout is still held when the settings do not match", async () => {
+    await withRollback(async (tx) => {
+      const staff = await setup(tx);
+      await fundTo(tx, staff.id, 239_000);
+      const { payoutId } = await emailRow(tx, { destAccountLast4: "1111" });
+      await runW12(tx);
+      expect(await openIssueCodes(tx, payoutId)).toEqual([MIDTRANS_PAYOUT_ISSUES.destinationMismatch]);
+      expect(await activeJournals(tx, payoutId)).toEqual([]);
+    });
+  });
+});
+
+describe("a remainder never includes a paid order whose W1 is not posted (finding 2)", () => {
+  /** A paid web payment on 15 Nov (before the emails' 20 Nov) with no W1 journal yet. */
+  async function unpostedPaidPayment(tx: TestTx, amount: number) {
+    const order = await insertOrder(tx);
+    const [payment] = await tx
+      .insert(payments)
+      .values({ orderId: order.id, provider: "midtrans", providerOrderId: `AMR-${randomUUID().slice(0, 8)}`, attempt: 1, grossAmount: amount, status: "paid", paidAt: new Date("2026-11-15T03:00:00Z") })
+      .returning({ id: payments.id });
+    return payment!.id;
+  }
+
+  /** What W1 posts for it (Dr 1-1301 / Cr 2-1201), dated on its paid day. */
+  async function postW1(tx: TestTx, paymentId: string, amount: number) {
+    const [entry] = await tx
+      .insert(journalEntries)
+      .values({ entryNo: `JU-202611-${randomInt(5000, 9999)}`, entryDate: "2026-11-15", sourceDate: "2026-11-15", kind: "system", description: "W1 uji", sourceType: "payment", sourceId: paymentId, sourceEvent: "paid", ruleVersion: 1, contentHash: "d".repeat(64) })
+      .returning({ id: journalEntries.id });
+    await tx.insert(journalLines).values([
+      { entryId: entry!.id, lineNo: 1, accountCode: "1-1301", debit: amount, credit: 0 },
+      { entryId: entry!.id, lineNo: 2, accountCode: "2-1201", debit: 0, credit: amount },
+    ]);
+  }
+
+  test("held while the paid order is unposted; no remainder offered or approvable; posts the right remainder once W1 is in", async () => {
+    await withRollback(async (tx) => {
+      const staff = await setup(tx);
+      await fundTo(tx, staff.id, 229_000);
+      const { id, payoutId } = await emailRow(tx);
+      const paymentId = await unpostedPaidPayment(tx, 4_000);
+
+      await runW12(tx);
+      expect(await openIssueCodes(tx, payoutId)).toEqual([MIDTRANS_PAYOUT_ISSUES.ordersUnposted]);
+      const detail = await getMidtransPayoutDetail(id, tx);
+      expect(detail!.actions.approval).toMatchObject({ ok: false });
+      // The remainder the page would have offered before this fix (gross − open = 10.000) is refused.
+      const approve = (expectedRemainder: number) =>
+        approveMidtransPayout({ emailId: id, note: "Transaksi uji", remainderAccountCode: "4-1101", expectedRemainder, expectedWaived: [] }, staff.id, tx, NOW);
+      expect(await refusal(approve(10_000))).toBeInstanceOf(ActionError);
+      expect((await rowOf(tx, id)).status).toBe("pending");
+
+      await postW1(tx, paymentId, 4_000);
+      await runW12(tx);
+      expect(await openIssueCodes(tx, payoutId)).toEqual([MIDTRANS_PAYOUT_ISSUES.grossExceedsOpen]);
+      expect((await getMidtransPayoutDetail(id, tx))!.actions.approval).toMatchObject({ ok: true, remainder: 6_000 });
+      await approve(6_000);
+      await runW12(tx);
+      const [journal] = await activeJournals(tx, payoutId);
+      const lines = await tx.select().from(journalLines).where(eq(journalLines.entryId, journal!.id));
+      expect(lines.map((line) => [line.accountCode, line.debit, line.credit])).toEqual([
+        ["1-1201", 234_560, 0],
+        ["6-1203", 4_440, 0],
+        ["1-1301", 0, 233_000],
+        ["4-1101", 0, 6_000],
+      ]);
+    });
+  });
+
+  test("approved with a remainder, then an unposted paid order appears and posts: held, never booked with the old remainder", async () => {
+    await withRollback(async (tx) => {
+      const staff = await setup(tx);
+      await fundTo(tx, staff.id, 229_000);
+      const { id, payoutId } = await emailRow(tx, { destAccountLast4: "1111" });
+      await approveMidtransPayout({ emailId: id, note: "Transaksi uji", remainderAccountCode: "4-1101", expectedRemainder: 10_000, expectedWaived: [MIDTRANS_PAYOUT_ISSUES.destinationMismatch] }, staff.id, tx, NOW);
+      const paymentId = await unpostedPaidPayment(tx, 4_000);
+      await runW12(tx);
+      expect(await openIssueCodes(tx, payoutId)).toEqual([MIDTRANS_PAYOUT_ISSUES.ordersUnposted]);
+      expect(await activeJournals(tx, payoutId)).toEqual([]);
+
+      await postW1(tx, paymentId, 4_000);
+      await runW12(tx);
+      expect(await openIssueCodes(tx, payoutId)).toEqual([MIDTRANS_PAYOUT_ISSUES.remainderStale]);
+      expect(await activeJournals(tx, payoutId)).toEqual([]);
+    });
+  });
+});
+
+describe("Tolak rejects the payout id, Batalkan tolakan lifts it (finding 3)", () => {
+  const received = (n: number) => Buffer.from(`Received: from mx${n}.example.test; Fri, 20 Nov 2026 05:00:00 +0700\r\n`);
+
+  test("reject, then a re-forwarded copy with different bytes never posts; after Batalkan tolakan it posts", async () => {
+    await withRollback(async (tx) => {
+      const staff = await setup(tx);
+      await fundTo(tx, staff.id, 239_000);
+      const payoutId = freshPayoutId();
+      const original = Buffer.from(await signMessage(buildPayoutMime({ payoutId }), dkimKey));
+      const options = { db: asDb(tx), resolver: stubResolver({ [keyName()]: dkimKey }), now: new Date("2026-12-04T03:00:00Z") };
+      const first = await uploadMidtransPayoutEmail(original, staff.id, options);
+      expect(first.status).toBe("pending");
+
+      await rejectMidtransPayout({ emailId: first.id!, reason: "Bukan payout kita" }, staff.id, tx);
+      expect(await tx.select({ reason: midtransPayoutRejections.reason }).from(midtransPayoutRejections).where(eq(midtransPayoutRejections.payoutId, payoutId))).toEqual([{ reason: "Bukan payout kita" }]);
+
+      const copy = await uploadMidtransPayoutEmail(Buffer.concat([received(1), original]), staff.id, options);
+      expect(copy).toMatchObject({ status: "duplicate", reason: "owner_rejected" });
+      await runW12(tx);
+      expect(await activeJournals(tx, payoutId)).toEqual([]);
+      const copyId = copy.status === "duplicate" && copy.id ? copy.id : "";
+      expect((await getMidtransPayoutDetail(copyId, tx))!.actions).toMatchObject({ canUnreject: true, canReject: false });
+
+      // Even a copy forced live by hand never posts (eligibility; the 0074 journal guard is tested in packages/db).
+      await tx.execute(sql`savepoint forced`);
+      await tx.update(midtransPayoutEmails).set({ status: "pending", rejectReason: null }).where(eq(midtransPayoutEmails.id, copyId));
+      await runW12(tx);
+      expect(await activeJournals(tx, payoutId)).toEqual([]);
+      await tx.execute(sql`rollback to savepoint forced`);
+
+      expect((await refusal(unrejectMidtransPayout({ emailId: copyId, reason: "x" }, staff.id, tx))).message).toBe(PAYOUT_MESSAGES.reason);
+      const lifted = await unrejectMidtransPayout({ emailId: copyId, reason: "Ternyata payout kita" }, staff.id, tx);
+      expect(lifted).toEqual({ payoutId, restored: "pending" });
+      expect(await tx.select().from(midtransPayoutRejections).where(eq(midtransPayoutRejections.payoutId, payoutId))).toEqual([]);
+      const [audit] = await tx.select().from(auditLog).where(and(eq(auditLog.entityId, payoutId), eq(auditLog.action, "unreject")));
+      expect(audit).toMatchObject({ actorStaffUserId: staff.id, after: { reason: "Ternyata payout kita", emailId: copyId, restored: "pending" } });
+      await runW12(tx);
+      expect(await activeJournals(tx, payoutId)).toHaveLength(1);
+
+      // The first rejected copy stays rejected; un-rejecting it again is refused.
+      expect((await refusal(unrejectMidtransPayout({ emailId: first.id!, reason: "Lagi" }, staff.id, tx))).message).toBe(PAYOUT_MESSAGES.notRejected);
+    });
+  });
+
+  test("a copy whose raw email was purged lifts the rejection without coming back; an expired copy comes back for review", async () => {
+    await withRollback(async (tx) => {
+      const staff = await setup(tx);
+      const { id, payoutId } = await emailRow(tx, { status: "needs_review", reviewReason: "dkim_expired", dkimExpired: true });
+      await rejectMidtransPayout({ emailId: id, reason: "Bukan payout kita" }, staff.id, tx);
+      const purged = await emailRow(tx, { payoutId, status: "duplicate", rejectReason: "owner_rejected", rawMime: null, rawPurgedAt: new Date("2026-12-01T00:00:00Z") });
+      expect(await unrejectMidtransPayout({ emailId: purged.id, reason: "Ternyata payout kita" }, staff.id, tx)).toEqual({ payoutId, restored: null });
+
+      await tx.insert(midtransPayoutRejections).values({ payoutId, reason: "Tolak lagi" });
+      expect(await unrejectMidtransPayout({ emailId: id, reason: "Ternyata payout kita" }, staff.id, tx)).toEqual({ payoutId, restored: "needs_review" });
+      expect(await rowOf(tx, id)).toMatchObject({ status: "needs_review", reviewReason: "dkim_expired", rejectReason: null });
+    });
+  });
+});
+
+describe("Batalkan pembukuan reports the real outcome (finding 4)", () => {
+  test("the reversing journal exists when the void returns, without a posting run", async () => {
+    await withRollback(async (tx) => {
+      const staff = await setup(tx);
+      await fundTo(tx, staff.id, 239_000);
+      const { id, payoutId } = await emailRow(tx);
+      await runW12(tx);
+      const [journal] = await activeJournals(tx, payoutId);
+
+      expect(await voidMidtransPayout({ emailId: id, reason: "Salah rekening" }, staff.id, tx, NOW)).toEqual({ payoutId, hadJournal: true, reversed: true });
+      expect(await activeJournals(tx, payoutId)).toEqual([]);
+      const [reversal] = await tx.select().from(journalEntries).where(eq(journalEntries.reversesEntryId, journal!.id));
+      expect(reversal).toMatchObject({ kind: "reversal", sourceId: payoutId });
+      // A later run has nothing left to do for it.
+      await runW12(tx);
+      expect(await tx.select().from(journalEntries).where(eq(journalEntries.reversesEntryId, journal!.id))).toHaveLength(1);
+    });
+  });
+
+  test("an approved payout with no journal yet: nothing to reverse, said so", async () => {
+    await withRollback(async (tx) => {
+      const staff = await setup(tx);
+      await fundTo(tx, staff.id, 239_000);
+      const { id, payoutId } = await emailRow(tx, { destAccountLast4: "1111" });
+      await approveMidtransPayout({ emailId: id, note: "Cocok mutasi", remainderAccountCode: null, expectedRemainder: 0, expectedWaived: [MIDTRANS_PAYOUT_ISSUES.destinationMismatch] }, staff.id, tx, NOW);
+      expect(await voidMidtransPayout({ emailId: id, reason: "Batal" }, staff.id, tx, NOW)).toEqual({ payoutId, hadJournal: false, reversed: false });
+    });
+  });
+});
+
+describe("the smaller correctness findings (finding 5)", () => {
+  test("approval refuses a failure that appeared after the page loaded", async () => {
+    await withRollback(async (tx) => {
+      const staff = await setup(tx);
+      await fundTo(tx, staff.id, 239_000);
+      const { id } = await emailRow(tx, { destAccountLast4: "1111" });
+      const base = { emailId: id, note: "Cocok mutasi", remainderAccountCode: null, expectedRemainder: 0 };
+      // The page loaded before the destination check failed: it showed nothing to waive.
+      expect((await refusal(approveMidtransPayout({ ...base, expectedWaived: [] }, staff.id, tx, NOW))).message).toBe(PAYOUT_MESSAGES.checksChanged);
+      expect((await rowOf(tx, id)).status).toBe("pending");
+      await approveMidtransPayout({ ...base, expectedWaived: [MIDTRANS_PAYOUT_ISSUES.destinationMismatch] }, staff.id, tx, NOW);
+      expect((await rowOf(tx, id)).status).toBe("approved");
+    });
+  });
+
+  test("a row with no payout id and an expired signature can be closed with Tolak", async () => {
+    await withRollback(async (tx) => {
+      const staff = await setup(tx);
+      const unparsed = { grossSen: null, mdrSen: null, transactionFeeSen: null, refundSen: null, transferFeeSen: null, netSen: null, destBankName: null, destAccountName: null, destBranch: null, destAccountLast4: null };
+      const { id } = await emailRow(tx, { status: "needs_review", reviewReason: "parse_failed", parseProblems: ["missing:payout_id"], dkimExpired: true, payoutId: null, ...unparsed });
+      expect((await getMidtransPayoutDetail(id, tx))!.actions.canReject).toBe(true);
+      await rejectMidtransPayout({ emailId: id, reason: "Bukan email payout" }, staff.id, tx);
+      expect(await rowOf(tx, id)).toMatchObject({ status: "rejected", rejectReason: "owner_rejected", dkimExpired: true, parseProblems: null });
+      expect((await listMidtransPayouts("rejected", undefined, "100", tx)).rows.map((row) => row.emailId)).toContain(id);
     });
   });
 });
