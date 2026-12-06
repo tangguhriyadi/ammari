@@ -11,6 +11,7 @@ import { parseEntryNos, PAYOUT_EML_MAX_BYTES, PAYOUT_MESSAGES, rejectReasonLabel
 import {
   approveMidtransPayout,
   markMidtransPayoutManual,
+  reparseMidtransPayoutEmailForStaff,
   rejectMidtransPayout,
   saveMidtransPayoutSettings,
   unrejectMidtransPayout,
@@ -95,6 +96,22 @@ export async function unrejectPayoutAction(input: z.input<typeof reasonSchema>):
   return runAction(async () => {
     const { payoutId, restored } = await unrejectMidtransPayout(parsed.data, session.staffUser.id);
     return { restored, ...(await afterWrite(payoutId)) };
+  });
+}
+
+const reparseSchema = z.object({ emailId: id });
+
+/** "Baca ulang email": parses the stored email again after a parser fix. `status` is where the row went; a covered
+ * payout stays manual and a rejected one is refused, so neither ever posts. */
+export async function reparsePayoutEmailAction(
+  input: z.input<typeof reparseSchema>,
+): Promise<ActionResult<{ parsed: boolean; status: MidtransPayoutEmailStatus; booked: boolean }>> {
+  const session = await requireAllPermissions(KEYS);
+  const parsed = reparseSchema.safeParse(input);
+  if (!parsed.success) return invalid(parsed.error);
+  return runAction(async () => {
+    const outcome = await reparseMidtransPayoutEmailForStaff(parsed.data, session.staffUser.id);
+    return { parsed: outcome.parsed, status: outcome.after.status, ...(await afterWrite(outcome.payoutId)) };
   });
 }
 

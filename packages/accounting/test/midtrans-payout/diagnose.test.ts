@@ -52,7 +52,7 @@ const SECRETS = [
   "noreply@midtrans.com",
   "Payout Request",
   "fake-0001",
-  ...DEFAULT_DESTINATION.map(([, value]) => value),
+  ...DEFAULT_DESTINATION.map(([, value]) => value).filter((value) => value !== ""),
 ];
 
 function expectNoSecrets(output: string): void {

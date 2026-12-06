@@ -249,7 +249,8 @@ async function sameEmailOrThrow(tx: Tx, row: NewRow): Promise<IngestMidtransPayo
   return { status: "duplicate", reason: "same_email", id: null, existingId: same.id, existingStatus: same.status, existingRejectReason: same.rejectReason, payoutId: same.payoutId };
 }
 
-function fieldColumns(fields: MidtransPayoutFields) {
+/** The parsed columns of a row (also used by "Baca ulang email", ./reparse). */
+export function fieldColumns(fields: MidtransPayoutFields) {
   return {
     grossSen: fields.grossSen,
     mdrSen: fields.mdrSen,

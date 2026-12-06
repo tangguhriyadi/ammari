@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { parseMidtransPayoutEmail, type MidtransPayoutFields } from "../../src/midtrans-payout/parse";
-import { buildPayoutHtml, buildPayoutText, DEFAULT_DESTINATION, DEFAULT_SUMMARY, FAKE_PAYOUT_ID, type Row } from "./fixtures";
+import { buildPayoutHtml, buildPayoutText, DEFAULT_DESTINATION, DEFAULT_SUMMARY, FAKE_FULL_ACCOUNT_NUMBER, FAKE_PAYOUT_ID, MASKED_DESTINATION, type Row } from "./fixtures";
 
 // §5 of docs/plans/midtrans-payout-email.md: the strict parser. A pure function from the authenticated
 // message's HTML (or, without HTML, its text) to the payout fields or a list of problem codes. The codes
@@ -16,7 +16,8 @@ const EXPECTED: MidtransPayoutFields = {
   netSen: 23_456_000,
   destBankName: "BCA",
   destAccountName: "Toko Contoh Sejahtera",
-  destBranch: "KCP Contoh Raya",
+  // The real layout: "Branch Name" present with an empty value.
+  destBranch: null,
   destAccountLast4: "5678",
 };
 
@@ -173,7 +174,7 @@ describe("parseMidtransPayoutEmail: destination account", () => {
     ["account_number", "Account Number"],
     ["account_name", "Account Name"],
     ["bank_name", "Bank Name"],
-    ["branch", "Branch"],
+    ["branch", "Branch Name"],
   ])("missing %s", (code, label) => {
     const destination = DEFAULT_DESTINATION.filter(([l]) => l !== label);
     expect(problemsOf(buildPayoutHtml({ destination }))).toEqual([`missing:${code}`]);
@@ -184,21 +185,67 @@ describe("parseMidtransPayoutEmail: destination account", () => {
     expect(problemsOf(buildPayoutHtml({ destination }))).toEqual(["duplicate:bank_name"]);
   });
 
-  test("empty destination value", () => {
-    const destination = setValue(DEFAULT_DESTINATION, "Branch", "   ");
-    expect(problemsOf(buildPayoutHtml({ destination }))).toEqual(["missing:branch"]);
+  test("an empty value is still missing for a required destination line", () => {
+    const destination = setValue(DEFAULT_DESTINATION, "Bank Name", "   ");
+    expect(problemsOf(buildPayoutHtml({ destination }))).toEqual(["missing:bank_name"]);
   });
 
-  test("an account number shown in full is a problem, and is never returned", () => {
-    const destination = setValue(DEFAULT_DESTINATION, "Account Number", "1234565678");
+  test("Branch Name present with an empty value is ok, stored as null (HTML and text)", () => {
+    for (const branch of ["", "   "]) {
+      const destination = setValue(DEFAULT_DESTINATION, "Branch Name", branch);
+      for (const result of [parseMidtransPayoutEmail({ html: buildPayoutHtml({ destination }) }), parseMidtransPayoutEmail({ text: buildPayoutText({ destination }) })]) {
+        expect(result).toEqual({ ok: true, fields: EXPECTED });
+      }
+    }
+  });
+
+  test("Branch Name as a lone cell (its value cell left out) is an empty branch, ok", () => {
+    const html = buildPayoutHtml().replace(/<td style="padding:4px">Branch Name<\/td>\s*<td[^>]*><\/td>/, '<td style="padding:4px">Branch Name</td>');
+    expect(html).not.toMatch(/Branch Name<\/td>\s*<td/);
+    expect(parseMidtransPayoutEmail({ html })).toEqual({ ok: true, fields: EXPECTED });
+  });
+
+  test("the Branch Name label missing altogether is still a problem", () => {
+    const destination = DEFAULT_DESTINATION.filter(([label]) => label !== "Branch Name");
+    expect(parseMidtransPayoutEmail({ html: buildPayoutHtml({ destination }) })).toEqual({ ok: false, problems: ["missing:branch"], payoutId: FAKE_PAYOUT_ID });
+  });
+
+  test("Branch Name twice (even both empty) is a duplicate", () => {
+    const destination = [...DEFAULT_DESTINATION, ["Branch Name", ""] as Row];
+    expect(problemsOf(buildPayoutHtml({ destination }))).toEqual(["duplicate:branch"]);
+  });
+
+  test("a filled branch is kept, whitespace collapsed (the older layout, masked number)", () => {
+    const result = parseMidtransPayoutEmail({ html: buildPayoutHtml({ destination: setValue(MASKED_DESTINATION, "Branch", "  KCP   Contoh Raya ") }) });
+    expect(result).toEqual({ ok: true, fields: { ...EXPECTED, destBranch: "KCP Contoh Raya" } });
+  });
+
+  test("an account number shown in full: only its last 4 digits are returned, never the number", () => {
+    for (const result of [parseMidtransPayoutEmail({ html: buildPayoutHtml() }), parseMidtransPayoutEmail({ text: buildPayoutText() })]) {
+      expect(result.ok && result.fields.destAccountLast4).toBe("5678");
+      expect(JSON.stringify(result)).not.toContain(FAKE_FULL_ACCOUNT_NUMBER);
+      expect(JSON.stringify(result)).not.toContain(FAKE_FULL_ACCOUNT_NUMBER.slice(0, -4));
+    }
+  });
+
+  test.each([["7319 0244 6567 8"], ["7319-0244-65678"], ["731902 - 4465678"], ["123456"]])("full numbers with spaces/dashes: %s", (number) => {
+    const result = parseMidtransPayoutEmail({ html: buildPayoutHtml({ destination: setValue(DEFAULT_DESTINATION, "Account Number", number) }) });
+    expect(result.ok && result.fields.destAccountLast4).toBe(number.replace(/[ -]/g, "").slice(-4));
+  });
+
+  test("a bad account number never puts the number in the result", () => {
+    const destination = setValue(DEFAULT_DESTINATION, "Account Number", "12345");
     const result = parseMidtransPayoutEmail({ html: buildPayoutHtml({ destination }) });
-    expect(result).toEqual({ ok: false, problems: ["unmasked_account_number"], payoutId: FAKE_PAYOUT_ID });
-    expect(JSON.stringify(result)).not.toContain("1234565678");
+    expect(result).toEqual({ ok: false, problems: ["bad_account_number"], payoutId: FAKE_PAYOUT_ID });
   });
 
-  test.each([["xxxxxx5678"], ["XXXX-5678"], ["•••• 5678"], ["123*****5678"]])("masked forms: %s", (number) => {
+  test.each([["xxxxxx5678"], ["XXXX-5678"], ["•••• 5678"], ["123*****5678"], ["******5678"]])("masked forms: %s", (number) => {
     const result = parseMidtransPayoutEmail({ html: buildPayoutHtml({ destination: setValue(DEFAULT_DESTINATION, "Account Number", number) }) });
     expect(result.ok && result.fields.destAccountLast4).toBe("5678");
+  });
+
+  test.each([["12345"], ["1".repeat(31)], ["1234--"], ["-12345678"], ["1234 5678 (BCA)"]])("full number not shaped like an account number: %s", (number) => {
+    expect(problemsOf(buildPayoutHtml({ destination: setValue(DEFAULT_DESTINATION, "Account Number", number) }))).toEqual(["bad_account_number"]);
   });
 
   test.each([["******567"], ["******"], ["****5678 (BCA)"]])("masked but not ending in 4 digits: %s", (number) => {
@@ -218,7 +265,7 @@ describe("parseMidtransPayoutEmail: review hardening", () => {
   });
 
   test("control characters (NUL included) never reach a stored field", () => {
-    const destination = setValue(setValue(DEFAULT_DESTINATION, "Branch", "KCP\u0000Contoh Raya"), "Bank Name", "BCA\u0001");
+    const destination = setValue(setValue(DEFAULT_DESTINATION, "Branch Name", "KCP\u0000Contoh Raya"), "Bank Name", "BCA\u0001");
     const html = parseMidtransPayoutEmail({ html: buildPayoutHtml({ destination }) });
     const text = parseMidtransPayoutEmail({ text: buildPayoutText({ destination }) });
     for (const result of [html, text]) {

@@ -177,18 +177,20 @@ export const midtransPayoutEmails = pgTable(
     ),
     check("midtrans_payout_emails_payout_id_check", sql`${table.payoutId} is null or ${table.payoutId} ~ ${PAYOUT_ID_SQL}`),
     // The parsed group (six amounts and the destination) is all set or all null; never alongside parse problems.
+    // 0075: dest_branch may be NULL in a parsed row (the real email's "Branch Name" is present but empty), never
+    // set without the rest of the group, and never blank.
     check(
       "midtrans_payout_emails_parsed_check",
-      sql`num_nonnulls(${table.grossSen}, ${table.mdrSen}, ${table.transactionFeeSen}, ${table.refundSen}, ${table.transferFeeSen}, ${table.netSen},
-            ${table.destBankName}, ${table.destAccountName}, ${table.destBranch}, ${table.destAccountLast4}) = 0
+      sql`(num_nonnulls(${table.grossSen}, ${table.mdrSen}, ${table.transactionFeeSen}, ${table.refundSen}, ${table.transferFeeSen}, ${table.netSen},
+            ${table.destBankName}, ${table.destAccountName}, ${table.destBranch}, ${table.destAccountLast4}) = 0)
         or (num_nulls(${table.grossSen}, ${table.mdrSen}, ${table.transactionFeeSen}, ${table.refundSen}, ${table.transferFeeSen}, ${table.netSen},
-              ${table.destBankName}, ${table.destAccountName}, ${table.destBranch}, ${table.destAccountLast4}, ${table.payoutId}) = 0
+              ${table.destBankName}, ${table.destAccountName}, ${table.destAccountLast4}, ${table.payoutId}) = 0
             and ${table.parseProblems} is null
             and ${table.grossSen} >= 0 and ${table.mdrSen} >= 0 and ${table.transactionFeeSen} >= 0 and ${table.refundSen} >= 0
             and ${table.transferFeeSen} >= 0 and ${table.netSen} > 0
             and btrim(${table.destBankName}) <> '' and char_length(${table.destBankName}) <= 200
             and btrim(${table.destAccountName}) <> '' and char_length(${table.destAccountName}) <= 200
-            and btrim(${table.destBranch}) <> '' and char_length(${table.destBranch}) <= 200
+            and (${table.destBranch} is null or (btrim(${table.destBranch}) <> '' and char_length(${table.destBranch}) <= 200))
             and ${table.destAccountLast4} ~ '^[0-9]{4}$')`,
     ),
     // rejected: nothing parsed (§4.2). pending/approved/voided: parsed. duplicate: carries the payout id.

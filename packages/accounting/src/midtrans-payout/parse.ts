@@ -5,6 +5,11 @@
 // exactly `[-]Rp 1.234,56`, is a problem, so a template change surfaces as *Perlu dicek* and nothing posts.
 // Problem codes never carry a value (§9.2): no amount, name or account digit ever leaves this module except
 // in the parsed fields.
+//
+// The real layout (live test, 6 Dec 2026, P784240377): the "Branch Name" row is present with an EMPTY value
+// (stored as NULL; a missing label is still a problem), and the Account Number is shown IN FULL, not masked.
+// Only its last 4 digits leave this function (for check c4); the full number is never returned, stored or
+// logged, and the raw .eml stays only under its own retention and permission rules.
 
 export interface MidtransPayoutBodies {
   html?: string | undefined;
@@ -22,8 +27,9 @@ export interface MidtransPayoutFields {
   netSen: number;
   destBankName: string;
   destAccountName: string;
-  destBranch: string;
-  /** Only the last 4 digits of the masked account number; the masked string is not kept. */
+  /** NULL when the "Branch Name" row is present with an empty value (the real layout). */
+  destBranch: string | null;
+  /** Only the last 4 digits of the account number (masked or shown in full); the number itself is never kept. */
   destAccountLast4: string;
 }
 
@@ -66,6 +72,12 @@ type DestinationKey = (typeof DESTINATION_LINES)[number]["key"];
 
 const MASK_CHARACTERS = /[*xX•]/;
 const ACCOUNT_NUMBER_CHARACTERS = /^[0-9*xX• -]+$/;
+/** A number shown in full: digits, optionally grouped by single spaces or dashes. */
+const FULL_ACCOUNT_NUMBER = /^\d+(?:[ -]+\d+)*$/;
+const FULL_ACCOUNT_DIGITS_MIN = 6;
+const FULL_ACCOUNT_DIGITS_MAX = 30;
+/** Destination rows whose value may be empty (stored as NULL); their label must still appear exactly once. */
+const OPTIONAL_VALUE: ReadonlySet<DestinationKey> = new Set(["branch"]);
 
 export function parseMidtransPayoutEmail(bodies: MidtransPayoutBodies): MidtransPayoutParseResult {
   const grid = bodies.html?.trim() ? htmlToGrid(bodies.html) : bodies.text?.trim() ? textToGrid(bodies.text) : null;
@@ -86,7 +98,7 @@ export function parseMidtransPayoutEmail(bodies: MidtransPayoutBodies): Midtrans
   const destinationValues = new Map<DestinationKey, string[]>();
   let extraSummaryRow = false;
   for (const row of grid.rows) {
-    const pair = labelValueOf(row);
+    const pair = labelValueOf(row) ?? optionalLabelAlone(row);
     if (!pair) continue;
     const label = normalizeLabel(pair.label);
     const summary = SUMMARY_LINES.find((line) => line.label === label);
@@ -123,24 +135,26 @@ export function parseMidtransPayoutEmail(bodies: MidtransPayoutBodies): Midtrans
 
   const destination = new Map<DestinationKey, string>();
   for (const line of DESTINATION_LINES) {
-    const values = (destinationValues.get(line.key) ?? []).filter((value) => value.trim() !== "");
+    const all = destinationValues.get(line.key) ?? [];
+    if (OPTIONAL_VALUE.has(line.key)) {
+      // The label must be there exactly once; its value may be empty.
+      if (all.length === 0) problems.push(`missing:${line.key}`);
+      else if (all.length > 1) problems.push(`duplicate:${line.key}`);
+      else destination.set(line.key, all[0]!);
+      continue;
+    }
+    const values = all.filter((value) => value.trim() !== "");
     if (values.length === 0) problems.push(`missing:${line.key}`);
     else if (values.length > 1) problems.push(`duplicate:${line.key}`);
     else destination.set(line.key, values[0]!);
   }
 
-  let last4: string | null = null;
   const accountNumber = destination.get("account_number");
-  if (accountNumber !== undefined) {
-    const number = accountNumber.trim();
-    if (!ACCOUNT_NUMBER_CHARACTERS.test(number)) problems.push("bad_account_number");
-    else if (!MASK_CHARACTERS.test(number)) problems.push("unmasked_account_number");
-    else if (!/\d{4}$/.test(number)) problems.push("bad_account_number");
-    else last4 = number.slice(-4);
-  }
+  const last4 = accountNumber === undefined ? null : accountLast4(accountNumber);
+  if (accountNumber !== undefined && last4 === null) problems.push("bad_account_number");
   const accountName = collapse(destination.get("account_name") ?? "");
   const bankName = (destination.get("bank_name") ?? "").trim();
-  const branch = (destination.get("branch") ?? "").trim();
+  const branch = collapse(destination.get("branch") ?? "");
   for (const [key, value] of [
     ["account_name", accountName],
     ["bank_name", bankName],
@@ -164,10 +178,32 @@ export function parseMidtransPayoutEmail(bodies: MidtransPayoutBodies): Midtrans
       netSen: amounts.get("net")!,
       destBankName: bankName,
       destAccountName: accountName,
-      destBranch: branch,
+      destBranch: branch === "" ? null : branch,
       destAccountLast4: last4,
     },
   };
+}
+
+/** A one-cell row that is exactly the label of a destination line whose value may be empty (`Branch Name` with
+ * its value cell left out altogether): that label with an empty value. */
+function optionalLabelAlone(row: readonly string[]): { label: string; value: string } | null {
+  if (row.length !== 1) return null;
+  const label = normalizeLabel(row[0] ?? "");
+  const line = DESTINATION_LINES.find((candidate) => OPTIONAL_VALUE.has(candidate.key) && (candidate.labels as readonly string[]).includes(label));
+  return line ? { label: row[0]!, value: "" } : null;
+}
+
+/** The last 4 digits of the destination account number, or null when it is not an account number. Accepted: a
+ * masked number ending in 4 digits (`******5678`, `XXXX-5678`), or the number in full (the real layout), digits
+ * optionally grouped by spaces or dashes. The number itself never leaves this function. */
+function accountLast4(value: string): string | null {
+  const number = value.trim();
+  if (!ACCOUNT_NUMBER_CHARACTERS.test(number)) return null;
+  if (MASK_CHARACTERS.test(number)) return /\d{4}$/.test(number) ? number.slice(-4) : null;
+  if (!FULL_ACCOUNT_NUMBER.test(number)) return null;
+  const digits = number.replace(/[ -]/g, "");
+  if (digits.length < FULL_ACCOUNT_DIGITS_MIN || digits.length > FULL_ACCOUNT_DIGITS_MAX) return null;
+  return digits.slice(-4);
 }
 
 function pushTo<K>(map: Map<K, string[]>, key: K, value: string): void {

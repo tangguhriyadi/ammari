@@ -19,7 +19,21 @@ export const DEFAULT_SUMMARY: readonly Row[] = [
   ["Net (Rounded) Payout Amount", "Rp 234.560,00"],
 ];
 
+/** A made-up account number shown in full, as the real email does (live test, 6 Dec 2026). Tests assert it
+ * never reaches a stored field, a log line, an audit row or a rendered page: only its last 4 digits (5678). */
+export const FAKE_FULL_ACCOUNT_NUMBER = "7319024465678";
+
+/** The real layout (live test, 6 Dec 2026): the account number in full and a "Branch Name" row with an empty
+ * value. */
 export const DEFAULT_DESTINATION: readonly Row[] = [
+  ["Account Number", FAKE_FULL_ACCOUNT_NUMBER],
+  ["Account Name", "Toko  Contoh   Sejahtera"],
+  ["Bank Name", "BCA"],
+  ["Branch Name", ""],
+];
+
+/** The layout the parser was first written against: a masked number and a filled branch. Still accepted. */
+export const MASKED_DESTINATION: readonly Row[] = [
   ["Account Number", "******5678"],
   ["Account Name", "Toko  Contoh   Sejahtera"],
   ["Bank Name", "BCA"],

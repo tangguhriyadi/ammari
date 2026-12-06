@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   voidMidtransPayout: vi.fn(),
   runMidtransPayoutPosting: vi.fn(),
   readMidtransPayoutRawEmail: vi.fn(),
+  reparseMidtransPayoutEmailForStaff: vi.fn(),
 }));
 vi.mock("@/lib/auth/staff-session", () => ({ getStaffSession: mocks.getStaffSession }));
 vi.mock("@/lib/admin-revalidate", () => ({ revalidateAdmin: vi.fn() }));
@@ -33,6 +34,7 @@ vi.mock("@/lib/accounting/midtrans-payout-review", () => ({
   saveMidtransPayoutSettings: mocks.saveMidtransPayoutSettings,
   uploadMidtransPayoutEmail: mocks.uploadMidtransPayoutEmail,
   voidMidtransPayout: mocks.voidMidtransPayout,
+  reparseMidtransPayoutEmailForStaff: mocks.reparseMidtransPayoutEmailForStaff,
 }));
 vi.mock("@/lib/accounting/midtrans-payout", () => ({ runMidtransPayoutPosting: mocks.runMidtransPayoutPosting, ingestNeedsPosting: () => false }));
 vi.mock("@/lib/accounting/midtrans-payout-raw", () => ({ readMidtransPayoutRawEmail: mocks.readMidtransPayoutRawEmail }));
@@ -61,6 +63,7 @@ const calls = {
   mark: () => actions.markPayoutManualAction({ emailId: ID, payoutId: null, entryNos: "ju-202611-0001, JU-202611-0001", note: "Dicatat", acknowledgeNoPayoutAccount: false }),
   settings: () => actions.savePayoutSettingsAction({ bankName: "BCA", accountName: "Toko Contoh", accountLast4: "5678" }),
   upload: () => actions.uploadPayoutEmailAction(emlForm()),
+  reparse: () => actions.reparsePayoutEmailAction({ emailId: ID }),
 };
 const writes = [
   mocks.approveMidtransPayout,
@@ -70,6 +73,7 @@ const writes = [
   mocks.markMidtransPayoutManual,
   mocks.saveMidtransPayoutSettings,
   mocks.uploadMidtransPayoutEmail,
+  mocks.reparseMidtransPayoutEmailForStaff,
 ];
 
 beforeEach(() => {
@@ -78,6 +82,13 @@ beforeEach(() => {
   mocks.voidMidtransPayout.mockResolvedValue({ payoutId: "P123456789", hadJournal: true, reversed: true });
   mocks.unrejectMidtransPayout.mockResolvedValue({ payoutId: "P123456789", restored: "pending" });
   mocks.uploadMidtransPayoutEmail.mockResolvedValue({ status: "pending", id: ID, payoutId: "P123456789" });
+  mocks.reparseMidtransPayoutEmailForStaff.mockResolvedValue({
+    emailId: ID,
+    payoutId: "P123456789",
+    parsed: true,
+    before: { status: "manual", reviewReason: "parse_failed", parseProblems: ["missing:branch"] },
+    after: { status: "manual", reviewReason: null, parseProblems: null },
+  });
 });
 
 describe("permissions", () => {
@@ -135,6 +146,14 @@ describe("refusals", () => {
   test("a malformed id never reaches the write", async () => {
     await expect(actions.voidPayoutAction({ emailId: "x", reason: "Salah" })).resolves.toMatchObject({ ok: false });
     expect(mocks.voidMidtransPayout).not.toHaveBeenCalled();
+    await expect(actions.reparsePayoutEmailAction({ emailId: "x" })).resolves.toMatchObject({ ok: false });
+    expect(mocks.reparseMidtransPayoutEmailForStaff).not.toHaveBeenCalled();
+  });
+
+  test("Baca ulang email reports where the row went; a refusal comes back as data", async () => {
+    await expect(calls.reparse()).resolves.toEqual({ ok: true, data: { parsed: true, status: "manual", booked: true } });
+    mocks.reparseMidtransPayoutEmailForStaff.mockRejectedValue(new ActionError("Payout ini sudah ditolak."));
+    await expect(calls.reparse()).resolves.toEqual({ ok: false, error: "Payout ini sudah ditolak." });
   });
 
   test("void reports the real outcome of the reversal, without a separate posting run", async () => {
