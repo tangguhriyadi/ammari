@@ -2,7 +2,7 @@ import { createHash, createHmac, randomInt } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import type { Database } from "@ammari/accounting/ledger-write";
-import { authIpThrottle, midtransPayoutEmails } from "@ammari/db/schema";
+import { authIpThrottle, midtransPayoutCoverage, midtransPayoutEmails } from "@ammari/db/schema";
 import { withRollback, type TestTx } from "@ammari/db/test-utils";
 import {
   buildPayoutMime,
@@ -37,7 +37,9 @@ afterEach(() => {
 });
 
 function freshPayoutId(): string {
-  return `P${randomInt(100_000_000, 999_999_999)}${randomInt(100, 999)}`;
+  const id = `P${randomInt(100_000_000, 999_999_999)}${randomInt(100, 999)}`;
+  // The logging test looks for the fixture's account digits in the log lines: never let a random id contain them.
+  return id.includes("5678") ? freshPayoutId() : id;
 }
 
 async function genuineEmail(): Promise<Buffer> {
@@ -306,6 +308,60 @@ describe("idempotency and retryable failures", () => {
       const response = await harness(tx, { resolver: failing }).send(inboundRequest(body));
       expect(response.status).toBe(503);
       expect(await rowsFor(tx, body)).toHaveLength(0);
+    });
+  });
+});
+
+describe("the post-commit W12 run is scheduled only for outcomes that can change the books", () => {
+  function scheduling(tx: TestTx) {
+    const tasks: (() => Promise<void>)[] = [];
+    const postPayouts = vi.fn(async () => {});
+    const { send } = harness(tx, { afterIngest: (task) => tasks.push(task), postPayouts });
+    return {
+      tasks,
+      postPayouts,
+      outcome: async (body: Buffer) => ((await (await send(inboundRequest(body))).json()) as { status: string }).status,
+    };
+  }
+  const signed = async (options: Parameters<typeof buildPayoutMime>[0], signing: Parameters<typeof signMessage>[2] = {}) =>
+    Buffer.from(await signMessage(buildPayoutMime(options), dkimKey, signing));
+
+  test("pending → scheduled once, and the task runs the posting", async () => {
+    await withRollback(async (tx) => {
+      const { tasks, postPayouts, outcome } = scheduling(tx);
+      expect(await outcome(await genuineEmail())).toBe("pending");
+      expect(tasks).toHaveLength(1);
+      await tasks[0]!();
+      expect(postPayouts).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test("a conflicting copy (payout_conflict) → scheduled; an identical copy and a replay → not", async () => {
+    await withRollback(async (tx) => {
+      const { tasks, outcome } = scheduling(tx);
+      const payoutId = freshPayoutId();
+      const first = await signed({ payoutId });
+      expect(await outcome(first)).toBe("pending");
+      tasks.length = 0;
+      expect(await outcome(first)).toBe("duplicate"); // the same bytes
+      expect(await outcome(await signed({ payoutId, date: "Fri, 20 Nov 2026 05:00:00 +0700" }))).toBe("duplicate"); // same values
+      expect(tasks).toHaveLength(0);
+      expect(await outcome(await signed({ payoutId, destination: [["Account Number", "******9999"], ["Account Name", "Toko Contoh"], ["Bank Name", "BCA"], ["Branch", "KCP Contoh"]] }))).toBe("duplicate");
+      expect(tasks).toHaveLength(1);
+    });
+  });
+
+  test("rejected, parse failure, expired signature and covered payout → not scheduled", async () => {
+    await withRollback(async (tx) => {
+      const { tasks, outcome } = scheduling(tx);
+      const covered = freshPayoutId();
+      await tx.insert(midtransPayoutCoverage).values({ payoutId: covered, note: "Dicatat manual (uji)" });
+      expect(await outcome(junkEmail())).toBe("rejected");
+      expect(await outcome(await signed({ payoutId: freshPayoutId(), summary: [["MDR", "Rp 0,00"]] }))).toBe("needs_review");
+      const signedAt = new Date(NOW.getTime() - 5 * 60 * 60 * 1000);
+      expect(await outcome(await signed({ payoutId: freshPayoutId() }, { signTime: signedAt, expires: new Date(signedAt.getTime() + 2 * 60 * 60 * 1000) }))).toBe("needs_review");
+      expect(await outcome(await signed({ payoutId: covered }))).toBe("manual");
+      expect(tasks).toHaveLength(0);
     });
   });
 });

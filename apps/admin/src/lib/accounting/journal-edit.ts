@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { inReadCommitted, insertLines, insertReversal, loadClosedMonths, nextEntryNo, truncateDescription } from "@ammari/accounting/ledger-write";
 import { monthStartOf } from "@ammari/accounting";
-import { getBooksStart } from "@ammari/accounting/runner";
+import { getBooksStart, lockMidtransPayout } from "@ammari/accounting/runner";
 import { isPostgresConstraintViolation } from "@ammari/commerce/errors";
-import { journalEntries, journalLines, privateFiles, recordAttachments, type PrivateFileContentType } from "@ammari/db/schema";
+import { journalEntries, journalLines, midtransPayoutCoverageJournals, privateFiles, recordAttachments, type PrivateFileContentType } from "@ammari/db/schema";
 import { ActionError, FieldError } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
@@ -28,6 +28,10 @@ import { monthLabel } from "./period-rules";
 // lampiran" and the attachment triggers take), the version is recomputed under it, and a mismatch is
 // refused, so an edit never carries over a set of files the user did not see, and two edits of one
 // journal serialise: the second sees the first's reversal.
+//
+// A journal that covers Midtrans payouts ("booked by hand", midtrans-payout-email.md §7) hands its links to
+// the replacement in the same transaction. Those payouts' advisory locks are taken FIRST, before the journal
+// row and any month lock: the same order as "Tandai sudah dicatat manual" and the posting runner.
 
 export const JOURNAL_EDIT_MESSAGES = {
   notFound: "Jurnal tidak ditemukan.",
@@ -151,6 +155,15 @@ function normalizeNote(note: string | null | undefined): string | null {
   return trimmed;
 }
 
+async function coveredPayoutIds(db: Database, entryId: string): Promise<string[]> {
+  const rows = await db
+    .select({ payoutId: midtransPayoutCoverageJournals.payoutId })
+    .from(midtransPayoutCoverageJournals)
+    .where(eq(midtransPayoutCoverageJournals.journalEntryId, entryId))
+    .orderBy(asc(midtransPayoutCoverageJournals.payoutId));
+  return rows.map((row) => row.payoutId);
+}
+
 /** "Simpan perubahan": reverse + repost in one transaction. Returns the new journal. Callers check
  * accounting.view + accounting.manage. */
 export async function editManualJournal(
@@ -182,6 +195,8 @@ export async function editManualJournal(
 
   try {
     return await inReadCommitted(db, async (tx) => {
+      const locked = await coveredPayoutIds(tx, input.entryId);
+      for (const payoutId of locked) await lockMidtransPayout(tx, payoutId);
       const [target] = await tx.select().from(journalEntries).where(eq(journalEntries.id, input.entryId)).for("update");
       if (!target) throw new ActionError(JOURNAL_EDIT_MESSAGES.notFound);
       const closedMonths = await loadClosedMonths(tx);
@@ -247,6 +262,23 @@ export async function editManualJournal(
       // insertReversal dates it in the first open month when the original's is closed: refused above,
       // and by 0070's deferred trigger at commit.
       if (reversal.entryDate !== target.entryDate) throw new ActionError(JOURNAL_EDIT_MESSAGES.originalMonthClosed(monthLabel(monthStartOf(target.entryDate))));
+
+      // Re-read under the journal's row lock, which a new link waits for: one added since the locks above
+      // means this edit does not hold its payout's lock, so it is refused and can simply be retried.
+      const covered = await coveredPayoutIds(tx, target.id);
+      if (covered.some((payoutId) => !locked.includes(payoutId))) throw new ActionError(JOURNAL_EDIT_MESSAGES.stale);
+      if (covered.length > 0) {
+        await tx.update(midtransPayoutCoverageJournals).set({ journalEntryId: entry.id }).where(eq(midtransPayoutCoverageJournals.journalEntryId, target.id));
+        for (const payoutId of covered) {
+          await writeAuditLog(tx, {
+            actorStaffUserId,
+            action: "move_coverage_link",
+            entityType: "midtrans_payout",
+            entityId: payoutId,
+            after: { fromEntryNo: target.entryNo, toEntryNo: entry.entryNo },
+          });
+        }
+      }
 
       await writeAuditLog(tx, {
         actorStaffUserId,

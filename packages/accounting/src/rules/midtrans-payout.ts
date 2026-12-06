@@ -211,6 +211,23 @@ function issue(failures: Failure[], row: MidtransPayoutSnapshot): PostingOutcome
   };
 }
 
+/** c8 on its own (the mappings resolve), for the review page: the issue it would raise, or null. */
+export function midtransPayoutAccountIssue(context: PostingContext): { issueCode: string; details: Record<string, unknown> } | null {
+  const outcome = resolveOrIssue(() => {
+    midtransPayoutAccounts(context);
+    return { kind: "none" };
+  });
+  return outcome.kind === "issue" ? { issueCode: outcome.issueCode, details: outcome.details } : null;
+}
+
+function midtransPayoutAccounts(context: PostingContext): { bank: string; receivable: string; feeAccount: string } {
+  return {
+    bank: mappedAccount(context, "cash.midtrans_payout", "unmapped_payment_method", { method: "midtrans_payout" }),
+    receivable: systemAccount(context, "receivable.midtrans"),
+    feeAccount: systemAccount(context, "expense.payment_gateway"),
+  };
+}
+
 export function midtransPayoutOutcome(row: MidtransPayoutSnapshot, context: PostingContext): PostingOutcome {
   const amounts = parsedAmounts(row);
   if (!amounts) return { kind: "issue", issueCode: MIDTRANS_PAYOUT_ISSUES.notEligible, details: { payoutId: row.payoutId, emailId: row.id, reason: "not_parsed" } };
@@ -219,9 +236,7 @@ export function midtransPayoutOutcome(row: MidtransPayoutSnapshot, context: Post
 
   return resolveOrIssue(() => {
     // c8: mappings resolve.
-    const bank = mappedAccount(context, "cash.midtrans_payout", "unmapped_payment_method", { method: "midtrans_payout" });
-    const receivable = systemAccount(context, "receivable.midtrans");
-    const feeAccount = systemAccount(context, "expense.payment_gateway");
+    const { bank, receivable, feeAccount } = midtransPayoutAccounts(context);
     const gross = amounts.grossSen / 100;
     const refund = amounts.refundSen / 100;
     const net = amounts.netSen / 100;

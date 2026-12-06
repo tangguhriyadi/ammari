@@ -9,6 +9,7 @@ import {
   expenseItems,
   fixedAssets,
   journalEntries,
+  MIDTRANS_PAYOUT_SOURCE_TYPE,
   postingIssues,
   postingRuns,
   productionBatches,
@@ -203,6 +204,25 @@ function samePlan(planned: PlannedOutcome, events: PostingEvent[], ruleVersion: 
   return true;
 }
 
+/** Open W12 issues whose payout no longer has a live email row or an active journal (the owner's "Tolak", also when
+ * it committed while a run was recording the issue): a `none` event, so the run resolves them. A key with an active
+ * journal is never included, so this can never reverse one. */
+async function orphanedMidtransPayoutEvents(db: Database): Promise<PostingEvent[]> {
+  const rows = (await db.execute(sql`
+    select distinct i.source_id, i.source_event, i.source_date::text as source_date
+    from posting_issues i
+    where i.source_type = ${MIDTRANS_PAYOUT_SOURCE_TYPE} and i.resolved_at is null and i.source_date is not null
+      and not exists (select 1 from midtrans_payout_emails e where e.payout_id = i.source_id and e.status not in ('rejected', 'duplicate'))
+      and not exists (select 1 from journal_entries j where j.source_type = i.source_type and j.source_id = i.source_id
+                        and j.source_event = i.source_event and j.kind = 'system' and j.reversed_by_entry_id is null)
+  `)) as unknown as { source_id: string; source_event: string; source_date: string }[];
+  return rows.map((row) => ({
+    key: { sourceType: MIDTRANS_PAYOUT_SOURCE_TYPE, sourceId: row.source_id, sourceEvent: row.source_event },
+    sourceDate: row.source_date,
+    outcome: { kind: "none" as const },
+  }));
+}
+
 /** W12 Midtrans payouts from the "Payout Request" email (midtrans-payout-email.md §6). Each write takes the
  * per-payout advisory lock first (§7 "Concurrency", the same lock as the 0071 journal guard and the admin
  * actions) and re-reads the row, so an approve / void / mark-manual that committed after the pre-read is seen
@@ -212,7 +232,8 @@ export function midtransPayoutSource(rule: PostingRule<MidtransPayoutSnapshot> =
     name: rule.name,
     ruleVersion: rule.ruleVersion,
     async events(db, context) {
-      return (await loadMidtransPayoutSnapshots(db)).flatMap((snapshot) => rule.events(snapshot, context));
+      const events = (await loadMidtransPayoutSnapshots(db)).flatMap((snapshot) => rule.events(snapshot, context));
+      return [...events, ...(await orphanedMidtransPayoutEvents(db))];
     },
     async beforeWrite(tx, planned, context) {
       await lockMidtransPayout(tx, planned.key.sourceId);

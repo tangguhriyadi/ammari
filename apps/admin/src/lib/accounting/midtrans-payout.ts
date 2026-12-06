@@ -1,6 +1,7 @@
 import "server-only";
 import { sql } from "drizzle-orm";
 import { MIDTRANS_PAYOUT_SOURCE_TYPE, PAYMENT_SOURCE_TYPE, monthEndOf } from "@ammari/accounting";
+import type { IngestMidtransPayoutResult } from "@ammari/accounting/midtrans-payout/ingest";
 import { getBooksStart, midtransPayoutSource, runPostingExclusive, type Database as LedgerDatabase, type ExclusivePostingRun } from "@ammari/accounting/runner";
 import type { Database } from "@/lib/db";
 import { formatBalance } from "./format";
@@ -35,6 +36,12 @@ export async function runMidtransPayoutPosting(db: LedgerDatabase): Promise<Midt
   const outcome = { ran: true as const, inserted: result.insertedCount, reversed: result.reversedCount, issues: result.issueCount, failed: result.failedCount };
   console.info(JSON.stringify({ event: "midtrans_payout_posting", outcome: "done", runId: result.runId, ...outcome }));
   return outcome;
+}
+
+/** Whether a stored email calls for a posting run right away: a `pending` row, or a conflicting copy (which holds
+ * its live row). Shared by the Worker endpoint and "Unggah email (.eml)". */
+export function ingestNeedsPosting(result: IngestMidtransPayoutResult): boolean {
+  return result.status === "pending" || (result.status === "duplicate" && result.reason === "payout_conflict");
 }
 
 /** How many days before month end a W1 payment is still "too recent to have been paid out" (§9.5). */

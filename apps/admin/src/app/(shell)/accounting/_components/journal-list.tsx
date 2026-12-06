@@ -61,7 +61,9 @@ function EntryNotes({ entry, linkAttachments }: { entry: JournalEntryRow; linkAt
   );
 }
 
-const actionLinkClass = "inline-flex min-h-11 items-center text-base font-medium text-brand hover:underline";
+// Underlined at rest: the brand colour alone reads as plain text among the journal lines.
+const actionLinkClass =
+  "inline-flex min-h-11 items-center rounded-sm text-base font-medium text-brand underline underline-offset-4 hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2";
 
 /** "Ubah" (D-29: an active manual journal in an open month), "Balik", and on an active automatic journal
  * "Ubah di sumber" (its lines are never edited here: the source record's edit reposts it). */

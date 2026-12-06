@@ -11,7 +11,7 @@ import {
 import type { Database } from "@ammari/accounting/ledger-write";
 import { MidtransPayoutTemporaryError } from "@ammari/accounting/midtrans-payout/verify";
 import { authIpThrottle, MIDTRANS_PAYOUT_RAW_MAX_BYTES } from "@ammari/db/schema";
-import { runMidtransPayoutPosting } from "@/lib/accounting/midtrans-payout";
+import { ingestNeedsPosting, runMidtransPayoutPosting } from "@/lib/accounting/midtrans-payout";
 
 // POST /api/inbound/midtrans-payout-email (docs/plans/midtrans-payout-email.md §3.3, §9). The Cloudflare Email
 // Worker (infra/cloudflare/payout-email-worker) posts the raw bytes of a candidate Midtrans "Payout Request"
@@ -167,9 +167,9 @@ async function handle(request: Request, deps: InboundDeps, log: (event: InboundL
   }
 
   const status = result.status;
-  if (deps.afterIngest && (status === "pending" || (result.status === "duplicate" && result.reason === "payout_conflict"))) {
+  if (deps.afterIngest && ingestNeedsPosting(result)) {
     const post = deps.postPayouts ?? runMidtransPayoutPosting;
-    const payoutId = result.payoutId;
+    const payoutId = "payoutId" in result ? result.payoutId : null;
     try {
       deps.afterIngest(async () => {
         try {

@@ -102,6 +102,7 @@ function sourceEditPath(): SQL<string | null> {
     when 'shipment' then (select '/orders/' || s.order_id from shipments s where s.id = ${sourceUuid})
     when 'order_channel_fee' then (select '/orders/' || f.order_id from order_channel_fees f where f.id = ${sourceUuid})
     when 'order_settlement' then (select '/orders/' || o.order_id from order_settlements o where o.id = ${sourceUuid})
+    when 'midtrans_payout' then (select '/accounting/midtrans-payouts/' || e.id from midtrans_payout_emails e where e.payout_id = ${sourceId} and e.status not in ('rejected', 'duplicate'))
   end`;
 }
 

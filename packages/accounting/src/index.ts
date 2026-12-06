@@ -136,6 +136,7 @@ export {
   MIDTRANS_PAYOUT_RULE_VERSION,
   MIDTRANS_PAYOUT_SOURCE_TYPE,
   destinationMatches,
+  midtransPayoutAccountIssue,
   midtransPayoutCheckFailures,
   midtransPayoutKey,
   midtransPayoutOutcome,

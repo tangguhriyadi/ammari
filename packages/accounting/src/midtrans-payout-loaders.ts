@@ -81,8 +81,9 @@ export async function loadMidtransPayoutSnapshots(db: Database, options: { payou
         where j.source_type = ${MIDTRANS_PAYOUT_SOURCE_TYPE} and j.source_id = e.payout_id and j.source_event = ${MIDTRANS_PAYOUT_EVENT}
           and j.kind = 'system' and j.reversed_by_entry_id is null
       ) as has_active_journal,
-      -- Only rows that can post need it (c6); manual / voided / needs_review rows skip the scan.
-      case when e.status in ('pending', 'approved') then (
+      -- Only rows that can post need it (c6), so a run scans for pending / approved rows only. A read of one
+      -- payout (the admin review page, "Bukukan setelah dicek") needs it for any parsed row.
+      case when e.status in ('pending', 'approved') or (${options.payoutId !== undefined}::boolean and e.gross_sen is not null) then (
         select coalesce(sum(l.debit - l.credit), 0)::bigint
         from journal_lines l
         join journal_entries j on j.id = l.entry_id

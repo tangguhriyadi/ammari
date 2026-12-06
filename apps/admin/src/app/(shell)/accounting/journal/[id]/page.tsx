@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Breadcrumb, PageHeader } from "@ammari/ui";
 import { AttachmentList } from "@/components/attachments/attachment-list";
@@ -6,8 +7,10 @@ import { listRecordAttachments } from "@/lib/attachments/queries";
 import { ATTACHMENT_MANAGE_PERMISSIONS, keepsOneAttachment } from "@/lib/attachments/rules";
 import { getJournalEditHistory, getStaffJournalEntry } from "@/lib/accounting/queries";
 import { attachmentLockFor } from "@/lib/attachments/period";
+import { listPayoutsCoveredByJournal } from "@/lib/accounting/midtrans-payout-queries";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
 import { JournalList } from "../../_components/journal-list";
+import { MarkManualButton } from "../../midtrans-payouts/_components/mark-manual-button";
 import { addJournalAttachmentAction, findJournalAttachmentDuplicatesAction } from "../actions";
 
 // One manual or opening journal with "Lampiran (n)" (books-from-october.md §7.2, session S9). Read
@@ -20,10 +23,13 @@ export default async function JournalEntryPage({ params }: { params: Promise<{ i
   const entry = await getStaffJournalEntry(id);
   if (!entry) notFound();
   const canManage = ATTACHMENT_MANAGE_PERMISSIONS.journal_entry.every((key) => session.permissionKeys.includes(key));
-  const [attachments, history, locked] = await Promise.all([
+  // "Tandai menutup payout Midtrans" (midtrans-payout-email.md §8): an active manual journal only.
+  const canCover = session.permissionKeys.includes("accounting.manage") && entry.kind === "manual" && entry.reversedByEntryNo === null;
+  const [attachments, history, locked, coveredPayouts] = await Promise.all([
     listRecordAttachments({ type: "journal_entry", id: entry.id }),
     getJournalEditHistory(entry.id),
     attachmentLockFor({ type: "journal_entry", id: entry.id }),
+    listPayoutsCoveredByJournal(entry.id),
   ]);
 
   return (
@@ -35,6 +41,32 @@ export default async function JournalEntryPage({ params }: { params: Promise<{ i
       />
       <div className="flex flex-col gap-6">
         <JournalList rows={[entry]} filtered={false} canManage={canManage} linkAttachments={false} />
+        {(canCover || coveredPayouts.length > 0) && (
+          <section aria-labelledby="payout-midtrans-heading" className="flex max-w-3xl flex-col items-start gap-3">
+            <h2 id="payout-midtrans-heading" className="text-lg font-semibold text-neutral-900">
+              Payout Midtrans
+            </h2>
+            {coveredPayouts.length === 0 ? (
+              <p className="text-base text-neutral-600">Bila jurnal ini membukukan sebuah payout Midtrans, tandai di sini agar payout itu tidak dibukukan lagi.</p>
+            ) : (
+              <ul className="flex flex-col gap-1 text-base text-neutral-900">
+                {coveredPayouts.map((payout) => (
+                  <li key={payout.payoutId} className="tabular-nums">
+                    Menutup payout{" "}
+                    {payout.emailId ? (
+                      <Link href={`/accounting/midtrans-payouts/${payout.emailId}`} className="font-medium text-brand underline underline-offset-4">
+                        {payout.payoutId}
+                      </Link>
+                    ) : (
+                      <span className="font-medium">{payout.payoutId} (email belum masuk)</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {canCover && <MarkManualButton label="Tandai menutup payout Midtrans" fixedEntryNo={entry.entryNo} />}
+          </section>
+        )}
         <div className="max-w-3xl">
           <AttachmentList
             attachments={attachments}

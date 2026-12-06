@@ -375,6 +375,26 @@ export const AUDIT_CATALOG: Record<string, EntityTypeEntry> = {
       reverse_close_posting: { label: "Jurnal tutup buku dibalik untuk dihitung ulang" },
     },
   },
+  midtrans_payout: {
+    label: "Payout Midtrans",
+    area: "accounting",
+    actions: {
+      upload_email: { label: "Email payout diunggah" },
+      approve: { label: "Payout disetujui lewat Bukukan setelah dicek" },
+      void: { label: "Pembukuan payout dibatalkan" },
+      reject: { label: "Email payout ditolak" },
+      mark_manual: { label: "Payout ditandai sudah dicatat manual" },
+      move_coverage_link: { label: "Kaitan jurnal payout dipindah karena jurnalnya diubah" },
+      download_email: { label: "Email asli payout diunduh" },
+    },
+  },
+  midtrans_payout_settings: {
+    label: "Rekening tujuan payout Midtrans",
+    area: "accounting",
+    actions: {
+      update: { label: "Rekening tujuan payout diubah" },
+    },
+  },
   fixed_asset: {
     label: "Aset tetap",
     area: "accounting",
