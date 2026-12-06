@@ -216,6 +216,11 @@ export const E2E_ACCOUNTING_ORDER_NO = "ORD-E2E-AKUN-JUAL";
 // unmapped expense category the spec maps (D-25). The spec touches only this category and an
 // account it creates itself, never the default mappings accounting.spec.ts posts with.
 export const E2E_ACCOUNTING_MASTER_EMAIL = "accounting-master@e2e.ammari.test";
+// midtrans-payouts.spec.ts (docs/plans/midtrans-payout-email.md §8): an owner, and a staff on the accounting
+// view-only role. The spec seeds its own payout rows (helpers/midtrans-payout-seed.ts), so no other spec's
+// posting run ever meets them.
+export const E2E_MIDTRANS_PAYOUT_EMAIL = "midtrans-payout@e2e.ammari.test";
+export const E2E_MIDTRANS_PAYOUT_VIEW_ONLY_EMAIL = "midtrans-payout-view-only@e2e.ammari.test";
 export const E2E_ACCOUNTING_MASTER_CATEGORY = { code: "e2e_akun_langganan", name: "E2E Akun Langganan" } as const;
 // accounting-journals.spec.ts (docs/plans/accounting.md Session 4): manual journals (create and
 // reverse), Neraca saldo, Tutup buku and Saldo awal. An owner of its own (fresh OTP throttle). It
@@ -1631,6 +1636,10 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       recordedByStaffUserId: owner.id,
     });
   });
+
+  // Akuntansi › Payout Midtrans (see E2E_MIDTRANS_PAYOUT_EMAIL above).
+  await ensureStaffFixture(E2E_MIDTRANS_PAYOUT_EMAIL, "E2E Payout Midtrans (owner)", OWNER_ROLE_KEY);
+  await ensureStaffFixture(E2E_MIDTRANS_PAYOUT_VIEW_ONLY_EMAIL, "E2E Payout Midtrans (lihat saja)", E2E_ACCOUNTING_VIEW_ONLY_ROLE_KEY);
 
   // Data Master Akun / Pemetaan akun / Pengaturan pajak (see E2E_ACCOUNTING_MASTER_EMAIL above).
   await ensureStaffFixture(E2E_ACCOUNTING_MASTER_EMAIL, "E2E Akuntansi master (owner)", OWNER_ROLE_KEY);

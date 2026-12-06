@@ -1,0 +1,6 @@
+# Local `wrangler dev` only: copy to .dev.vars (gitignored). In production these are Worker secrets set with
+# `wrangler secret put` (docs/plans/midtrans-payout-email.md runbook R2), never a file in the repo.
+# HMAC key, the same text as the admin app's MIDTRANS_PAYOUT_EMAIL_HMAC_KEY.
+PAYOUT_HMAC_KEY=
+# The owner's Gmail address, a verified Email Routing destination.
+OWNER_FORWARD_TO=

@@ -1,0 +1,5 @@
+# wrangler local state and local secrets (`wrangler dev` reads .dev.vars)
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example

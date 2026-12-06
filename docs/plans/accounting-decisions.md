@@ -3,12 +3,13 @@
 Untuk: Ibu (akuntan Ammari)
 Dari: tim aplikasi Ammari
 
-**Status: semua keputusan sudah DIPUTUSKAN** (1 sampai 27, dan 29; nomor 28 tidak dipakai). Keputusan 1 sampai 25 diputuskan oleh pemilik dan
+**Status: semua keputusan sudah DIPUTUSKAN** (1 sampai 29). Keputusan 1 sampai 25 diputuskan oleh pemilik dan
 akuntan pada 26 November 2026. Pada **29 November 2026** pemilik mengubah Keputusan 22, menambah
 Keputusan 23, memberi catatan pada Keputusan 17 dan 20, dan menetapkan Keputusan 26 dan 27. Semua
 perubahan 29 November bersifat **final** dari pemilik; tidak ada persetujuan terpisah dari akuntan. Pada
-**3 Desember 2026** pemilik menetapkan Keputusan 29 (tombol "Ubah" untuk jurnal manual dan lampiran) dan
-mengubah Keputusan 27 karenanya.
+**3 Desember 2026** pemilik menetapkan Keputusan 29 (tombol "Ubah" untuk jurnal manual dan lampiran),
+mengubah Keputusan 27 karenanya, dan menetapkan Keputusan 28 (pencairan Midtrans dari email). Keputusan 28
+mengganti waktu pencatatan biaya Midtrans pada Keputusan 8 sampai fitur biaya A aktif.
 Rincian teknisnya ada di [books-from-october.md](books-from-october.md) (tanda "Q-n" di bawah
 menunjuk ke pertanyaan di §14 dokumen itu).
 
@@ -433,6 +434,83 @@ pindahkan; mencatat dana pribadi sebagai *Pinjaman dari pemilik*.
 
 Keputusan ini adalah aturan dokumentasi: tidak mengubah jurnal.
 
+### 28. Pencairan Midtrans dari email "Payout Request" — DIPUTUSKAN (3 Desember 2026)
+
+**Status: DIPUTUSKAN** oleh pemilik pada 3 Desember 2026, semua pilihan seperti tertulis (final).
+Keputusan ini **mengganti waktu pencatatan biaya Midtrans pada Keputusan 8** sampai fitur biaya A
+(perkiraan biaya per pesanan, W2) aktif; lihat "Perubahan terhadap Keputusan 8" di bawah. Rincian
+teknis:
+[midtrans-payout-email.md](midtrans-payout-email.md).
+
+**Latar belakang:** Midtrans tidak punya API untuk riwayat pencairan. Satu-satunya sumber otomatis
+adalah email "Payout Request" dari `noreply@midtrans.com`. Email itu berisi nomor payout (misalnya
+P784240377), bruto, MDR, biaya transaksi, refund, biaya transfer, jumlah bersih, dan rekening tujuan.
+Sampai sekarang setiap pencairan dicatat dengan jurnal manual.
+
+**Aturan yang diusulkan:**
+- Setiap email pencairan diteruskan otomatis dari Gmail pemilik ke aplikasi. Aplikasi hanya
+  menerima email yang **tanda tangan digitalnya (DKIM) sah dan ditandatangani oleh midtrans.com atau
+  subdomainnya**. Email asli 20 November 2026 ditandatangani oleh `reporting.mp.midtrans.com`
+  (diperiksa 3 Desember 2026). Email dengan penanda tangan lain, atau tanpa tanda tangan yang sah,
+  disimpan sebagai "Ditolak" dan tidak pernah dibukukan.
+- Bila semua pemeriksaan lolos, aplikasi membukukan **otomatis** pada **tanggal email (waktu
+  Jakarta)**:
+  - Dr *Bank Ammari* (jumlah bersih)
+  - Dr *Biaya payment gateway* (MDR + biaya transaksi + biaya transfer)
+  - Cr *Piutang Midtrans* (bruto)
+
+  Bila bulan itu sudah ditutup, jurnal masuk ke bulan pertama yang masih terbuka (Keputusan 23).
+- Pemeriksaannya:
+  - Hitungan bersih cocok (dengan aturan pembulatan di email).
+  - Rekening tujuan sama dengan Bank Ammari (nama bank, nama pemilik rekening, 4 angka terakhir).
+  - Nomor payout belum pernah dibukukan atau dicatat manual.
+  - Bruto **tidak melebihi** saldo Piutang Midtrans dari pesanan web yang sudah dibayar.
+  - Tidak ada refund di dalam pencairan.
+
+  Jika satu saja gagal, pencairan **ditahan di "Perlu dicek"** dengan alasannya. Aplikasi tidak
+  pernah menebak.
+- Bila bruto lebih besar dari saldo Piutang Midtrans (misalnya ada transaksi uji coba atau *payment
+  link* yang bukan pesanan), **pemilik memilih akun untuk selisihnya** dan menulis catatan, lalu
+  menekan "Bukukan setelah dicek".
+- Refund di dalam pencairan selalu ditahan. Refund sudah dicatat saat terjadi (Keputusan 9). Bila
+  refund itu tercatat "dari Bank Ammari" padahal lewat Midtrans, Ibu membuat jurnal koreksi dulu,
+  lalu pencairan dibukukan.
+- Pencairan yang **sudah dicatat manual** ditandai "sudah dicatat manual" dan **tidak pernah
+  dibukukan lagi**. Ini dijaga juga oleh database. **P784240377** (20 November 2026; jurnal
+  JU-202611-0018, JU-202611-0019, JU-202612-0001) ditandai sejak awal.
+- Jurnal otomatis ini bisa dibatalkan (dibalik) dengan alasan tertulis, seperti jurnal lain.
+- **Siapa yang mencatat apa, supaya tidak ada yang tercatat dua kali:**
+  - Uang masuk ke bank dari Midtrans **hanya** dicatat dari email ini. Data penyelesaian per pesanan
+    dari laporan Midtrans (fitur biaya B, belum dibuat) hanya dipakai untuk pencocokan, tidak untuk
+    jurnal.
+  - **Biaya Midtrans** dicatat dari email ini **sampai** fitur perkiraan biaya per pesanan (fitur
+    biaya A, Keputusan 8) diaktifkan. Sesudah itu biaya dicatat per pesanan pada tanggal bayar,
+    sesuai Keputusan 8, dan email hanya mencatat biaya transfer.
+  - Peralihan hanya boleh dilakukan saat saldo Piutang Midtrans **nol** (tepat setelah suatu
+    pencairan), supaya tidak ada pencairan yang berisi campuran pesanan lama dan baru.
+- Saat tutup buku, aplikasi **memperingatkan** bila ada uang Midtrans yang dibayar lebih dari 7 hari
+  sebelum akhir bulan tetapi belum cair menurut pembukuan ("Payout Midtrans belum masuk"). Ini juga
+  menandakan bila penerusan email dari Gmail berhenti.
+- Email asli disimpan sebagai bukti transaksi selama **10 tahun**. Email yang ditolak dihapus isinya
+  setelah 90 hari.
+
+**Perubahan terhadap Keputusan 8 (sementara):** selama fitur biaya A belum aktif, biaya Midtrans
+dicatat pada **tanggal pencairan**, bukan tanggal pembeli membayar. Ini adalah pilihan yang dulu
+"tidak dipilih" pada Keputusan 8. Selisih waktunya biasanya beberapa hari. Biaya transaksi di
+akhir bulan bisa masuk bulan berikutnya.
+
+**Tidak dipilih:** tetap mencatat setiap pencairan dengan jurnal manual; membaca dashboard Midtrans
+secara otomatis (tidak ada API resmi); menebak akun untuk selisih bruto; membukukan email yang
+tanda tangannya tidak terbukti.
+
+**Catatan (6 Desember 2026, keputusan pemilik): "Tolak" berlaku untuk ID payout, bukan satu email.**
+Setelah sebuah payout ditolak, setiap salinan email berikutnya dengan ID payout yang sama disimpan di
+*Ditolak* (`duplicate` / `owner_rejected`) dan tidak pernah dibukukan, sampai pemilik memakai
+**"Batalkan tolakan"** (hak `accounting.manage`, alasan wajib, tercatat di riwayat). Tolakan disimpan
+per ID payout (tabel `midtrans_payout_rejections`, migrasi 0074) dan database juga menolak jurnal
+otomatis untuk ID yang ditolak. Rinciannya di
+[midtrans-payout-email.md §8](midtrans-payout-email.md#8-admin-ui-akuntansi--payout-midtrans).
+
 ### 29. Tombol "Ubah" untuk jurnal manual dan lampiran — DIPUTUSKAN (3 Desember 2026)
 
 **Aturan:** "Ubah" **tidak pernah menimpa** jurnal yang sudah dibukukan dan **tidak pernah
@@ -511,4 +589,5 @@ tambahan 29 November 2026 diputuskan pemilik (final). Nomornya sama dengan nomor
 | 25 | Pemetaan kategori biaya | Satu akun per kategori; kategori baru wajib dipetakan |
 | 26 | Sumber dana ("Dibayar dari") | Bank Ammari / Kas / Dana pribadi pemilik (setoran modal); uang diterima ke rekening pribadi = Prive; biaya dari saldo marketplace tanpa pilihan |
 | 27 | Bukti transaksi | 1 sampai 10 lampiran per catatan uang keluar (nota PO 0 sampai 10), wajib berketerangan, hanya bisa dibatalkan (ganti, ubah keterangan, hapus hanya selama bulan terbuka: Keputusan 29) |
+| 28 | Pencairan Midtrans dari email | Dibukukan otomatis dari email "Payout Request" yang terbukti dari Midtrans; gagal periksa = ditahan; sudah dicatat manual = tidak dibukukan lagi; biaya dari email sampai fitur biaya A aktif |
 | 29 | Tombol "Ubah" | Jurnal manual diubah = dibalik + dicatat ulang dalam satu transaksi, selama bulan terbuka; jurnal otomatis diubah di sumbernya; lampiran diganti/dihapus = dibatalkan, file tetap ada |

@@ -32,6 +32,7 @@ import {
   Wallet,
   CalendarCheck,
   Landmark,
+  HandCoins,
   Scale,
   ListChecks,
   Banknote,
@@ -317,6 +318,15 @@ export const NAV_ITEMS: readonly NavItem[] = [
     label: "Rekonsiliasi",
     href: "/accounting/reconciliation",
     icon: ListChecks,
+    group: "Akuntansi",
+    permissionKeys: ["accounting.view"],
+    mobilePrimary: false,
+  },
+  {
+    // docs/plans/midtrans-payout-email.md §8: payouts from the "Payout Request" email; actions need accounting.manage.
+    label: "Payout Midtrans",
+    href: "/accounting/midtrans-payouts",
+    icon: HandCoins,
     group: "Akuntansi",
     permissionKeys: ["accounting.view"],
     mobilePrimary: false,

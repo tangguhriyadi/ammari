@@ -6,20 +6,29 @@
   "exports": {
     ".": "./src/index.ts",
     "./runner": "./src/runner.ts",
-    "./ledger-write": "./src/ledger-write.ts"
+    "./ledger-write": "./src/ledger-write.ts",
+    "./midtrans-payout/ingest": "./src/midtrans-payout/ingest.ts",
+    "./midtrans-payout/verify": "./src/midtrans-payout/verify.ts",
+    "./midtrans-payout/parse": "./src/midtrans-payout/parse.ts",
+    "./midtrans-payout/eligibility": "./src/midtrans-payout/eligibility.ts",
+    "./midtrans-payout/coverage": "./src/midtrans-payout/coverage.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "midtrans-payout:check": "tsx --conditions=react-server scripts/check-midtrans-payout-eml.ts"
   },
   "dependencies": {
     "@ammari/db": "workspace:*",
     "drizzle-orm": "0.45.3",
+    "mailauth": "8.2.0",
+    "postal-mime": "4.2.1",
     "server-only": "0.0.1"
   },
   "devDependencies": {
     "@types/node": "26.6.3",
     "postgres": "3.4.9",
+    "tsx": "4.23.15",
     "typescript": "6.0.3",
     "vitest": "5.0.2"
   }

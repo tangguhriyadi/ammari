@@ -25,6 +25,12 @@ import { errorLogFields } from "../errors";
 // Not a delete, but on the same daily run: `tiktok_orders.buyer_message` is set to NULL once
 // `buyer_message_purge_after` (TikTok's COMPLETED/CANCELLED + 30 days) has passed, only while the
 // order is still COMPLETED or CANCELLED (an open order's note is never purged; plan §3.3, §6, Q14, T4).
+// Also not a delete: `midtrans_payout_emails.raw_mime` is set to NULL (raw_purged_at stamped) 90 days after receipt,
+// only for `rejected` and `duplicate` rows (docs/plans/midtrans-payout-email.md §9.3). Every other status keeps its
+// raw email: it is the bukti for a posted journal or a coverage (10 years), or still waiting for review. Nor is a copy
+// of a payout id the owner rejected purged while the rejection stands: "Batalkan tolakan" restores that copy, and a
+// re-upload of the same bytes could not replace it (raw_sha256 is unique). The row, its hash and its codes stay; the
+// 0071 CHECK admits a purge only for those two statuses.
 // Not here (later sessions): anonymizing unpaid orders after 90 days and paid ones after 10 years.
 //
 // Each table is deleted in batches of RETENTION_BATCH_SIZE rows, each batch its own statement, so
@@ -51,14 +57,16 @@ export const RETENTION_RULES = [
 
 export type RetentionRuleName = (typeof RETENTION_RULES)[number]["name"];
 
+type PurgeName = "tiktok_buyer_messages" | "midtrans_payout_raw_emails";
+
 export interface RetentionSummary {
   deleted: Record<RetentionRuleName, number>;
   /** Rules that stopped at MAX_BATCHES (the rest goes next run). */
-  truncated: (RetentionRuleName | "tiktok_buyer_messages")[];
+  truncated: (RetentionRuleName | PurgeName)[];
   /** Rules whose delete failed (logged); the others still ran. */
-  failed: (RetentionRuleName | "tiktok_buyer_messages")[];
+  failed: (RetentionRuleName | PurgeName)[];
   /** Values cleared in place (not rows deleted). */
-  purged: { tiktok_buyer_messages: number };
+  purged: { tiktok_buyer_messages: number; midtrans_payout_raw_emails: number };
 }
 
 /** Clears TikTok buyer messages past their purge date, in batches like the deletes. */
@@ -76,6 +84,35 @@ export async function purgeTikTokBuyerMessages(db: Database, options: { batchSiz
         update tiktok_orders t set buyer_message = null, updated_at = now()
         from picked where t.tiktok_order_id = picked.tiktok_order_id
           and t.buyer_message_purge_after <= now() and t.status in ('COMPLETED', 'CANCELLED')
+        returning 1
+      )
+      select count(*)::int as purged from done
+    `);
+    const count = Number(rows[0]?.purged ?? 0);
+    purged += count;
+    if (count < batchSize) return { purged, truncated: false };
+    if (batch >= maxBatches) return { purged, truncated: true };
+  }
+}
+
+/** Nulls the raw email of `rejected` / `duplicate` Midtrans payout emails received more than 90 days ago (§9.3), in
+ * batches like the deletes. A row locked by a writer is skipped and re-checked by the next run. */
+export async function purgeMidtransPayoutRawEmails(db: Database, options: { batchSize?: number; maxBatches?: number } = {}): Promise<{ purged: number; truncated: boolean }> {
+  const batchSize = options.batchSize ?? RETENTION_BATCH_SIZE;
+  const maxBatches = options.maxBatches ?? MAX_BATCHES;
+  let purged = 0;
+  for (let batch = 1; ; batch += 1) {
+    const rows = await db.execute<{ purged: number }>(sql`
+      with picked as (
+        select id from midtrans_payout_emails
+        where raw_mime is not null and status in ('rejected', 'duplicate') and received_at < now() - interval '90 days'
+          and not exists (select 1 from midtrans_payout_rejections r where r.payout_id = midtrans_payout_emails.payout_id)
+        limit ${batchSize} for update skip locked
+      ), done as (
+        update midtrans_payout_emails e set raw_mime = null, raw_purged_at = now()
+        from picked where e.id = picked.id
+          and e.raw_mime is not null and e.status in ('rejected', 'duplicate') and e.received_at < now() - interval '90 days'
+          and not exists (select 1 from midtrans_payout_rejections r where r.payout_id = e.payout_id)
         returning 1
       )
       select count(*)::int as purged from done
@@ -111,7 +148,7 @@ export async function runRetention(db: Database, options: { batchSize?: number; 
     deleted: Object.fromEntries(RETENTION_RULES.map((rule) => [rule.name, 0])) as Record<RetentionRuleName, number>,
     truncated: [],
     failed: [],
-    purged: { tiktok_buyer_messages: 0 },
+    purged: { tiktok_buyer_messages: 0, midtrans_payout_raw_emails: 0 },
   };
   for (const rule of RETENTION_RULES) {
     try {
@@ -136,6 +173,14 @@ export async function runRetention(db: Database, options: { batchSize?: number; 
   } catch (error) {
     console.error("[retention] TikTok buyer message purge failed; the deletes still ran", { rule: "tiktok_buyer_messages", ...errorLogFields(error) });
     summary.failed.push("tiktok_buyer_messages");
+  }
+  try {
+    const result = await purgeMidtransPayoutRawEmails(db, { batchSize, maxBatches });
+    summary.purged.midtrans_payout_raw_emails = result.purged;
+    if (result.truncated) summary.truncated.push("midtrans_payout_raw_emails");
+  } catch (error) {
+    console.error("[retention] Midtrans payout raw email purge failed; the rest still ran", { rule: "midtrans_payout_raw_emails", ...errorLogFields(error) });
+    summary.failed.push("midtrans_payout_raw_emails");
   }
   return summary;
 }

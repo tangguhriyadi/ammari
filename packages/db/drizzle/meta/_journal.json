@@ -498,6 +498,34 @@
       "when": 1796273846074,
       "tag": "0070_journal_edit_attachment_periods",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1796292629090,
+      "tag": "0071_midtrans_payout_emails",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1796434549195,
+      "tag": "0072_midtrans_payout_dkim_expired",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1796515702589,
+      "tag": "0073_midtrans_payout_coverage_active_guard",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1796518379226,
+      "tag": "0074_midtrans_payout_rejections",
+      "breakpoints": true
     }
   ]
 }

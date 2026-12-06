@@ -9,6 +9,7 @@ import {
   expenseItems,
   fixedAssets,
   journalEntries,
+  MIDTRANS_PAYOUT_SOURCE_TYPE,
   postingIssues,
   postingRuns,
   productionBatches,
@@ -37,6 +38,8 @@ import { marketplaceRefundRule, type MarketplaceRefundSnapshot } from "./rules/m
 import { tiktokAdjustmentRule, tiktokPayoutRule, type TikTokAdjustmentSnapshot, type TikTokPayoutSnapshot } from "./rules/tiktok-finance";
 import { loadMarketplaceRefundSnapshots, loadTikTokAdjustmentSnapshots, loadTikTokPayoutSnapshots } from "./tiktok-loaders";
 import { loadDefectDisposalSnapshots, loadFinishedGoodsAdjustmentSnapshots, loadProductionBatchSnapshots } from "./production-loaders";
+import { midtransPayoutKey, midtransPayoutRule, type MidtransPayoutSnapshot } from "./rules/midtrans-payout";
+import { loadMidtransPayoutSnapshots, lockMidtransPayout } from "./midtrans-payout-loaders";
 import { ENGINE_ENTRY_KINDS, type AccountInfo, type PostingContext, type PostingEvent, type PostingKey, type PostingRule } from "./rules/types";
 
 // The posting runner (docs/plans/accounting.md §2, Session 2). Reads source records, asks each
@@ -59,12 +62,19 @@ export { loadProductionBatchSnapshots } from "./production-loaders";
 export { loadLegacyPurchaseSnapshots } from "./purchase-loaders";
 export { loadOrderSnapshots } from "./sales-loaders";
 export { loadMarketplaceRefundSnapshots, loadTikTokAdjustmentSnapshots, loadTikTokPayoutSnapshots } from "./tiktok-loaders";
+export { hasActiveMidtransPayoutJournal, loadMidtransPayoutSnapshots, lockMidtransPayout } from "./midtrans-payout-loaders";
 
 /** A rule plus the loader for its snapshots. */
 export interface PostingSource {
   name: string;
   ruleVersion: number;
   events(db: Database, context: PostingContext): Promise<PostingEvent[]>;
+  /** Optional, for a source whose writes share a lock with other paths (W12: the per-payout lock of ingest, the
+   * admin actions and the 0071 trigger). Called first inside the key's write transaction, BEFORE the runner's own
+   * per-key lock and any month lock, so the lock order is always "source lock → posting key → month": it takes
+   * the source's lock and re-derives the event from the database as it is now. false = the source changed since
+   * the pre-read; nothing is written for the key in this run (the next run re-plans it). */
+  beforeWrite?(tx: Tx, planned: PlannedOutcome, context: PostingContext): Promise<boolean>;
 }
 
 function postingSource<S>(rule: PostingRule<S>, load: (db: Database) => Promise<S[]>): PostingSource {
@@ -185,6 +195,82 @@ export function tiktokAdjustmentSource(rule: PostingRule<TikTokAdjustmentSnapsho
   return postingSource(rule, loadTikTokAdjustmentSnapshots);
 }
 
+/** Re-plans `planned`'s key from `events` and reports whether the outcome is still the same one. */
+function samePlan(planned: PlannedOutcome, events: PostingEvent[], ruleVersion: number, context: PostingContext): boolean {
+  const event = events.find((candidate) => keyString(candidate.key) === keyString(planned.key));
+  const now: PlannedOutcome = event ? planEvent(event, ruleVersion, context) : { kind: "none", key: planned.key, sourceDate: planned.sourceDate };
+  if (now.kind !== planned.kind) return false;
+  if (now.kind === "journal" && planned.kind === "journal") return now.contentHash === planned.contentHash && now.sourceDate === planned.sourceDate;
+  return true;
+}
+
+/** Open W12 issues whose payout no longer has a live email row or an active journal (the owner's "Tolak", also when
+ * it committed while a run was recording the issue): a `none` event, so the run resolves them. A key with an active
+ * journal is never included, so this can never reverse one. */
+async function orphanedMidtransPayoutEvents(db: Database): Promise<PostingEvent[]> {
+  const rows = (await db.execute(sql`
+    select distinct i.source_id, i.source_event, i.source_date::text as source_date
+    from posting_issues i
+    where i.source_type = ${MIDTRANS_PAYOUT_SOURCE_TYPE} and i.resolved_at is null and i.source_date is not null
+      and not exists (select 1 from midtrans_payout_emails e where e.payout_id = i.source_id and e.status not in ('rejected', 'duplicate'))
+      and not exists (select 1 from journal_entries j where j.source_type = i.source_type and j.source_id = i.source_id
+                        and j.source_event = i.source_event and j.kind = 'system' and j.reversed_by_entry_id is null)
+  `)) as unknown as { source_id: string; source_event: string; source_date: string }[];
+  return rows.map((row) => ({
+    key: { sourceType: MIDTRANS_PAYOUT_SOURCE_TYPE, sourceId: row.source_id, sourceEvent: row.source_event },
+    sourceDate: row.source_date,
+    outcome: { kind: "none" as const },
+  }));
+}
+
+/** W12 Midtrans payouts from the "Payout Request" email (midtrans-payout-email.md §6). Each write takes the
+ * per-payout advisory lock first (§7 "Concurrency", the same lock as the 0071 journal guard and the admin
+ * actions) and re-reads the row, so an approve / void / mark-manual that committed after the pre-read is seen
+ * before anything is inserted or reversed. */
+export function midtransPayoutSource(rule: PostingRule<MidtransPayoutSnapshot> = midtransPayoutRule): PostingSource {
+  return {
+    name: rule.name,
+    ruleVersion: rule.ruleVersion,
+    async events(db, context) {
+      const events = (await loadMidtransPayoutSnapshots(db)).flatMap((snapshot) => rule.events(snapshot, context));
+      return [...events, ...(await orphanedMidtransPayoutEvents(db))];
+    },
+    async beforeWrite(tx, planned, context) {
+      await lockMidtransPayout(tx, planned.key.sourceId);
+      const snapshots = await loadMidtransPayoutSnapshots(tx, { payoutId: planned.key.sourceId });
+      return samePlan(planned, snapshots.flatMap((snapshot) => rule.events(snapshot, context)), rule.ruleVersion, context);
+    },
+  };
+}
+
+export interface MidtransPayoutNowResult {
+  /** What W12 says for the payout now. */
+  outcome: "journal" | "none" | "issue";
+  inserted: number;
+  reversed: number;
+  /** The runner's guard left the active journal alone (books-from-october.md §4.1): nothing was written. */
+  held: GuardHold | null;
+  issueCode: string | null;
+}
+
+/** W12 for ONE payout, right now, inside the caller's transaction (midtrans-payout-email.md §6.5): the same plan and
+ * write a posting run makes for the key, in the same lock order. The caller must already hold lockMidtransPayout
+ * (the source lock), so the order is "payout → posting key → month", as in a run's beforeWrite. Used by "Batalkan
+ * pembukuan", so the reversal commits together with the void or not at all. An issue is only reported: the next run
+ * records it (an issue never writes a journal). */
+export async function postMidtransPayoutNow(tx: Tx, payoutId: string, rule: PostingRule<MidtransPayoutSnapshot> = midtransPayoutRule): Promise<MidtransPayoutNowResult> {
+  const context = await loadPostingContext(tx);
+  const keyText = keyString(midtransPayoutKey(payoutId));
+  const snapshots = await loadMidtransPayoutSnapshots(tx, { payoutId });
+  const event = snapshots.flatMap((snapshot) => rule.events(snapshot, context)).find((candidate) => keyString(candidate.key) === keyText);
+  if (!event) return { outcome: "none", inserted: 0, reversed: 0, held: null, issueCode: null };
+  const planned = planEvent(event, rule.ruleVersion, context);
+  if (planned.kind === "issue") return { outcome: "issue", inserted: 0, reversed: 0, held: null, issueCode: planned.issueCode };
+  const written = await writePlanned(tx, planned, event, { ruleVersion: rule.ruleVersion, booksStart: context.postingStartDate });
+  if (!written.held) await resolveIssues(tx, planned.key, null);
+  return { outcome: planned.kind, inserted: written.inserted, reversed: written.reversed, held: written.held, issueCode: null };
+}
+
 /** The fixed asset register (Session 11, D-19). `now` fixes the current Jakarta month, the last
  * month whose depreciation is posted. */
 export async function loadFixedAssetSnapshots(db: Database, now: Date = new Date()): Promise<FixedAssetSnapshot[]> {
@@ -218,10 +304,11 @@ export function fixedAssetSource(options: { now?: Date; rule?: PostingRule<Fixed
  * R1-R5 (batch payments included, Session 8), legacy purchases (books-from-october.md S4), A1 and A2, and the sales chain (Session 9: S1-S6,
  * W1, W3, W4, W9, W10, M1, M2) and the fixed asset register (Session 11: acquisition, depreciation,
  * disposal), and TikTok T8: S7 refund-only (after the sales chain, so the M1 it waits for is posted
- * first in the same run), M3 payouts and M5 statement adjustments. W2/W5 (rules/midtrans.ts) stay out until fee work A+B exists: today no
+ * first in the same run), M3 payouts and M5 statement adjustments, and W12 Midtrans payouts from the payout
+ * email (midtrans-payout-email.md, D-28). W2 (rules/midtrans.ts) stays out until fee work A exists: today no
  * order_channel_fees row has the `payment_gateway_fee` component (the `source` column exists since 0061,
- * written by TikTok T7 for marketplace fees; M2 does not read it), and nothing
- * writes order_settlements, so there is nothing for them to read. Each posting key is emitted by exactly one
+ * written by TikTok T7 for marketplace fees; M2 does not read it). W5 is retired (D-28): W12 is the only rule
+ * that books Midtrans money into the bank, and order_settlements only ever feeds Rekonsiliasi check 3a. Each posting key is emitted by exactly one
  * source. The production chain runs after the purchase chain, so a batch's consumption (R1) is
  * booked after the receipts that brought the material in, within the same run. The supplier_payment
  * rule (Session 2) emits nothing any more and is not listed. */
@@ -235,6 +322,8 @@ export function defaultPostingSources(now?: Date): PostingSource[] {
     finishedGoodsAdjustmentSource(),
     defectDisposalSource(),
     salesSource(),
+    // W12 after the sales chain: c6 compares gross with the open 1-1301, which W1/W4 of this run already moved.
+    midtransPayoutSource(),
     marketplaceRefundSource(),
     tiktokPayoutSource(),
     tiktokAdjustmentSource(),
@@ -394,35 +483,49 @@ async function insertEntry(tx: Tx, planned: Extract<PlannedOutcome, { kind: "jou
   await insertLines(tx, entry.id, planned.lines);
 }
 
-type WriteResult = { inserted: number; reversed: number; unchanged: number; held: GuardHold | null };
+type WriteResult = { inserted: number; reversed: number; unchanged: number; held: GuardHold | null; stale?: boolean };
 
 /** The write half for one key, under its advisory lock, re-deciding against the active journal as
  * it is now (another run may have posted it since the pre-read). */
-async function applyPlanned(db: Database, planned: PlannedOutcome, dependency: Dependency, guard: { ruleVersion: number; booksStart: string }): Promise<WriteResult> {
+async function applyPlanned(
+  db: Database,
+  planned: PlannedOutcome,
+  dependency: Dependency,
+  guard: { ruleVersion: number; booksStart: string },
+  source: Pick<PostingSource, "beforeWrite">,
+  context: PostingContext,
+): Promise<WriteResult> {
   return inReadCommitted(db, async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('ammari.posting'), hashtext(${keyString(planned.key)}))`);
-    // Re-checked inside the transaction: the original's own reverse + repost is atomic, so a
-    // committed original always has exactly one active journal.
-    if (!(await dependencyAllows(tx, dependency, planned.sourceDate, guard.booksStart))) return { inserted: 0, reversed: 0, unchanged: 0, held: null };
-    const active = await loadActiveEntry(tx, planned.key);
-    // Re-checked against the journal as it is now (another run may have written it since the pre-read).
-    const held = guardHold(planned, active, guard.ruleVersion, guard.booksStart);
-    if (held) return { inserted: 0, reversed: 0, unchanged: 0, held };
-    const action = decideAction(planned, comparableActiveHash(planned, active));
-    if (action === "unchanged" || action === "skip" || action === "issue") return { inserted: 0, reversed: 0, unchanged: action === "unchanged" ? 1 : 0, held: null };
-    const closedMonths = await loadClosedMonths(tx);
-    let reversed = 0;
-    if ((action === "reverse" || action === "reverse_and_insert") && active) {
-      await reverseEntry(tx, planned.key, active);
-      reversed = 1;
-    }
-    let inserted = 0;
-    if ((action === "insert" || action === "reverse_and_insert") && planned.kind === "journal") {
-      await insertEntry(tx, planned, closedMonths);
-      inserted = 1;
-    }
-    return { inserted, reversed, unchanged: 0, held: null };
+    if (source.beforeWrite && !(await source.beforeWrite(tx, planned, context))) return { inserted: 0, reversed: 0, unchanged: 0, held: null, stale: true };
+    return writePlanned(tx, planned, dependency, guard);
   });
+}
+
+/** The write half proper, inside the caller's transaction: the per-key posting lock, then the month locks. A
+ * source lock (beforeWrite, or the caller's own) must already be held, so the order stays "source → key → month". */
+async function writePlanned(tx: Tx, planned: PlannedOutcome, dependency: Dependency, guard: { ruleVersion: number; booksStart: string }): Promise<WriteResult> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('ammari.posting'), hashtext(${keyString(planned.key)}))`);
+  // Re-checked inside the transaction: the original's own reverse + repost is atomic, so a
+  // committed original always has exactly one active journal.
+  if (!(await dependencyAllows(tx, dependency, planned.sourceDate, guard.booksStart))) return { inserted: 0, reversed: 0, unchanged: 0, held: null };
+  const active = await loadActiveEntry(tx, planned.key);
+  // Re-checked against the journal as it is now (another run may have written it since the pre-read).
+  const held = guardHold(planned, active, guard.ruleVersion, guard.booksStart);
+  if (held) return { inserted: 0, reversed: 0, unchanged: 0, held };
+  const action = decideAction(planned, comparableActiveHash(planned, active));
+  if (action === "unchanged" || action === "skip" || action === "issue") return { inserted: 0, reversed: 0, unchanged: action === "unchanged" ? 1 : 0, held: null };
+  const closedMonths = await loadClosedMonths(tx);
+  let reversed = 0;
+  if ((action === "reverse" || action === "reverse_and_insert") && active) {
+    await reverseEntry(tx, planned.key, active);
+    reversed = 1;
+  }
+  let inserted = 0;
+  if ((action === "insert" || action === "reverse_and_insert") && planned.kind === "journal") {
+    await insertEntry(tx, planned, closedMonths);
+    inserted = 1;
+  }
+  return { inserted, reversed, unchanged: 0, held: null };
 }
 
 function countHold(result: PostingRunResult, held: GuardHold): void {
@@ -547,11 +650,13 @@ export async function runPosting(db: Database, options: PostingRunOptions): Prom
           if (preAction === "unchanged") {
             result.unchangedCount += 1;
           } else if (preAction !== "skip") {
-            const written = await applyPlanned(db, planned, event, { ruleVersion: source.ruleVersion, booksStart: context.postingStartDate });
+            const written = await applyPlanned(db, planned, event, { ruleVersion: source.ruleVersion, booksStart: context.postingStartDate }, source, context);
             if (written.held) {
               countHold(result, written.held);
               continue;
             }
+            // The source changed between the pre-read and the lock: leave the key (and its issues) to the next run.
+            if (written.stale) continue;
             result.insertedCount += written.inserted;
             result.reversedCount += written.reversed;
             result.unchangedCount += written.unchanged;
