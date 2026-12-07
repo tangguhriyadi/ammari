@@ -4,7 +4,7 @@ import { collectHomepageProductRefs, resolveHomepageView } from "@/lib/content/h
 import { getCachedHomepageProductTiles, getCachedPublishedHomepageContent } from "@/lib/content/homepage-data";
 import { priceTiles } from "@/lib/content/storefront-price";
 import { HomepageSections } from "@/components/homepage/homepage-sections";
-import { getHomepageMeta, getStoreContact, getWhatsappNumber } from "@/lib/store-settings";
+import { getHomepageMeta, getOrganizationSameAs, getStoreContact, getWhatsappNumber } from "@/lib/store-settings";
 import { getSiteOgImage, siteOgImageMetadata } from "@/lib/content/site-og-image";
 import { VOUCHER_CLAIMED_PARAM, VOUCHER_CLAIMED_VALUE, voucherClaimedMessage } from "@/lib/claim/claimed-notice";
 import { findJustClaimedVoucherExpiry } from "@/lib/claim/claimed-notice-data";
@@ -77,17 +77,18 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
   const resolvedSearchParams = await searchParams;
   // Where a successful voucher claim lands (lib/claim/claimed-notice.ts).
   const voucherClaimed = resolvedSearchParams[VOUCHER_CLAIMED_PARAM] === VOUCHER_CLAIMED_VALUE;
-  const [view, claimedMessage, meta, contact, whatsappNumber] = await Promise.all([
+  const [view, claimedMessage, meta, contact, whatsappNumber, sameAs] = await Promise.all([
     getHomepageView(),
     voucherClaimed ? getVoucherClaimedMessage() : null,
     getHomepageMeta(),
     getStoreContact(),
     getWhatsappNumber(),
+    getOrganizationSameAs(),
   ]);
   const origin = siteOrigin();
   return (
     <>
-      <JsonLd data={buildOrganizationJsonLd({ origin, supportEmail: contact.supportEmail, whatsappNumber })} />
+      <JsonLd data={buildOrganizationJsonLd({ origin, supportEmail: contact.supportEmail, whatsappNumber, sameAs })} />
       <JsonLd data={buildWebSiteJsonLd({ origin, description: meta.description })} />
       {/* The Hero carries the page's h1; without a published Hero the page still gets one. */}
       {!view.hero && <h1 className="sr-only">Ammari, busana syar&apos;i</h1>}

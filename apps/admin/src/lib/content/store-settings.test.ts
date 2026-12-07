@@ -7,11 +7,22 @@ import { getStoreSettings, saveStoreSettings } from "./store-settings";
 
 const ACTOR_ID = null;
 
+/** Migration 0076's "Akun resmi" + share image columns, all unset. */
+const UNSET_SOCIAL_AND_SHARE = {
+  socialTiktokUrl: null,
+  socialInstagramUrl: null,
+  socialShopeeUrl: null,
+  socialFacebookUrl: null,
+  socialYoutubeUrl: null,
+  shareImageKey: null,
+};
+
 const STOREFRONT_DEFAULTS = {
   announcementBarEnabled: true,
   announcementBarText: "Gratis Ongkir Ke Seluruh Indonesia",
   homepageMetaTitle: null,
   homepageMetaDescription: null,
+  ...UNSET_SOCIAL_AND_SHARE,
 };
 
 describe("getStoreSettings", () => {
@@ -28,6 +39,7 @@ describe("getStoreSettings", () => {
           announcementBarText: sql`DEFAULT`,
           homepageMetaTitle: null,
           homepageMetaDescription: null,
+          ...UNSET_SOCIAL_AND_SHARE,
         })
         .where(eq(storeSettings.id, 1));
       const settings = await getStoreSettings(tx);
@@ -40,6 +52,7 @@ describe("getStoreSettings", () => {
         announcementBarText: ANNOUNCEMENT_BAR_DEFAULT_TEXT,
         homepageMetaTitle: null,
         homepageMetaDescription: null,
+        ...UNSET_SOCIAL_AND_SHARE,
       });
     });
   });
@@ -58,6 +71,12 @@ describe("saveStoreSettings", () => {
           announcementBarText: "Diskon akhir tahun",
           homepageMetaTitle: "Ammari | Gamis syar'i",
           homepageMetaDescription: "Gamis syar'i yang nyaman dipakai seharian.",
+          socialTiktokUrl: "https://www.tiktok.com/@ammari.id",
+          socialInstagramUrl: "https://www.instagram.com/ammari.id",
+          socialShopeeUrl: "https://shopee.co.id/ammari.id",
+          socialFacebookUrl: null,
+          socialYoutubeUrl: null,
+          shareImageKey: "content/share/0b5f3c1e-1111-4222-8333-444455556666/og.jpg",
         },
         ACTOR_ID,
         tx,
@@ -73,6 +92,12 @@ describe("saveStoreSettings", () => {
         announcementBarText: "Diskon akhir tahun",
         homepageMetaTitle: "Ammari | Gamis syar'i",
         homepageMetaDescription: "Gamis syar'i yang nyaman dipakai seharian.",
+        socialTiktokUrl: "https://www.tiktok.com/@ammari.id",
+        socialInstagramUrl: "https://www.instagram.com/ammari.id",
+        socialShopeeUrl: "https://shopee.co.id/ammari.id",
+        socialFacebookUrl: null,
+        socialYoutubeUrl: null,
+        shareImageKey: "content/share/0b5f3c1e-1111-4222-8333-444455556666/og.jpg",
       });
     });
   });

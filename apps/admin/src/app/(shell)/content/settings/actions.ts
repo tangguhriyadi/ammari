@@ -5,6 +5,7 @@ import { requirePermission } from "@/lib/auth/require-permission";
 import { runAction, type ActionResult } from "@/lib/action-result";
 import { saveStoreSettings } from "@/lib/content/store-settings";
 import { saveStoreSettingsSchema } from "@/lib/content/store-settings-schema";
+import { uploadShareImage, type UploadedShareImage } from "@/lib/content/share-image";
 import { revalidateAdmin } from "@/lib/admin-revalidate";
 import { revalidateStorefrontLayout } from "@/lib/revalidate";
 
@@ -33,4 +34,13 @@ export async function saveStoreSettingsAction(
 export async function retryStorefrontRevalidationAction(): Promise<ActionResult<{ revalidationOk: boolean }>> {
   await requirePermission("content.manage");
   return runAction(async () => ({ revalidationOk: (await revalidateStorefrontLayout()).ok }));
+}
+
+/** Uploads the share image (og:image) and returns its key; it goes live only when the form is
+ * saved with that key (saveStoreSettingsAction). */
+export async function uploadShareImageAction(formData: FormData): Promise<ActionResult<UploadedShareImage>> {
+  await requirePermission("content.manage");
+  const file = formData.get("file");
+  if (!(file instanceof File)) return { ok: false, error: "File tidak ditemukan." };
+  return runAction(async () => uploadShareImage(Buffer.from(await file.arrayBuffer())));
 }

@@ -40,3 +40,63 @@ export const HERO_OG_IMAGE_HEIGHT = 630;
 export function buildHeroOgImageKey(heroStorageKey: string): string {
   return `${heroStorageKey}/og.jpg`;
 }
+
+// ---------- Official accounts ("Akun resmi") → Organization JSON-LD sameAs ----------
+
+/** The platforms the owner can link, in display (and sameAs) order. */
+export const SOCIAL_PROFILE_PLATFORMS = ["tiktok", "instagram", "shopee", "facebook", "youtube"] as const;
+export type SocialProfilePlatform = (typeof SOCIAL_PROFILE_PLATFORMS)[number];
+
+export const SOCIAL_PROFILE_LABELS: Record<SocialProfilePlatform, string> = {
+  tiktok: "TikTok",
+  instagram: "Instagram",
+  shopee: "Shopee",
+  facebook: "Facebook",
+  youtube: "YouTube",
+};
+
+/** Exact hostnames accepted per platform (no wildcard subdomains: a look-alike such as
+ * `tiktok.com.evil.example` or `evil-tiktok.com` must never pass). */
+export const SOCIAL_PROFILE_HOSTS: Record<SocialProfilePlatform, readonly string[]> = {
+  tiktok: ["tiktok.com", "www.tiktok.com"],
+  instagram: ["instagram.com", "www.instagram.com"],
+  shopee: ["shopee.co.id", "www.shopee.co.id"],
+  facebook: ["facebook.com", "www.facebook.com"],
+  youtube: ["youtube.com", "www.youtube.com"],
+};
+
+export const SOCIAL_PROFILE_URL_MAX_LENGTH = 200;
+
+/** A profile URL as the storefront publishes it, or null when it is not one: https only, an exact
+ * platform host, no credentials or port, a non-empty path (a TikTok profile starts with "/@").
+ * Query and fragment (share-tracking such as `?igsh=`) are dropped, as is a trailing slash. Used by
+ * the admin form (validation, so the stored value is already normalized) AND by apps/web before
+ * rendering sameAs, so a direct DB edit can't publish an arbitrary URL either. */
+export function normalizeSocialProfileUrl(platform: SocialProfilePlatform, raw: string): string | null {
+  const value = raw.trim();
+  if (!value || value.length > SOCIAL_PROFILE_URL_MAX_LENGTH) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+  if (!SOCIAL_PROFILE_HOSTS[platform].includes(url.hostname.toLowerCase())) return null;
+  const path = url.pathname.replace(/\/+$/, "");
+  if (!path || path === "/") return null;
+  if (platform === "tiktok" && !/^\/@[^/]+/.test(path)) return null;
+  return `https://${url.hostname.toLowerCase()}${path}`;
+}
+
+// ---------- Share image (homepage og:image uploaded in Pengaturan Toko) ----------
+
+/** Object key of an uploaded share image: a 1200x630 JPEG under its own random id, so replacing it
+ * is a new key (the storage client's immutable cache header stays correct). */
+export function buildShareImageKey(keyPrefix: string, imageId: string): string {
+  return `${keyPrefix}content/share/${imageId}/og.jpg`;
+}
+
+/** What a saved `store_settings.share_image_key` must look like (any key prefix, then the fixed
+ * shape above), so the settings form can only ever point at an image it uploaded itself. */
+export const SHARE_IMAGE_KEY_PATTERN = /^[A-Za-z0-9_\-/]*content\/share\/[0-9a-f-]{36}\/og\.jpg$/;

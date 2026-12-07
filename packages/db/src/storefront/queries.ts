@@ -500,6 +500,12 @@ export interface StorefrontSettings {
   announcementBarText: string | null;
   homepageMetaTitle: string | null;
   homepageMetaDescription: string | null;
+  socialTiktokUrl: string | null;
+  socialInstagramUrl: string | null;
+  socialShopeeUrl: string | null;
+  socialFacebookUrl: string | null;
+  socialYoutubeUrl: string | null;
+  shareImageKey: string | null;
 }
 
 /** The one `store_settings` row (migration 0020 guarantees it always exists — see that
@@ -520,6 +526,12 @@ export async function getStoreSettings(db: Database = defaultDb): Promise<Storef
       announcementBarText: storeSettings.announcementBarText,
       homepageMetaTitle: storeSettings.homepageMetaTitle,
       homepageMetaDescription: storeSettings.homepageMetaDescription,
+      socialTiktokUrl: storeSettings.socialTiktokUrl,
+      socialInstagramUrl: storeSettings.socialInstagramUrl,
+      socialShopeeUrl: storeSettings.socialShopeeUrl,
+      socialFacebookUrl: storeSettings.socialFacebookUrl,
+      socialYoutubeUrl: storeSettings.socialYoutubeUrl,
+      shareImageKey: storeSettings.shareImageKey,
     })
     .from(storeSettings)
     .limit(1);
@@ -533,6 +545,12 @@ export async function getStoreSettings(db: Database = defaultDb): Promise<Storef
       announcementBarText: null,
       homepageMetaTitle: null,
       homepageMetaDescription: null,
+      socialTiktokUrl: null,
+      socialInstagramUrl: null,
+      socialShopeeUrl: null,
+      socialFacebookUrl: null,
+      socialYoutubeUrl: null,
+      shareImageKey: null,
     }
   );
 }

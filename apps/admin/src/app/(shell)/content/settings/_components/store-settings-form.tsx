@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { Button, Input, Label, Switch, Textarea, useToast } from "@ammari/ui";
 import {
   ANNOUNCEMENT_BAR_TEXT_MAX_LENGTH,
@@ -10,8 +10,11 @@ import {
   HOMEPAGE_META_TITLE_DEFAULT,
   HOMEPAGE_META_TITLE_MAX_LENGTH,
   HOMEPAGE_META_TITLE_RECOMMENDED_LENGTH,
+  SOCIAL_PROFILE_LABELS,
+  SOCIAL_PROFILE_URL_MAX_LENGTH,
 } from "@ammari/db/storefront-settings";
-import { retryStorefrontRevalidationAction, saveStoreSettingsAction } from "../actions";
+import { downscaleImageForUpload } from "@/lib/products/client-image-resize";
+import { retryStorefrontRevalidationAction, saveStoreSettingsAction, uploadShareImageAction } from "../actions";
 
 export interface StoreSettingsFormValues {
   whatsappNumber: string;
@@ -22,7 +25,24 @@ export interface StoreSettingsFormValues {
   announcementBarText: string;
   homepageMetaTitle: string;
   homepageMetaDescription: string;
+  socialTiktokUrl: string;
+  socialInstagramUrl: string;
+  socialShopeeUrl: string;
+  socialFacebookUrl: string;
+  socialYoutubeUrl: string;
+  /** "" = no share image (the storefront uses the Hero's OG image, then its placeholder). */
+  shareImageKey: string;
 }
+
+type SocialField = "socialTiktokUrl" | "socialInstagramUrl" | "socialShopeeUrl" | "socialFacebookUrl" | "socialYoutubeUrl";
+
+const SOCIAL_FIELDS: readonly { field: SocialField; label: string; placeholder: string; optional: boolean }[] = [
+  { field: "socialTiktokUrl", label: SOCIAL_PROFILE_LABELS.tiktok, placeholder: "https://www.tiktok.com/@ammari.id", optional: false },
+  { field: "socialInstagramUrl", label: SOCIAL_PROFILE_LABELS.instagram, placeholder: "https://www.instagram.com/ammari.id", optional: false },
+  { field: "socialShopeeUrl", label: SOCIAL_PROFILE_LABELS.shopee, placeholder: "https://shopee.co.id/ammari.id", optional: false },
+  { field: "socialFacebookUrl", label: SOCIAL_PROFILE_LABELS.facebook, placeholder: "https://www.facebook.com/...", optional: true },
+  { field: "socialYoutubeUrl", label: SOCIAL_PROFILE_LABELS.youtube, placeholder: "https://www.youtube.com/@...", optional: true },
+];
 
 /** Live "n/limit" counter under a text field. Past `recommended` it turns amber and says why
  * (search results cut the text off), but it never blocks saving: only `max` (enforced by the
@@ -41,8 +61,18 @@ function CharacterCounter({ id, length, recommended, hint }: { id: string; lengt
 /** Save = live — one "Simpan" button, no draft/publish (docs/plans/storefront-cms.md Phase 2).
  * The WhatsApp number is normalized server-side (store-settings-schema.ts's
  * normalizeWhatsappNumber) — this form just passes through whatever format the owner typed. */
-export function StoreSettingsForm({ initialValues }: { initialValues: StoreSettingsFormValues }) {
+export function StoreSettingsForm({
+  initialValues,
+  initialShareImagePreviewUrl,
+}: {
+  initialValues: StoreSettingsFormValues;
+  initialShareImagePreviewUrl: string | null;
+}) {
   const [values, setValues] = useState(initialValues);
+  const [sharePreviewUrl, setSharePreviewUrl] = useState(initialShareImagePreviewUrl);
+  const [shareUploading, setShareUploading] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const shareInputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [revalidationOk, setRevalidationOk] = useState(true);
   const toast = useToast();
@@ -73,6 +103,33 @@ export function StoreSettingsForm({ initialValues }: { initialValues: StoreSetti
       if (ok) toast.success("Toko online berhasil diperbarui");
       else toast.error("Toko online masih belum bisa diperbarui. Coba lagi nanti.");
     });
+  }
+
+  async function handleShareImagePicked(file: File | undefined) {
+    if (!file) return;
+    setShareError(null);
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setShareError("Format file harus JPEG, PNG, atau WebP.");
+      return;
+    }
+    setShareUploading(true);
+    try {
+      const resized = await downscaleImageForUpload(file);
+      const formData = new FormData();
+      formData.set("file", resized.file, file.name);
+      const result = await uploadShareImageAction(formData);
+      if (!result.ok) {
+        setShareError(result.error);
+        return;
+      }
+      set("shareImageKey", result.data.key);
+      setSharePreviewUrl(result.data.previewUrl);
+    } catch {
+      setShareError("Gagal mengunggah gambar. Coba lagi.");
+    } finally {
+      setShareUploading(false);
+      if (shareInputRef.current) shareInputRef.current.value = "";
+    }
   }
 
   const announcementPreview = values.announcementBarText.replace(/\s+/g, " ").trim();
@@ -123,6 +180,34 @@ export function StoreSettingsForm({ initialValues }: { initialValues: StoreSetti
           />
           <p className="text-sm text-neutral-600">Ditampilkan di halaman produk, pada baris &quot;Pengembalian &amp; penukaran&quot;.</p>
         </div>
+      </section>
+
+      <section aria-labelledby="settings-social-heading" className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1">
+          <h2 id="settings-social-heading" className="text-lg font-semibold text-neutral-900">
+            Akun resmi
+          </h2>
+          <p className="text-sm text-neutral-600">
+            Tautan profil resmi Ammari. Membantu Google mengenali bahwa akun-akun ini milik toko yang sama. Kosongkan yang tidak dipakai.
+          </p>
+        </div>
+        {SOCIAL_FIELDS.map(({ field, label, placeholder, optional }) => (
+          <div key={field} className="flex flex-col gap-1.5">
+            <Label htmlFor={`settings-${field}`}>
+              {label}
+              {optional ? " (opsional)" : ""}
+            </Label>
+            <Input
+              id={`settings-${field}`}
+              type="url"
+              inputMode="url"
+              value={values[field]}
+              onChange={(event) => set(field, event.target.value)}
+              maxLength={SOCIAL_PROFILE_URL_MAX_LENGTH}
+              placeholder={placeholder}
+            />
+          </div>
+        ))}
       </section>
 
       <section aria-labelledby="settings-announcement-heading" className="flex flex-col gap-4">
@@ -215,6 +300,48 @@ export function StoreSettingsForm({ initialValues }: { initialValues: StoreSetti
         </div>
       </section>
 
+      <section aria-labelledby="settings-share-image-heading" className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1">
+          <h2 id="settings-share-image-heading" className="text-lg font-semibold text-neutral-900">
+            Gambar saat dibagikan
+          </h2>
+          <p className="text-sm text-neutral-600">
+            Tampil saat tautan toko dibagikan di WhatsApp atau media sosial. Dipotong otomatis ke 1200x630 piksel (bagian tengah). Tanpa gambar
+            ini, dipakai gambar Hero beranda.
+          </p>
+        </div>
+        {values.shareImageKey && sharePreviewUrl && (
+          <div className="aspect-[1200/630] w-full max-w-md overflow-hidden rounded-lg border border-neutral-200">
+            {/* eslint-disable-next-line @next/next/no-img-element -- storage-hosted URL, not a Next-optimizable static asset */}
+            <img src={sharePreviewUrl} alt="Pratinjau gambar saat dibagikan" className="size-full object-cover" data-testid="share-image-preview" />
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <input
+            ref={shareInputRef}
+            id="settings-share-image"
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="sr-only"
+            onChange={(event) => void handleShareImagePicked(event.target.files?.[0])}
+          />
+          <Button type="button" variant="secondary" onClick={() => shareInputRef.current?.click()} loading={shareUploading} disabled={pending}>
+            {values.shareImageKey ? "Ganti gambar" : "Unggah gambar"}
+          </Button>
+          {values.shareImageKey && (
+            <Button type="button" variant="ghost" onClick={() => set("shareImageKey", "")} disabled={shareUploading || pending}>
+              Hapus gambar
+            </Button>
+          )}
+        </div>
+        <p className="text-sm text-neutral-600">JPEG, PNG, atau WebP, minimal 1200x630 piksel. Klik Simpan agar gambar tayang.</p>
+        {shareError && (
+          <p role="alert" className="text-sm text-danger-700">
+            {shareError}
+          </p>
+        )}
+      </section>
+
       {error && (
         <p role="alert" className="text-sm text-danger-700">
           {error}
@@ -231,7 +358,7 @@ export function StoreSettingsForm({ initialValues }: { initialValues: StoreSetti
       )}
 
       <div className="flex justify-end">
-        <Button type="button" onClick={handleSave} loading={pending}>
+        <Button type="button" onClick={handleSave} loading={pending} disabled={shareUploading}>
           Simpan
         </Button>
       </div>

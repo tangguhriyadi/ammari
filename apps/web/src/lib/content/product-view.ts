@@ -90,11 +90,22 @@ export function productImageAltText(productName: string, colorName: string | nul
   return colorName ? `${productName} warna ${colorName}` : productName;
 }
 
+/** A photo's alt on the storefront: the owner's own wording when they typed one, otherwise the
+ * default ("<Product> warna <Colour>", what apps/admin stores when nobody typed anything) numbered
+ * within its group: "<Product> warna <Colour> – foto <n>", so the photos of one colour don't all
+ * read the same. `position` is 1-based within the colour's (or the general) photos. */
+export function storefrontImageAltText(storedAlt: string | null, productName: string, colorName: string | null, position: number): string {
+  const defaultAlt = productImageAltText(productName, colorName);
+  const trimmed = storedAlt?.trim();
+  if (trimmed && trimmed !== defaultAlt) return trimmed;
+  return `${defaultAlt} – foto ${position}`;
+}
+
 function toGalleryImage(
-  image: { id: string; storageKey: string; altText: string | null; width: number; height: number },
-  fallbackAlt: string,
+  image: { id: string; storageKey: string; width: number; height: number },
+  altText: string,
 ): ProductGalleryImage {
-  return { id: image.id, storageKey: image.storageKey, altText: image.altText ?? fallbackAlt, width: image.width, height: image.height };
+  return { id: image.id, storageKey: image.storageKey, altText, width: image.width, height: image.height };
 }
 
 /** `product.pricing` is ignored here: the page resolves it once per request and passes `price`. */
@@ -102,8 +113,12 @@ export function buildProductView(product: Omit<StorefrontProduct, "pricing">, pr
   const imagesByColor: Record<string, ProductGalleryImage[]> = {};
   const generalImages: ProductGalleryImage[] = [];
   const colorNameById = new Map(product.colors.map((color) => [color.id, color.name]));
+  const positionByGroup = new Map<string | null, number>();
   for (const image of [...product.images].sort((a, b) => a.sortOrder - b.sortOrder)) {
-    const view = toGalleryImage(image, productImageAltText(product.name, image.fabricColorId ? (colorNameById.get(image.fabricColorId) ?? null) : null));
+    const position = (positionByGroup.get(image.fabricColorId) ?? 0) + 1;
+    positionByGroup.set(image.fabricColorId, position);
+    const colorName = image.fabricColorId ? (colorNameById.get(image.fabricColorId) ?? null) : null;
+    const view = toGalleryImage(image, storefrontImageAltText(image.altText, product.name, colorName, position));
     if (image.fabricColorId) {
       (imagesByColor[image.fabricColorId] ??= []).push(view);
     } else {

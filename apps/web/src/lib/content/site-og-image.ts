@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { HERO_OG_IMAGE_HEIGHT, HERO_OG_IMAGE_WIDTH } from "@ammari/db/storefront-settings";
 import { getStoragePublicBaseUrl } from "@/lib/storage/public-url";
 import { siteOrigin } from "@/lib/site-origin";
+import { getShareImageKey } from "@/lib/store-settings";
 import { getCachedPublishedHeroOgImage } from "./homepage-data";
 import { PRODUCT_PLACEHOLDER_OG_PATH } from "./product-placeholder";
 
@@ -20,13 +21,16 @@ function placeholderOgImage(): SiteOgImage {
   return { url: `${siteOrigin()}${PRODUCT_PLACEHOLDER_OG_PATH}`, width: HERO_OG_IMAGE_WIDTH, height: HERO_OG_IMAGE_HEIGHT, alt: PLACEHOLDER_ALT };
 }
 
-/** The OG image for "/" and every non-product page: the 1200x630 JPEG apps/admin generates from
- * the PUBLISHED Hero (lib/content/hero-og-image.ts there), as an absolute URL on the public image
+/** The OG image for "/" and every non-product page: the owner's own share image from Pengaturan
+ * Toko when one is set (also a 1200x630 JPEG, apps/admin lib/content/share-image.ts), else the
+ * 1200x630 JPEG apps/admin generates from the PUBLISHED Hero (lib/content/hero-og-image.ts there), as an absolute URL on the public image
  * domain, or the static placeholder when there is none. Cached under the homepage tag, so
  * publishing a new Hero updates it on the next request. Never throws: a DB or config failure here
  * must not break every page's metadata, so it logs and falls back. */
 export async function getSiteOgImage(): Promise<SiteOgImage> {
   try {
+    const shareImageKey = await getShareImageKey();
+    if (shareImageKey) return { url: `${getStoragePublicBaseUrl()}/${shareImageKey}`, width: HERO_OG_IMAGE_WIDTH, height: HERO_OG_IMAGE_HEIGHT, alt: PLACEHOLDER_ALT };
     const hero = await getCachedPublishedHeroOgImage();
     if (!hero) return placeholderOgImage();
     return { url: `${getStoragePublicBaseUrl()}/${hero.key}`, width: HERO_OG_IMAGE_WIDTH, height: HERO_OG_IMAGE_HEIGHT, alt: hero.altText };

@@ -3,6 +3,11 @@ import {
   ANNOUNCEMENT_BAR_TEXT_MAX_LENGTH,
   HOMEPAGE_META_DESCRIPTION_MAX_LENGTH,
   HOMEPAGE_META_TITLE_MAX_LENGTH,
+  normalizeSocialProfileUrl,
+  SHARE_IMAGE_KEY_PATTERN,
+  SOCIAL_PROFILE_HOSTS,
+  SOCIAL_PROFILE_LABELS,
+  type SocialProfilePlatform,
 } from "@ammari/db/storefront-settings";
 
 // ---------- WhatsApp number normalization (docs/plans/storefront-cms.md Phase 2, session 8) ----------
@@ -79,6 +84,27 @@ const singleLineTextField = (maxLength: number, message: string) =>
     .refine((value) => value.length <= maxLength, { message })
     .transform((value) => (value === "" ? null : value));
 
+/** "Akun resmi": empty = not linked; otherwise must be that platform's own https profile URL
+ * (normalizeSocialProfileUrl), stored normalized. Optional in the INPUT so older callers that
+ * predate these fields still type-check; the form always sends every field. */
+const socialProfileField = (platform: SocialProfilePlatform) =>
+  z
+    .string()
+    .default("")
+    .transform((value) => value.trim())
+    .refine((value) => value === "" || normalizeSocialProfileUrl(platform, value) !== null, {
+      message: `Tautan ${SOCIAL_PROFILE_LABELS[platform]} tidak valid. Gunakan tautan profil https://${SOCIAL_PROFILE_HOSTS[platform][1] ?? SOCIAL_PROFILE_HOSTS[platform][0]}/...${platform === "tiktok" ? " (diawali @)" : ""}.`,
+    })
+    .transform((value) => (value === "" ? null : normalizeSocialProfileUrl(platform, value)));
+
+/** Only a key the share-image upload produced (buildShareImageKey), or "" to remove it. */
+const shareImageKeyField = z
+  .string()
+  .default("")
+  .transform((value) => value.trim())
+  .refine((value) => value === "" || SHARE_IMAGE_KEY_PATTERN.test(value), { message: "Gambar bagikan tidak valid. Unggah ulang gambarnya." })
+  .transform((value) => (value === "" ? null : value));
+
 export const saveStoreSettingsSchema = z.object({
   whatsappNumber: whatsappNumberField,
   supportEmail: emailField,
@@ -96,6 +122,12 @@ export const saveStoreSettingsSchema = z.object({
     HOMEPAGE_META_DESCRIPTION_MAX_LENGTH,
     `Deskripsi beranda maksimal ${HOMEPAGE_META_DESCRIPTION_MAX_LENGTH} karakter.`,
   ),
+  socialTiktokUrl: socialProfileField("tiktok"),
+  socialInstagramUrl: socialProfileField("instagram"),
+  socialShopeeUrl: socialProfileField("shopee"),
+  socialFacebookUrl: socialProfileField("facebook"),
+  socialYoutubeUrl: socialProfileField("youtube"),
+  shareImageKey: shareImageKeyField,
 });
 
 export type SaveStoreSettingsInput = z.infer<typeof saveStoreSettingsSchema>;
