@@ -61,6 +61,12 @@ describe("saveStoreSettingsSchema", () => {
       announcementBarText: "Gratis Ongkir Ke Seluruh Indonesia",
       homepageMetaTitle: "Ammari | Gamis syar'i",
       homepageMetaDescription: "Gamis syar'i yang nyaman dipakai seharian.",
+      socialTiktokUrl: null,
+      socialInstagramUrl: null,
+      socialShopeeUrl: null,
+      socialFacebookUrl: null,
+      socialYoutubeUrl: null,
+      shareImageKey: null,
     });
   });
 
@@ -84,6 +90,12 @@ describe("saveStoreSettingsSchema", () => {
       announcementBarText: null,
       homepageMetaTitle: null,
       homepageMetaDescription: null,
+      socialTiktokUrl: null,
+      socialInstagramUrl: null,
+      socialShopeeUrl: null,
+      socialFacebookUrl: null,
+      socialYoutubeUrl: null,
+      shareImageKey: null,
     });
   });
 

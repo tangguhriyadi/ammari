@@ -533,6 +533,13 @@
       "when": 1796523900380,
       "tag": "0075_midtrans_payout_branch_nullable",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1796608937302,
+      "tag": "0076_store_settings_social_share_image",
+      "breakpoints": true
     }
   ]
 }

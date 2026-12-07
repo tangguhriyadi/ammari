@@ -11,7 +11,7 @@ import { siteOrigin } from "@/lib/site-origin";
 import { productMetaDescription } from "@/lib/seo/descriptions";
 import { publicPageRobots } from "@/lib/seo/indexing";
 import { htmlToPlainText } from "@/lib/seo/text";
-import { buildBreadcrumbJsonLd, buildProductJsonLd, HOME_BREADCRUMB_NAME, SITE_NAME } from "@/lib/seo/json-ld";
+import { buildBreadcrumbJsonLd, buildProductJsonLd, HOME_BREADCRUMB_NAME, SITE_NAME, type ProductVariantJsonLdInput } from "@/lib/seo/json-ld";
 import { JsonLd } from "@/components/json-ld";
 import { isCartEnabled } from "@/lib/cart-flag";
 import { getStoreContact, getWhatsappNumber } from "@/lib/store-settings";
@@ -52,6 +52,30 @@ function primaryOgImage(view: ReturnType<typeof buildProductView>): { url: strin
 function productImageUrls(view: ReturnType<typeof buildProductView>): string[] {
   const urls = buildProductGallery(view).images.map((image) => storageImageUrl(image.storageKey, 1600));
   return urls.length > 0 ? urls.slice(0, 10) : [primaryOgImage(view).url];
+}
+
+/** One JSON-LD variant per active colour/size SKU, swatch order then size-chart order (the same
+ * order the picker shows), availability from real stock. */
+function productVariantsForJsonLd(view: ReturnType<typeof buildProductView>): ProductVariantJsonLdInput[] {
+  const fallbackImage = productImageUrls(view)[0]!;
+  return view.colors.flatMap((color): ProductVariantJsonLdInput[] => {
+    const colorImage = view.imagesByColor[color.id]?.[0];
+    const image = colorImage ? storageImageUrl(colorImage.storageKey, 1600) : fallbackImage;
+    if (view.sizeOptionsByColor) {
+      return (view.sizeOptionsByColor[color.id] ?? []).map((option) => ({
+        sku: option.sku,
+        colorId: color.id,
+        colorName: color.name,
+        size: option.size,
+        image,
+        available: option.available,
+      }));
+    }
+    const sku = view.allsizeSkuByColor?.[color.id];
+    return sku
+      ? [{ sku, colorId: color.id, colorName: color.name, size: null, image, available: view.allsizeAvailableByColor?.[color.id] ?? false }]
+      : [];
+  });
 }
 
 function sanitizedDescriptionOf(product: { storefrontDescription: string | null }): string | null {
@@ -189,6 +213,8 @@ export default async function ProductPage({
 
   const canonicalUrl = `${siteOrigin()}/products/${product.slug}`;
   const productJsonLd = buildProductJsonLd({
+    origin: siteOrigin(),
+    productGroupId: product.slug,
     name: product.name,
     description: sanitizedDescription ? htmlToPlainText(sanitizedDescription) : "",
     url: canonicalUrl,
@@ -197,7 +223,7 @@ export default async function ProductPage({
     // discount with an end time is active.
     price: price.unitPrice,
     priceValidUntil: priceValidUntil(price),
-    soldOut: view.soldOut,
+    variants: productVariantsForJsonLd(view),
   });
   const breadcrumbJsonLd = buildBreadcrumbJsonLd([
     { name: HOME_BREADCRUMB_NAME, url: `${siteOrigin()}/` },

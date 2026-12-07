@@ -1,7 +1,8 @@
 import "server-only";
 import { cache } from "react";
 import { getStoreSettings, type StorefrontSettings } from "@ammari/db/storefront";
-import { HOMEPAGE_META_DESCRIPTION_DEFAULT, HOMEPAGE_META_TITLE_DEFAULT } from "@ammari/db/storefront-settings";
+import { HOMEPAGE_META_DESCRIPTION_DEFAULT, HOMEPAGE_META_TITLE_DEFAULT, SHARE_IMAGE_KEY_PATTERN } from "@ammari/db/storefront-settings";
+import { buildSameAs } from "@/lib/seo/same-as";
 
 type StoreSettingsSnapshot = StorefrontSettings;
 
@@ -16,6 +17,12 @@ const EMPTY_SETTINGS: StoreSettingsSnapshot = {
   announcementBarText: null,
   homepageMetaTitle: null,
   homepageMetaDescription: null,
+  socialTiktokUrl: null,
+  socialInstagramUrl: null,
+  socialShopeeUrl: null,
+  socialFacebookUrl: null,
+  socialYoutubeUrl: null,
+  shareImageKey: null,
 };
 
 /** Read via the ROOT layout, which wraps every route including ones Next still probes for
@@ -103,4 +110,23 @@ export async function getHomepageMeta(): Promise<HomepageMeta> {
     title: settings.homepageMetaTitle?.trim() || HOMEPAGE_META_TITLE_DEFAULT,
     description: settings.homepageMetaDescription?.trim() || HOMEPAGE_META_DESCRIPTION_DEFAULT,
   };
+}
+
+/** The Organization JSON-LD's sameAs: the owner's "Akun resmi" links, validated (lib/seo/same-as.ts). */
+export async function getOrganizationSameAs(): Promise<string[]> {
+  const settings = await safeGetStoreSettings();
+  return buildSameAs({
+    tiktok: settings.socialTiktokUrl,
+    instagram: settings.socialInstagramUrl,
+    shopee: settings.socialShopeeUrl,
+    facebook: settings.socialFacebookUrl,
+    youtube: settings.socialYoutubeUrl,
+  });
+}
+
+/** The owner-uploaded share image's object key (og:image), or null when none is set or the stored
+ * value isn't one the admin upload produces. */
+export async function getShareImageKey(): Promise<string | null> {
+  const key = (await safeGetStoreSettings()).shareImageKey?.trim();
+  return key && SHARE_IMAGE_KEY_PATTERN.test(key) ? key : null;
 }

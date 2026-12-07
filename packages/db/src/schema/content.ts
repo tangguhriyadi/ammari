@@ -187,6 +187,16 @@ export const storeSettings = pgTable(
     // default (@ammari/db/storefront-settings), so the default can be reworded without a migration.
     homepageMetaTitle: text("homepage_meta_title"),
     homepageMetaDescription: text("homepage_meta_description"),
+    // Migration 0076: "Akun resmi" profile URLs, rendered as the Organization JSON-LD's sameAs.
+    // Stored already normalized (normalizeSocialProfileUrl); null = not linked.
+    socialTiktokUrl: text("social_tiktok_url"),
+    socialInstagramUrl: text("social_instagram_url"),
+    socialShopeeUrl: text("social_shopee_url"),
+    socialFacebookUrl: text("social_facebook_url"),
+    socialYoutubeUrl: text("social_youtube_url"),
+    // Migration 0076: object key of the owner-uploaded 1200x630 share JPEG (buildShareImageKey).
+    // Null = the Hero-derived OG image, then the static placeholder.
+    shareImageKey: text("share_image_key"),
     ...timestamps(),
   },
   (table) => [

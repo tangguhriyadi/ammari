@@ -23,7 +23,27 @@ export function serializeJsonLd(data: JsonLd | JsonLd[]): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
+/** Matches /returns-exchange: an exchange or return asked for within 1 day of delivery, for a
+ * defect, a wrong item, or a size exchange. */
+export const RETURN_WINDOW_DAYS = 1;
+export const RETURNS_PAGE_PATH = "/returns-exchange";
+
+export interface ProductVariantJsonLdInput {
+  sku: string;
+  colorId: string;
+  colorName: string;
+  /** null for an all-size product ("All Size" is not a size Google can match on). */
+  size: string | null;
+  /** Absolute: the colour's first photo, else the product's primary image. */
+  image: string;
+  /** From real sellable stock (StorefrontVariant.available). */
+  available: boolean;
+}
+
 export interface ProductJsonLdInput {
+  origin: string;
+  /** Stable group id (the product slug). */
+  productGroupId: string;
   name: string;
   /** Plain text, may be empty (then omitted). */
   description: string;
@@ -31,32 +51,77 @@ export interface ProductJsonLdInput {
   url: string;
   /** Absolute; at least one (the placeholder when the product has no photo). */
   images: readonly string[];
-  /** Whole rupiah charged right now (product discount included). */
+  /** Whole rupiah charged right now (product discount included); the storefront prices per
+   * product, never per variant. */
   price: number;
   /** YYYY-MM-DD, only while a discount with an end is active. */
   priceValidUntil: string | undefined;
-  soldOut: boolean;
+  variants: readonly ProductVariantJsonLdInput[];
 }
 
+export function buildMerchantReturnPolicyJsonLd(origin: string): JsonLd {
+  return {
+    "@type": "MerchantReturnPolicy",
+    applicableCountry: "ID",
+    returnPolicyCountry: "ID",
+    returnPolicyCategory: "https://schema.org/MerchantReturnFiniteReturnWindow",
+    merchantReturnDays: RETURN_WINDOW_DAYS,
+    returnMethod: "https://schema.org/ReturnByMail",
+    merchantReturnLink: `${origin}${RETURNS_PAGE_PATH}`,
+  };
+}
+
+/** Ships across Indonesia. No rate or transit time: ongkir is quoted per address at checkout. */
+export function buildShippingDetailsJsonLd(): JsonLd {
+  return {
+    "@type": "OfferShippingDetails",
+    shippingDestination: { "@type": "DefinedRegion", addressCountry: "ID" },
+  };
+}
+
+/** Google merchant listing shape: one ProductGroup, one Product per colour/size variant, each with
+ * its own Offer (price in IDR, availability from real stock, new condition, return policy and
+ * shipping destination). Variant URLs preselect the colour (`?color=`); the group URL stays the
+ * canonical one. */
 export function buildProductJsonLd(input: ProductJsonLdInput): JsonLd {
+  const hasSizes = input.variants.some((variant) => variant.size !== null);
+  const returnPolicy = buildMerchantReturnPolicyJsonLd(input.origin);
+  const shippingDetails = buildShippingDetailsJsonLd();
   return {
     "@context": "https://schema.org",
-    "@type": "Product",
+    "@type": "ProductGroup",
+    "@id": `${input.url}#product`,
     name: input.name,
     ...(input.description ? { description: input.description } : {}),
     url: input.url,
     image: [...input.images],
     brand: { "@type": "Brand", name: SITE_NAME },
-    offers: {
-      "@type": "Offer",
-      url: input.url,
-      priceCurrency: "IDR",
-      price: input.price,
-      ...(input.priceValidUntil ? { priceValidUntil: input.priceValidUntil } : {}),
-      availability: input.soldOut ? "https://schema.org/OutOfStock" : "https://schema.org/InStock",
-      itemCondition: "https://schema.org/NewCondition",
-      seller: { "@type": "Organization", name: SITE_NAME },
-    },
+    productGroupID: input.productGroupId,
+    variesBy: hasSizes ? ["https://schema.org/color", "https://schema.org/size"] : ["https://schema.org/color"],
+    hasVariant: input.variants.map((variant) => {
+      const variantUrl = `${input.url}?color=${encodeURIComponent(variant.colorId)}`;
+      return {
+        "@type": "Product",
+        sku: variant.sku,
+        name: `${input.name} - ${variant.colorName}${variant.size ? ` / ${variant.size}` : ""}`,
+        color: variant.colorName,
+        ...(variant.size ? { size: variant.size } : {}),
+        image: variant.image,
+        brand: { "@type": "Brand", name: SITE_NAME },
+        offers: {
+          "@type": "Offer",
+          url: variantUrl,
+          priceCurrency: "IDR",
+          price: input.price,
+          ...(input.priceValidUntil ? { priceValidUntil: input.priceValidUntil } : {}),
+          availability: variant.available ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+          itemCondition: "https://schema.org/NewCondition",
+          seller: { "@type": "Organization", name: SITE_NAME },
+          hasMerchantReturnPolicy: returnPolicy,
+          shippingDetails,
+        },
+      };
+    }),
   };
 }
 
@@ -66,7 +131,7 @@ export interface OrganizationJsonLdInput {
   supportEmail: string | null;
   /** wa.me format (digits, country code, no "+"); null falls back likewise. */
   whatsappNumber: string | null;
-  /** Social profile URLs; none exist in store settings today. */
+  /** Official profile URLs (Pengaturan Toko "Akun resmi", validated by lib/seo/same-as.ts). */
   sameAs?: readonly string[];
 }
 

@@ -215,12 +215,30 @@ describe("buildProductGallery", () => {
     expect(gallery.colorStartIndex).toEqual({ navy: 2, beige: 3 });
   });
 
+  test("default alt texts are numbered per colour; an owner-typed alt is kept as is", () => {
+    const view = buildProductView(
+      baseProduct({
+        colors,
+        images: [
+          { ...image("navy-1", "navy", 0), altText: null },
+          { ...image("navy-2", "navy", 1), altText: "Gamis Flowy Straight warna Navy" },
+          { ...image("navy-3", "navy", 2), altText: "Navy tampak belakang" },
+        ],
+      }),
+    );
+    expect(buildProductGallery(view).images.map((i) => i.altText)).toEqual([
+      "Gamis Flowy Straight warna Navy – foto 1",
+      "Gamis Flowy Straight warna Navy – foto 2",
+      "Navy tampak belakang",
+    ]);
+  });
+
   test("carries alt text (product name as fallback) and the photo's own width and height", () => {
     const view = buildProductView(
       baseProduct({ colors, images: [{ ...image("general-1", null, 0), width: 1000, height: 1250 }, { ...image("navy-1", "navy", 0), altText: "Navy depan" }] }),
     );
     const [general, navy] = buildProductGallery(view).images;
-    expect(general).toMatchObject({ altText: "Gamis Flowy Straight", width: 1000, height: 1250, storageKey: "key/general-1" });
+    expect(general).toMatchObject({ altText: "Gamis Flowy Straight – foto 1", width: 1000, height: 1250, storageKey: "key/general-1" });
     expect(navy?.altText).toBe("Navy depan");
   });
 

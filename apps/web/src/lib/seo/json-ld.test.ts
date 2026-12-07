@@ -4,51 +4,174 @@ import { buildBreadcrumbJsonLd, buildOrganizationJsonLd, buildProductJsonLd, bui
 const ORIGIN = "https://ammari.id";
 
 const PRODUCT: ProductJsonLdInput = {
+  origin: ORIGIN,
+  productGroupId: "gamis-aira",
   name: "Gamis Aira",
   description: "Gamis syar'i premium.",
   url: `${ORIGIN}/products/gamis-aira`,
   images: ["https://img.ammari.id/p/1/1600.webp", "https://img.ammari.id/p/2/1600.webp"],
   price: 229_000,
   priceValidUntil: undefined,
-  soldOut: false,
+  variants: [
+    { sku: "AIR-BEI-M", colorId: "c-beige", colorName: "Beige", size: "M", image: "https://img.ammari.id/b/1600.webp", available: true },
+    { sku: "AIR-BEI-L", colorId: "c-beige", colorName: "Beige", size: "L", image: "https://img.ammari.id/b/1600.webp", available: false },
+  ],
 };
 
+// A hand-kept subset of the schema.org vocabulary (https://schema.org/<Type>, properties
+// including inherited Thing/Product ones) for every type the builders emit. A property or @type
+// outside it fails the test, so a typo ("availabilty") or a property on the wrong type
+// ("shippingDetails" on Product instead of Offer) can't ship.
+const SCHEMA_ORG: Record<string, readonly string[]> = {
+  ProductGroup: ["@context", "@id", "name", "description", "url", "image", "brand", "productGroupID", "variesBy", "hasVariant", "sku", "offers"],
+  Product: ["@context", "@id", "name", "description", "url", "image", "brand", "sku", "color", "size", "offers", "isVariantOf"],
+  Offer: ["url", "priceCurrency", "price", "priceValidUntil", "availability", "itemCondition", "seller", "hasMerchantReturnPolicy", "shippingDetails"],
+  MerchantReturnPolicy: [
+    "applicableCountry",
+    "returnPolicyCountry",
+    "returnPolicyCategory",
+    "merchantReturnDays",
+    "returnMethod",
+    "returnFees",
+    "refundType",
+    "merchantReturnLink",
+  ],
+  OfferShippingDetails: ["shippingDestination", "shippingRate", "deliveryTime"],
+  DefinedRegion: ["addressCountry", "addressRegion", "postalCode"],
+  Brand: ["name"],
+  Organization: ["@context", "@id", "name", "url", "logo", "email", "contactPoint", "sameAs"],
+  ContactPoint: ["contactType", "email", "telephone", "url", "areaServed", "availableLanguage"],
+  BreadcrumbList: ["@context", "itemListElement"],
+  ListItem: ["position", "name", "item"],
+  WebSite: ["@context", "@id", "name", "url", "description", "inLanguage", "publisher"],
+};
+
+const ENUM_VALUES: Record<string, readonly string[]> = {
+  availability: ["https://schema.org/InStock", "https://schema.org/OutOfStock"],
+  itemCondition: ["https://schema.org/NewCondition"],
+  returnPolicyCategory: ["https://schema.org/MerchantReturnFiniteReturnWindow"],
+  returnMethod: ["https://schema.org/ReturnByMail"],
+  variesBy: ["https://schema.org/color", "https://schema.org/size"],
+};
+
+/** Every node with an @type must be a known type and use only that type's properties; enum-valued
+ * properties must hold a schema.org enumeration member. Returns the problems found. */
+function schemaOrgProblems(node: unknown, path = "$"): string[] {
+  if (Array.isArray(node)) return node.flatMap((item, index) => schemaOrgProblems(item, `${path}[${index}]`));
+  if (node === null || typeof node !== "object") return [];
+  const record = node as Record<string, unknown>;
+  const problems: string[] = [];
+  const type = record["@type"];
+  if (typeof type === "string") {
+    const allowed = SCHEMA_ORG[type];
+    if (!allowed) problems.push(`${path}: unknown @type ${type}`);
+    for (const key of Object.keys(record)) {
+      if (key === "@type") continue;
+      if (allowed && !allowed.includes(key)) problems.push(`${path}: ${type} has no property ${key}`);
+    }
+  }
+  for (const [key, value] of Object.entries(record)) {
+    const enumValues = ENUM_VALUES[key];
+    if (enumValues) {
+      for (const item of Array.isArray(value) ? value : [value]) {
+        if (!enumValues.includes(item as string)) problems.push(`${path}.${key}: ${String(item)} is not a schema.org enumeration member`);
+      }
+    }
+    problems.push(...schemaOrgProblems(value, `${path}.${key}`));
+  }
+  return problems;
+}
+
 describe("buildProductJsonLd", () => {
-  test("Product with brand, canonical url, every image and an IDR offer at the current price", () => {
-    expect(buildProductJsonLd(PRODUCT)).toEqual({
+  test("a ProductGroup that only uses schema.org types and properties", () => {
+    const ld = buildProductJsonLd(PRODUCT);
+    expect(schemaOrgProblems(ld)).toEqual([]);
+    expect(ld).toMatchObject({
       "@context": "https://schema.org",
-      "@type": "Product",
+      "@type": "ProductGroup",
       name: "Gamis Aira",
       description: "Gamis syar'i premium.",
       url: `${ORIGIN}/products/gamis-aira`,
       image: PRODUCT.images,
       brand: { "@type": "Brand", name: "Ammari" },
+      productGroupID: "gamis-aira",
+      variesBy: ["https://schema.org/color", "https://schema.org/size"],
+    });
+  });
+
+  test("the vocabulary check itself catches a wrong property, type or enum value", () => {
+    expect(schemaOrgProblems({ "@type": "Offer", availabilty: "x" })).toEqual(["$: Offer has no property availabilty"]);
+    expect(schemaOrgProblems({ "@type": "Prodcut" })).toEqual(["$: unknown @type Prodcut"]);
+    expect(schemaOrgProblems({ "@type": "Offer", availability: "InStock" })).toHaveLength(1);
+  });
+
+  test("one Product per colour/size variant with sku, color, size, image and its own IDR offer from real stock", () => {
+    const variants = buildProductJsonLd(PRODUCT).hasVariant as Record<string, unknown>[];
+    expect(variants).toHaveLength(2);
+    expect(variants[0]).toEqual({
+      "@type": "Product",
+      sku: "AIR-BEI-M",
+      name: "Gamis Aira - Beige / M",
+      color: "Beige",
+      size: "M",
+      image: "https://img.ammari.id/b/1600.webp",
+      brand: { "@type": "Brand", name: "Ammari" },
       offers: {
         "@type": "Offer",
-        url: `${ORIGIN}/products/gamis-aira`,
+        url: `${ORIGIN}/products/gamis-aira?color=c-beige`,
         priceCurrency: "IDR",
         price: 229_000,
         availability: "https://schema.org/InStock",
         itemCondition: "https://schema.org/NewCondition",
         seller: { "@type": "Organization", name: "Ammari" },
+        hasMerchantReturnPolicy: {
+          "@type": "MerchantReturnPolicy",
+          applicableCountry: "ID",
+          returnPolicyCountry: "ID",
+          returnPolicyCategory: "https://schema.org/MerchantReturnFiniteReturnWindow",
+          merchantReturnDays: 1,
+          returnMethod: "https://schema.org/ReturnByMail",
+          merchantReturnLink: `${ORIGIN}/returns-exchange`,
+        },
+        shippingDetails: { "@type": "OfferShippingDetails", shippingDestination: { "@type": "DefinedRegion", addressCountry: "ID" } },
       },
     });
+    expect((variants[1]!.offers as Record<string, unknown>).availability).toBe("https://schema.org/OutOfStock");
   });
 
-  test("a discount with an end carries priceValidUntil; a sold-out product is OutOfStock", () => {
-    const ld = buildProductJsonLd({ ...PRODUCT, priceValidUntil: "2026-11-30", soldOut: true });
-    const offers = ld.offers as Record<string, unknown>;
-    expect(offers.priceValidUntil).toBe("2026-11-30");
-    expect(offers.availability).toBe("https://schema.org/OutOfStock");
+  test("an all-size product varies by colour only and its variants carry no size", () => {
+    const ld = buildProductJsonLd({
+      ...PRODUCT,
+      variants: [{ sku: "AIR-BEI-ALL", colorId: "c-beige", colorName: "Beige", size: null, image: PRODUCT.images[0]!, available: true }],
+    });
+    expect(ld.variesBy).toEqual(["https://schema.org/color"]);
+    expect((ld.hasVariant as Record<string, unknown>[])[0]).not.toHaveProperty("size");
+    expect(schemaOrgProblems(ld)).toEqual([]);
+  });
+
+  test("a discount with an end carries priceValidUntil on every offer", () => {
+    const variants = buildProductJsonLd({ ...PRODUCT, priceValidUntil: "2026-11-30" }).hasVariant as Record<string, Record<string, unknown>>[];
+    expect(variants.map((variant) => variant.offers!.priceValidUntil)).toEqual(["2026-11-30", "2026-11-30"]);
   });
 
   test("an empty description is left out rather than sent empty", () => {
     expect(buildProductJsonLd({ ...PRODUCT, description: "" })).not.toHaveProperty("description");
   });
 
-  test("the offer url never carries ?color=", () => {
-    const offers = buildProductJsonLd(PRODUCT).offers as Record<string, unknown>;
-    expect(offers.url).not.toContain("?");
+  test("the group url never carries ?color=", () => {
+    expect(buildProductJsonLd(PRODUCT).url).not.toContain("?");
+  });
+});
+
+describe("schema.org vocabulary of the other builders", () => {
+  test("Organization (with sameAs), WebSite and BreadcrumbList", () => {
+    expect(
+      schemaOrgProblems([
+        buildOrganizationJsonLd({ origin: ORIGIN, supportEmail: null, whatsappNumber: null, sameAs: ["https://www.tiktok.com/@ammari.id"] }),
+        buildWebSiteJsonLd({ origin: ORIGIN, description: "x" }),
+        buildBreadcrumbJsonLd([{ name: "Beranda", url: `${ORIGIN}/` }]),
+      ]),
+    ).toEqual([]);
   });
 });
 

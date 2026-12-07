@@ -21,6 +21,12 @@ export interface StoreSettingsRow {
   announcementBarText: string | null;
   homepageMetaTitle: string | null;
   homepageMetaDescription: string | null;
+  socialTiktokUrl: string | null;
+  socialInstagramUrl: string | null;
+  socialShopeeUrl: string | null;
+  socialFacebookUrl: string | null;
+  socialYoutubeUrl: string | null;
+  shareImageKey: string | null;
 }
 
 const SETTINGS_COLUMNS = {
@@ -32,6 +38,12 @@ const SETTINGS_COLUMNS = {
   announcementBarText: storeSettings.announcementBarText,
   homepageMetaTitle: storeSettings.homepageMetaTitle,
   homepageMetaDescription: storeSettings.homepageMetaDescription,
+  socialTiktokUrl: storeSettings.socialTiktokUrl,
+  socialInstagramUrl: storeSettings.socialInstagramUrl,
+  socialShopeeUrl: storeSettings.socialShopeeUrl,
+  socialFacebookUrl: storeSettings.socialFacebookUrl,
+  socialYoutubeUrl: storeSettings.socialYoutubeUrl,
+  shareImageKey: storeSettings.shareImageKey,
 };
 
 export async function getStoreSettings(db: Database = defaultDb): Promise<StoreSettingsRow> {
