@@ -95,6 +95,7 @@ async function PostedView({
         <BatchOutputSection
           batchId={batch.id}
           summary={summary}
+          batchLines={batch.lines}
           receipts={receipts}
           defectRows={defectRows}
           defectValue={defectRows.length > 0 ? heldDefectValue(defectRows) : null}

@@ -3,7 +3,7 @@ import { generateSku } from "@ammari/db/catalog";
 import { loginAs } from "./helpers/login";
 import { openCreated } from "./helpers/open-created";
 import { createPurchase, createSupplier, purchaseAndReceiveAll } from "./helpers/purchase";
-import { postBatch } from "./helpers/production";
+import { expectOutputCells, postBatch } from "./helpers/production";
 import { E2E_DISPOSITIONS_EMAIL } from "./global-setup";
 import { addVariants, createProductDraft } from "./helpers/product";
 
@@ -162,16 +162,10 @@ test.describe("Barang cacat: tukar dan pelepasan", () => {
 
     for (const viewport of [MOBILE, DESKTOP]) {
       await page.setViewportSize(viewport);
-      if (viewport === MOBILE) {
-        const card = output.getByTestId("output-line");
-        await expect(card).toContainText("Cacat0 pcs");
-        await expect(card).toContainText("Ditukar1 pcs");
-        // D30: "Datang" (3 good + 1 defect − 1 returned) and the plan difference as info.
-        await expect(card).toContainText("Datang3 pcs");
-        await expect(card).toContainText("kurang 1 pcs");
-      } else {
-        await expect(output.getByTestId("output-row").getByRole("cell")).toHaveText([variantLabel, sku, "4 pcs", "3 pcs", "0 pcs", "1 pcs", "0 pcs", "3 pcskurang 1 pcs"]);
-      }
+      // One layout at every width: figures per metric, the plan difference as info.
+      await expectOutputCells(output, { Rencana: "4", Diterima: "3", Cacat: "0", Ditukar: "1", Dilepas: "0", Datang: "3" });
+      await expect(output.getByTestId("output-colour")).toContainText(sku);
+      await expect(output.getByTestId("output-plan-info")).toHaveText("M: kurang 1 pcs");
     }
 
     // The repaired pc arrives: fully received.

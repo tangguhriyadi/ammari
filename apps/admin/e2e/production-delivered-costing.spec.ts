@@ -65,11 +65,13 @@ async function runFlow(page: Page, label: string): Promise<void> {
   await page.getByRole("button", { name: "Simpan penerimaan" }).click();
   await expect(page).toHaveURL(batchUrl, { timeout: 15_000 });
 
-  // Planned vs delivered per SKU, in whichever layout this viewport shows.
+  // Planned vs delivered per SKU: one product panel (open, single product), sizes M and L as columns.
   const output = page.getByRole("region", { name: "Hasil produksi" });
-  const rows = page.viewportSize()!.width < 768 ? output.getByTestId("output-line") : output.getByTestId("output-row");
-  await expect(rows.filter({ hasText: "· M" })).toContainText("lebih 1 pcs dari rencana");
-  await expect(rows.filter({ hasText: "· L" })).toContainText("kurang 2 pcs");
+  const planInfo = output.getByTestId("output-plan-info");
+  await expect(planInfo.filter({ hasText: /^M:/ })).toHaveText("M: lebih 1 pcs dari rencana");
+  await expect(planInfo.filter({ hasText: /^L:/ })).toHaveText("L: kurang 2 pcs");
+  await expect(output.locator('[data-testid="output-cell"][data-metric="Datang"][data-size="M"]')).toHaveText("5");
+  await expect(output.locator('[data-testid="output-cell"][data-metric="Datang"][data-size="L"]')).toHaveText("0");
   // Still open for the rest: the receive link stays.
   await expect(page.getByRole("link", { name: "Terima hasil" })).toBeVisible();
 

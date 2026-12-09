@@ -3,7 +3,7 @@ import { generateSku } from "@ammari/db/catalog";
 import { loginAs } from "./helpers/login";
 import { openCreated } from "./helpers/open-created";
 import { createPurchase, createSupplier, purchaseAndReceiveAll } from "./helpers/purchase";
-import { postBatch } from "./helpers/production";
+import { expectOutputCells, postBatch } from "./helpers/production";
 import { E2E_DEFECTS_EMAIL } from "./global-setup";
 import { addVariants, createProductDraft } from "./helpers/product";
 
@@ -161,8 +161,11 @@ test.describe("Barang cacat: ditolak saat penerimaan", () => {
     await page.getByRole("link", { name: "Terima hasil" }).click();
     await expect(page).toHaveURL(/\/receive$/);
     const line = page.getByTestId("receive-line").filter({ hasText: variantLabel });
+    // Grouped by product: a panel for the one product, open by default, with its totals and live fill count.
+    await expect(page.getByRole("button", { name: new RegExp(`^${productName}`) })).toHaveAttribute("aria-expanded", "true");
     await line.getByLabel(variantLabel).fill("4");
     await line.getByLabel("Ditolak (cacat)").fill("1");
+    await expect(page.getByTestId("receive-filled")).toHaveText("Diisi 5 pcs");
     // D30: more than planned is information, never an error.
     await expect(line.getByTestId("receive-plan-info")).toHaveText("Setelah penerimaan ini: lebih 1 pcs dari rencana.");
     await expect(line.getByText(/melebihi/)).toHaveCount(0);
@@ -172,24 +175,17 @@ test.describe("Barang cacat: ditolak saat penerimaan", () => {
 
     const output = page.getByRole("region", { name: "Hasil produksi" });
     await expect(output.getByText("Diterima sebagian", { exact: true })).toBeVisible();
-    await expect(output.getByTestId("output-line")).toContainText("Cacat1 pcs");
-    await expect(output.getByTestId("output-line")).toContainText("Datang3 pcs");
-    await expect(output.getByTestId("output-line")).toContainText("kurang 1 pcs");
+    // One layout at every width: a panel per product, a sizes-by-figures table per colour.
+    for (const layout of [MOBILE, DESKTOP]) {
+      await setLayout(page, layout);
+      await expectOutputCells(output, { Rencana: "4", Diterima: "2", Cacat: "1", Ditukar: "0", Dilepas: "0", Datang: "3" });
+      await expect(output.getByTestId("output-colour")).toContainText(sku);
+      await expect(output.getByTestId("output-plan-info")).toHaveText("M: kurang 1 pcs");
+      await expect(output.getByRole("button", { name: /^Kembalikan ke penjahit/ })).toBeVisible();
+    }
     await expect(output.getByTestId("defect-row")).toContainText("Ditolak saat diterima");
     await expect(output.getByTestId("defect-row")).toContainText("1 pcs");
     await expect(output.getByTestId("defect-row")).toContainText("Nilai Rp 50.000");
-    await setLayout(page, DESKTOP);
-    await expect(output.getByTestId("output-row").getByRole("cell")).toHaveText([
-      variantLabel,
-      sku,
-      "4 pcs",
-      "2 pcs",
-      "1 pcs",
-      "0 pcs",
-      "0 pcs",
-      "3 pcskurang 1 pcs",
-      /^Kembalikan ke penjahit/,
-    ]);
     await setLayout(page, MOBILE);
 
     // Sellable stock is the 2 good pcs only.
@@ -212,7 +208,8 @@ test.describe("Barang cacat: ditolak saat penerimaan", () => {
     await page.goto(batchUrl);
     await page.getByRole("link", { name: "Terima hasil" }).click();
     const lastLine = page.getByTestId("receive-line").filter({ hasText: variantLabel });
-    await expect(lastLine.getByText("Rencana 4 · Diterima 2 · Cacat 1 pcs")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Rencana 4 · Diterima 2 · Sisa 1/ })).toBeVisible();
+    await expect(lastLine.getByText("Rencana 4 · Sisa 1")).toBeVisible();
     await lastLine.getByLabel(variantLabel).fill("0");
     await lastLine.getByLabel("Ditolak (cacat)").fill("1");
     await page.getByRole("button", { name: "Simpan penerimaan" }).click();

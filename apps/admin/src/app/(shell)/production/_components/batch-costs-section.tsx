@@ -9,6 +9,9 @@ import type { DocumentDefectMovementRow } from "@/lib/defects/queries";
 import { batchVariance, summarizeDefectValues } from "@/lib/defects/variance";
 import { DefectReleaseRows, formatNetLoss, VarianceRow } from "../../purchases/_components/defect-variance";
 import { getActiveClosing } from "@/lib/production/closing";
+import { groupLinesByProduct, sizeLabel } from "@/lib/production/group-lines";
+import { ColourName } from "@/components/production/colour-grid";
+import { ProductPanel } from "@/components/production/product-panel";
 
 /** Only ever rendered by the caller (batch detail page) when the session holds
  * finance.view_profit — see ProductBatasHpp in products/[id]/page.tsx for the identical
@@ -56,6 +59,7 @@ export async function BatchCostsSection({
     sharedTotal: costs.fabricCostAmount + accessoryTotal + extraCosts.filter((line) => line.productId === null).reduce((sum, line) => sum + line.total, 0),
     extraCosts,
   });
+  const productGroups = groupLinesByProduct(lines);
   const hasScopedCosts = extraCosts.some((line) => line.productId !== null);
   const uniformUnitCost = !hasScopedCosts && new Set(productHpp.map((row) => row.unitCostAmount)).size === 1 ? productHpp[0]!.unitCostAmount : null;
   const unitCostByLineId = new Map(lines.map((line) => [line.id, line.unitCostAmount]));
@@ -273,27 +277,67 @@ export async function BatchCostsSection({
       )}
 
       {costAssumption && lines.length > 0 && (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2" data-testid="batch-hpp-vs-batas">
           <p className="text-sm text-neutral-600">HPP per pcs vs Batas HPP</p>
-          {lines.map((line) => {
-            const batasHpp = calculateBatasHpp(line.productBasePrice, costAssumption);
-            const isOver = line.unitCostAmount > batasHpp;
+          {productGroups.map((group) => {
+            // HPP is per product (every SKU of a product shares one unit cost, written at posting),
+            // so normally this is one line per product; the SKUs only show when they differ.
+            const batasHpp = calculateBatasHpp(group.lines[0]!.productBasePrice, costAssumption);
+            const costs = group.lines.map((line) => line.unitCostAmount);
+            const low = Math.min(...costs);
+            const high = Math.max(...costs);
+            const anyOver = high > batasHpp;
+            const badge = <HppBadge over={anyOver} />;
+            if (low === high) {
+              return (
+                <div key={group.productId} data-testid="batch-hpp-product" className="flex items-center justify-between gap-2 text-sm">
+                  <span className="text-neutral-700">{group.productName}</span>
+                  <span className="flex items-center gap-2 tabular-nums">
+                    {formatRupiah(low)}
+                    {badge}
+                  </span>
+                </div>
+              );
+            }
             return (
-              <div key={line.id} className="flex items-center justify-between gap-2 text-sm">
-                <span className="text-neutral-700">
-                  {line.productName} · {line.colorName} · {line.size === "ALLSIZE" ? "All Size" : line.size}
-                </span>
-                <span className="flex items-center gap-2 tabular-nums">
-                  {formatRupiah(line.unitCostAmount)}
-                  <Badge variant={isOver ? "danger" : "success"}>{isOver ? "Di atas Batas HPP" : "Di bawah Batas HPP"}</Badge>
-                </span>
-              </div>
+              <ProductPanel
+                key={group.productId}
+                panelKey={group.productId}
+                testId="batch-hpp-product"
+                title={group.productName}
+                defaultOpen={productGroups.length === 1}
+                summary={`${formatRupiah(low)} – ${formatRupiah(high)} per pcs`}
+                badge={badge}
+              >
+                <div className="flex flex-col gap-3">
+                  {group.colours.map((colour) => (
+                    <div key={colour.key} className="flex flex-col gap-1">
+                      <ColourName name={colour.colorName} hex={colour.colorHex} className="text-sm" />
+                      {colour.cells.map((cell) =>
+                        cell ? (
+                          <div key={cell.id} data-testid="batch-hpp-sku" className="flex items-center justify-between gap-2 text-sm">
+                            <span className="text-neutral-700">{sizeLabel(cell.size)}</span>
+                            <span className="flex items-center gap-2 tabular-nums">
+                              {formatRupiah(cell.unitCostAmount)}
+                              <HppBadge over={cell.unitCostAmount > batasHpp} />
+                            </span>
+                          </div>
+                        ) : null,
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </ProductPanel>
             );
           })}
         </div>
       )}
     </Card>
   );
+}
+
+function HppBadge({ over }: { over: boolean }) {
+  return <Badge variant={over ? "danger" : "success"}>{over ? "Di atas Batas HPP" : "Di bawah Batas HPP"}</Badge>;
 }
 
 function CostLineScope({ productId, productName }: { productId: string | null; productName: string | null }) {

@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 /** On a draft batch's detail page: "Posting batch" and confirm. Since S4
  * (docs/plans/suppliers-goods-receipt.md) posting consumes material and freezes HPP but adds NO
@@ -32,4 +32,13 @@ export async function receiveAllBatchOutput(page: Page): Promise<void> {
 export async function postBatchAndReceiveAll(page: Page): Promise<void> {
   await postBatch(page);
   await receiveAllBatchOutput(page);
+}
+
+/** On a posted batch's "Hasil produksi" region with ONE SKU: each metric's figure (Rencana, Diterima,
+ * Cacat, Ditukar, Dilepas, Sisa or Datang) in the product -> colour -> size tables. The panel must be
+ * open (a batch with a single product opens it by default). */
+export async function expectOutputCells(output: Locator, expected: Record<string, string>): Promise<void> {
+  for (const [metric, value] of Object.entries(expected)) {
+    await expect(output.locator(`[data-testid="output-cell"][data-metric="${metric}"]`)).toHaveText(value);
+  }
 }

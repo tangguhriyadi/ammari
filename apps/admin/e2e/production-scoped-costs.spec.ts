@@ -91,6 +91,20 @@ async function runFlow(page: Page, label: string): Promise<void> {
   await expect(page.getByText(`Berlaku untuk: ${haura}`)).toBeVisible();
   await expect(page.getByText(`Berlaku untuk: ${cyra}`)).toBeVisible();
 
+  // Two products: the planned items and "Hasil produksi" show one accordion panel per product,
+  // collapsed by default, each opening with its colour rows (keyboard-operable buttons).
+  const planned = page.getByTestId("planned-product");
+  await expect(planned).toHaveCount(2);
+  const hauraButton = planned.filter({ hasText: haura }).getByRole("button");
+  await expect(hauraButton).toHaveAttribute("aria-expanded", "false");
+  await hauraButton.focus();
+  await page.keyboard.press("Enter");
+  await expect(hauraButton).toHaveAttribute("aria-expanded", "true");
+  await expect(planned.filter({ hasText: haura }).getByTestId("planned-colour").first()).toBeVisible();
+  await expect(page.getByTestId("output-product")).toHaveCount(2);
+  // HPP is per product, so the Batas HPP comparison is one line per product (no per-SKU lines).
+  await expect(page.getByTestId("batch-hpp-product")).toHaveCount(2);
+
   // One bill to the tailor for the batch: 10 x 39.000 + 8 x 37.000.
   await expect(page.getByTestId("payment-tagihan")).toHaveText("Rp 686.000");
   await expect(page.getByTestId("payment-summary")).toContainText("Rp 686.000");

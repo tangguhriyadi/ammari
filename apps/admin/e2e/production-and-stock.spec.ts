@@ -162,7 +162,14 @@ test("a staffer purchases fabric and an accessory, sets a recipe, creates a draf
   await expect(page).toHaveURL(/\/receive$/);
   const outputInput = page.getByLabel(`${productName} · Sage · M`);
   await expect(outputInput).toHaveValue("5"); // prefilled with what is left
-  await expect(page.getByText("Rencana 5 · Diterima 0 pcs")).toBeVisible();
+  await expect(page.getByText("Rencana 5 · Diterima 0 · Sisa 5")).toBeVisible();
+  await expect(page.getByTestId("receive-filled")).toHaveText("Diisi 5 pcs");
+  await expect(page.getByRole("button", { name: "Isi sesuai sisa" })).toBeVisible();
+  // Same grouped form at the desktop width.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.getByTestId("receive-line")).toBeVisible();
+  await expect(outputInput).toHaveValue("5");
+  await page.setViewportSize({ width: 390, height: 844 });
   // D30: more than planned is allowed; the form says so as information, never as an error.
   await outputInput.fill("6");
   await expect(page.getByTestId("receive-plan-info")).toHaveText("Setelah penerimaan ini: lebih 1 pcs dari rencana.");
