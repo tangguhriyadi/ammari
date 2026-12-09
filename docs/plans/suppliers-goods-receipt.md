@@ -6,6 +6,12 @@ Status (2026-10-20): **Complete.** S1–S6 shipped (commits `2bc3ce7`, `402e4a3`
 the owner's review and commit. All decisions are recorded in §2 (D1–D29); review finding R1 is
 resolved (dispositions valued per source line, 2026-10-20) and R2 awaits an owner decision (§10).
 
+**2026-12-09, D30 (owner, accounting-decisions.md Keputusan 30):** production batches are now
+costed on the pcs actually delivered, not the planned pcs. D17 (over-receipt refused), D20 (HPP/pcs
+over planned pcs, frozen), D27's "short-close" meaning and §4.3's "Nilai belum terserap" no longer
+apply to production batches costed this way (`costing_method = 'delivered'`, migration 0077);
+purchases are unchanged. Design: §4.4.
+
 Three linked changes:
 
 1. A **supplier master** (`/suppliers`), mandatory on every purchase, and attached to cost
@@ -115,6 +121,7 @@ them. Everything here is settled; nothing is open.
 | D26 | **No Overview dashboard tile for defect stock now [owner N3]**, so nobody adds one ad hoc mid-session. SPEC §6 is untouched by this plan. |
 | D27 | **A posted batch's planned quantity is not editable [owner N4]** — short-close instead, which is what it is for, and the existing freeze trigger already guarantees it. "Sisa" on a short-closed batch stays non-zero forever; the `closed` badge is what resolves that visually. |
 | D28 | **No per-supplier payable or amount-owed view now [owner N5]**, but the schema must stay able to support one: `purchases.supplier_id` plus `production_batch_costs.supplier_id` (D9) are together sufficient, and neither may be "simplified" away. |
+| D30 | **Production batches are costed on delivered pcs [owner, 2026-12-09, accounting-decisions.md Keputusan 30]**, superseding, for production batches with `costing_method = 'delivered'` only, D17 (over-receipt is allowed, shown as info), D20 (HPP/pcs is provisional until "Tutup batch" fixes the final HPP over delivered pcs) and the short-close loss of accounting D-15. The tailor's per-pcs fee follows delivered pcs (defects included), and 2-1102 follows it per receipt. Batches already received/closed on 2026-12-09 keep `planned` and every rule above. Design: §4.4. |
 | D29 | **A third disposal type, "Dibuang/Dimusnahkan" (`discarded`), proceeds fixed at Rp 0 [owner, answering N-new-1, 2026-10-19]**, alongside Lelang and Hibah. Hibah and Dibuang are both Rp 0 but mean different things — a donation is a deliberate giveaway worth showing (zakat/CSR), discarding is pure waste — so **wherever S6 shows disposal figures, discarded is reported separately from donation**, never folded into it. Because `defect_movements` and its disposal columns ship in migration 0026 (S5), the 0026 CHECKs already allow all three types (`DEFECT_DISPOSAL_TYPES = ['auction','donation','discarded']`, with `donation` and `discarded` sharing the `proceeds_amount = 0` CHECK); S6 adds the radio option and the reporting, with no CHECK migration. |
 
 ---
@@ -428,6 +435,126 @@ For a purchase document the same panel reads: **Total pesanan**, **Nilai diterim
 (proceeds, Rp 0 for hibah), **Kerugian bersih**, **Nilai belum terserap**. All read-only, all gated
 by `finance.view_profit` through the existing pattern (render the Server Component conditionally so
 the query never runs for a session without the key).
+
+### 4.4 Delivered-quantity costing (D30, 2026-12-09)
+
+Owner decision (accounting-decisions.md Keputusan 30). Applies to every production batch with
+`production_batches.costing_method = 'delivered'`: the new release sets it explicitly on every batch
+it creates (`createDraft`), and migration 0077 sets it on drafts and on posted batches still
+waiting for output. The column DEFAULT stays `planned` for one deploy (expand/contract), so a batch
+the previous release creates or short-closes during the deploy window keeps that release's rules;
+every batch already `received`/`closed` (or stocked at posting before 0025) stays `planned`, so
+closed batches keep their journals and rules exactly
+(`planned` = everything in §4.1-§4.3 and accounting.md §4.5 as before). A batch still open on that
+day (e.g. the Cyra Dress Abaya batch, 12 of 16 XL received at plan) is `delivered`: its earlier
+receipts stay valued at the provisional HPP, which is exactly what the new rule does while a batch
+is open, so nothing about them is rewritten; the close fixes them.
+
+**Quantities.** Per batch line, `delivered = accepted + rejected − returned_out` (net of
+reversals) — the existing `qtySettled` (D16). A defect returned to the tailor for exchange leaves
+the count when it goes back and its replacement counts when it arrives, so it is never paid or
+costed twice. Planned pcs become a reference: the receipt form and the batch page show
+"lebih N pcs dari rencana" / "kurang N pcs" as information, never an error, and receipts are
+accepted while the batch is not closed whatever the per-line or per-batch total (no cap). The
+"Melebihi sisa batch" refusal stays for `planned` batches (only reachable after a D18 reopen) and
+for purchases.
+
+**Receipt status.** `received` when every line's accepted pcs reach its plan (`>=`), as before
+otherwise. For a `delivered` batch, `received` is **not** an end state: receipts stay allowed, and
+only "Tutup batch" ends it (`closed`), because only the close fixes the final HPP.
+
+**Tailor fee and 2-1102 (accrue per receipt).** A variable (per-pcs) cost line's rate is its
+`unit_price`; its scope is the whole batch or one product (0047). Fee owed to a payee =
+Σ fixed lines + Σ over variable lines Σ delivered pcs in scope × rate. In the ledger
+(accounting.md §4.5, rule version 4 for `delivered` batches only, version 3 kept for `planned`):
+
+- R1 (posting) accrues only the **fixed** service lines (plus fabric and accessories as before).
+- R2 (each production receipt item) adds `(accepted + rejected) × rate` per payee: Dr 1-1503 / the
+  position change (2-1102, or out of 1-1601 when paid ahead). Its reversal negates it.
+- R5 (defect returned to the tailor) takes `qty × rate` back out: the position change / Cr 1-1503.
+  Its reversal negates it.
+
+The receipt and return steps join the per-payee position replay (the Session 7 rule), so 2-1102 /
+1-1601 / 1-1402 are on the right side after every step and **2-1102 = delivered × rate − paid at
+all times**, not only after the close. Chosen over "accrue planned at posting, true up at close"
+because that leaves 2-1102 wrong for the whole life of the batch (and would refuse paying the extra
+pcs of an over-delivery). The batch payment cap (`computeBatchPaymentSummary`) follows: a variable
+line is billed at `max(planned, delivered)` pcs while the batch is open (so a DP up to the plan and
+the extra pcs of an over-delivery can both be paid) and at delivered pcs once closed (an overpayment
+then shows as lebih bayar, the ledger's 1-1402).
+
+**Final HPP.** At close, `allocateBatchHpp` (the 0047 helper) runs over **delivered** pcs per
+product: material (fabric + accessories consumed) + fixed lines + variable lines at delivered pcs.
+With no product-scoped lines this is the owner's formula exactly, `ceil(total cost / total
+delivered)`, the same for every SKU; a product-scoped line stays on its product (the 0047 rule the
+owner already chose), and a scoped fixed line whose product delivered nothing is spread over the
+batch. While open, receipts use the provisional HPP = the line's `unit_cost_amount` from posting.
+
+**"Tutup batch" = one adjustment** (`closeProductionBatch`, one transaction; lock order batch row
+→ variant rows in sorted SKU order, as every other batch write). It writes a
+`production_batch_closings` row (`kind = 'close'`, per-batch `seq`) with one
+`production_batch_closing_lines` row per batch line, and per line with
+`d = final − provisional`:
+
+| Where the line's delivered pcs are | Pcs | Adjustment | Ledger row | Account |
+|---|---|---|---|---|
+| Sellable stock | `inStock = min(accepted, SKU on hand)` | `inStock × d` | `stock_movements` `type='revaluation'`, qty 0 (moves the SKU's moving average) | 1-1504 |
+| Sold (shipped or not) | `accepted − inStock` | `(accepted − inStock) × d` | none (order HPP stays locked, D-12) | 5-1101 |
+| Defect stock, still held | `held` | `held × final − held value` | `defect_movements` `type='revaluation'`, qty 0, on the line | 1-1506 |
+| Defects already released | `released` | `released × d` | none | 6-4103 |
+
+The SKU's on-hand units are attributed to this batch first (up to what it delivered): an open
+batch is the latest inflow, and the pool is a moving average with no lots, so this is the
+attribution that does not need to rewrite past sales. Units sold but not shipped (1-1505) count as
+sold: their HPP is locked on the order at stock-out (D-12) and 1-1505 must clear to exactly 0 per
+order when shipped (reconciliation check 1), so their share goes to 5-1101 now rather than
+through every later shipping/cancel/return journal. The rest of the batch's 1-1503 goes to zero:
+`residual = WIP − Σ adjustments` → 5-1201 (rounding of the ceil) — or 6-4102 when nothing at all
+was delivered. No "Nilai belum terserap" for pcs that never came.
+
+Journal (production_batch, batch id, `close:<seq>`), dated the close's Jakarta day (the runner
+moves it to the first open month when that month is closed, D-23): the four adjustments + the
+residual / Cr 1-1503 the batch's WIP + the payees' position change for "production ended"
+(1-1601 → 1-1402).
+
+**Reopen reverses** (`reopen:<seq>`): "Batalkan penutupan" (new, `inventory.manage`, reason) and a
+return-to-tailor on a closed batch (D18) both write a `kind = 'reopen'` closing row first, in the
+same transaction, then continue. Its lines bring stock back to the provisional HPP:
+`min(inStock at close, SKU on hand now) × −d` on 1-1504 (a `revaluation` row), held defects to
+`held now × provisional − held value now` on 1-1506, and the rest of each part's close amount
+through 5-1101 / 6-4103, so per line the reopen is the exact negation of the close in total; only
+the split follows what was sold or released in between (an exact negation could leave a sold-out
+SKU at qty 0 with value ≠ 0). WIP and the payees' positions come back exactly. A receipt reversal on
+a closed `delivered` batch is refused ("Batalkan penutupan dulu").
+
+**Defect valuation after a close.** A line with a `revaluation` row values its outflows
+proportionally to what it holds (`held value × q / held`, the last one taking the rest), so a
+release after the close is booked at the final HPP. Lines without one keep the §4.2 cumulative
+rule unchanged.
+
+**Rollback:** once a `delivered` batch has been closed (or has received above plan), rolling back
+to the release before 0077 is unsafe for that batch: the old rule (version 3) would re-derive its
+journals on planned pcs and ignore its closing rows. The new journals carry version 4, which the
+older runner holds (`newer_rule`) rather than overwriting, but its receipts/closes are not
+understood by the old UI. Roll forward instead.
+
+**Ordering.** The ledger's WIP at a close counts the records created up to it, so every row written
+under the batch lock (production receipts and their reversals, defect returns on a batch line, the
+closing itself) is stamped `clock_timestamp()` after the lock, not the transaction start. Closings
+are ordered by `(seq, kind)`, never by time.
+
+**Known limits (accepted):** the on-hand-first attribution above (a SKU's units from another batch
+still on hand make this batch's sold units count as in stock); the close's rest to 5-1201 is not
+capped (it is the ceil rounding unless a receipt value drifted); a receipt backdated before an
+earlier close day can re-order the position replay and re-derive that close's advance/claim lines
+(final balances stay right).
+
+**Schema (migration 0077, expand-only):** `production_batches.costing_method` (DEFAULT `planned`, +
+backfill to `delivered`);
+`production_batch_closings` + `production_batch_closing_lines` (append-only); `stock_movements`
+and `defect_movements` gain `type = 'revaluation'` (qty must be 0 for it, still `<> 0` for every
+other type) and `stock_movements.ref_type = 'production_batch_closing'`. The previous release never
+writes or reads the new values beyond `SUM`s, which a qty-0 row does not disturb.
 
 ---
 

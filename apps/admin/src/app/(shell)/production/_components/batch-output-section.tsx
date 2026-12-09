@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { Badge, Button, Card, CardList, TableContainer, TableHead, Th, Tr, Td } from "@ammari/ui";
+import { Badge, Button, Card } from "@ammari/ui";
 import { formatDate, formatDateTime, formatRupiah } from "@ammari/ui/lib";
 import type { DocumentDefectMovementRow } from "@/lib/defects/queries";
 import { isOpenBatchReceiptStatus } from "@/lib/production/receipt-status";
@@ -9,12 +9,12 @@ import type { LineDefectTotals } from "@/lib/defects/valuation";
 import { DefectHistory } from "../../purchases/_components/defect-history";
 import { DisposeDefectsButton, ReturnDefectsButton } from "../../purchases/_components/defect-actions";
 import { ReverseReceiptButton } from "../../purchases/_components/reverse-receipt-button";
-import { CloseBatchButton } from "./close-batch-button";
+import { CloseBatchButton, ReopenBatchButton, type CloseBatchPreview } from "./close-batch-button";
+import { planDifferenceLabel } from "@/lib/production/plan-difference";
+import { groupLinesByProduct, sizeLabel } from "@/lib/production/group-lines";
+import { ColourName } from "@/components/production/colour-grid";
+import { ProductPanel } from "@/components/production/product-panel";
 import { ReceiptStatusBadge } from "./receipt-status-badge";
-
-function sizeLabel(size: string): string {
-  return size === "ALLSIZE" ? "All Size" : size;
-}
 
 function variantLabel(line: Pick<BatchReceiptLine, "productName" | "colorName" | "size">): string {
   return `${line.productName} · ${line.colorName} · ${sizeLabel(line.size)}`;
@@ -28,15 +28,21 @@ function variantLabel(line: Pick<BatchReceiptLine, "productName" | "colorName" |
 export function BatchOutputSection({
   batchId,
   summary,
+  batchLines,
   receipts,
   defectRows,
   defectValue,
   canReceive,
   canManage,
   lineTotals,
+  closePreview = null,
 }: {
   batchId: string;
+  /** D30: the close dialog's adjustment preview; only for finance.view_profit. */
+  closePreview?: CloseBatchPreview | null;
   summary: BatchReceiptSummary;
+  /** The batch's own lines: the receipt summary has no product id or colour hex. */
+  batchLines: readonly { id: string; productId: string; colorHex: string | null }[];
   receipts: BatchReceiptRow[];
   /** Already stripped of cost for a session without finance.view_profit. */
   defectRows: DocumentDefectMovementRow[];
@@ -48,9 +54,11 @@ export function BatchOutputSection({
    * without finance.view_profit. */
   lineTotals: ReadonlyMap<string, LineDefectTotals>;
 }) {
-  const isOpen = isOpenBatchReceiptStatus(summary.receiptStatus);
+  // D30: a batch costed on delivered pcs takes receipts (any quantity) until "Tutup batch".
+  const deliveredCosting = summary.costingMethod === "delivered";
+  const isOpen = deliveredCosting ? summary.acceptsReceipts : isOpenBatchReceiptStatus(summary.receiptStatus);
   // Open but fully settled (some of it as defects): nothing left to receive, only to close.
-  const hasOutstanding = summary.lines.some((line) => line.outstanding > 0);
+  const hasOutstanding = deliveredCosting || summary.lines.some((line) => line.outstanding > 0);
   const outstandingPcs = summary.lines.reduce((sum, line) => sum + Math.max(0, line.outstanding), 0);
 
   return (
@@ -84,6 +92,12 @@ export function BatchOutputSection({
         </div>
       )}
 
+      {isOpen && deliveredCosting && (
+        <p className="text-base text-neutral-700" data-testid="delivered-costing-note">
+          Penjahit boleh menyetor lebih atau kurang dari rencana. Tutup batch setelah semua hasil datang: HPP akhir dihitung dari jumlah yang datang.
+        </p>
+      )}
+
       {isOpen && !hasOutstanding && (
         <p className="text-base text-neutral-700">Semua sisa sudah diterima atau dicatat cacat. Barang cacat bisa dikembalikan ke penjahit untuk diperbaiki atau dilepas. Tutup batch jika tidak ada lagi yang ditunggu.</p>
       )}
@@ -95,12 +109,20 @@ export function BatchOutputSection({
               <Button>Terima hasil</Button>
             </Link>
           )}
-          {canManage && <CloseBatchButton batchId={batchId} outstandingPcs={outstandingPcs} />}
+          {canManage && <CloseBatchButton batchId={batchId} outstandingPcs={outstandingPcs} deliveredCosting={deliveredCosting} preview={closePreview} />}
+        </div>
+      )}
+
+      {deliveredCosting && summary.receiptStatus === "closed" && canManage && (
+        <div className="flex flex-wrap gap-2">
+          <ReopenBatchButton batchId={batchId} />
         </div>
       )}
 
       <OutputLines
         lines={summary.lines}
+        batchLines={batchLines}
+        deliveredCosting={deliveredCosting}
         actions={
           canManage
             ? (line) =>
@@ -142,75 +164,123 @@ export function BatchOutputSection({
   );
 }
 
-/** Rencana / Diterima / Cacat / Ditukar / Dilepas / Sisa. "Cacat" is what is STILL held in defect
- * stock (it shrinks after a return or a release). */
-function OutputLines({ lines, actions }: { lines: BatchReceiptLine[]; actions?: (line: BatchReceiptLine) => ReactNode }) {
-  const showActions = actions !== undefined && lines.some((line) => line.defectHeld > 0);
+/** Rencana / Diterima / Cacat / Ditukar / Dilepas / Sisa per size, under each colour of each product.
+ * "Cacat" is what is STILL held in defect stock (it shrinks after a return or a release).
+ * D30: a batch costed on delivered pcs shows "Datang" (good + defect − returned) and how it compares
+ * with the plan as information, instead of "Sisa". One responsive layout (a panel per product, a
+ * small sizes-by-figures table per colour); it scrolls sideways inside the colour block if there
+ * are more sizes than fit. */
+function OutputLines({
+  lines,
+  batchLines,
+  actions,
+  deliveredCosting = false,
+}: {
+  lines: BatchReceiptLine[];
+  batchLines: readonly { id: string; productId: string; colorHex: string | null }[];
+  actions?: (line: BatchReceiptLine) => ReactNode;
+  deliveredCosting?: boolean;
+}) {
+  const meta = new Map(batchLines.map((line) => [line.id, line]));
+  const groups = groupLinesByProduct(
+    lines.map((line) => ({ ...line, productId: meta.get(line.id)?.productId ?? line.productName, colorHex: meta.get(line.id)?.colorHex ?? null })),
+  );
   const hasDefects = lines.some((line) => line.rejected !== 0);
+  const metrics: { label: string; value: (line: BatchReceiptLine) => number }[] = [
+    { label: "Rencana", value: (line) => line.planned },
+    { label: "Diterima", value: (line) => line.received },
+    { label: "Cacat", value: (line) => line.defectHeld },
+    { label: "Ditukar", value: (line) => line.returned },
+    { label: "Dilepas", value: (line) => line.released },
+    deliveredCosting ? { label: "Datang", value: (line) => line.delivered } : { label: "Sisa", value: (line) => line.outstanding },
+  ];
   return (
     <>
-      <CardList>
-        {lines.map((line) => (
-          <li key={line.id} data-testid="output-line">
-            <Card className="flex flex-col gap-2">
-              <p className="text-base font-medium text-neutral-900">{variantLabel(line)}</p>
-              <p className="font-mono text-sm text-neutral-600">{line.sku}</p>
-              <dl className="grid grid-cols-2 gap-2 text-sm">
-                <QtyCell label="Rencana" value={line.planned} />
-                <QtyCell label="Diterima" value={line.received} />
-                <QtyCell label="Cacat" value={line.defectHeld} />
-                <QtyCell label="Ditukar" value={line.returned} />
-                <QtyCell label="Dilepas" value={line.released} />
-                <QtyCell label="Sisa" value={line.outstanding} />
-              </dl>
-              {actions?.(line)}
-            </Card>
-          </li>
-        ))}
-      </CardList>
-      <TableContainer>
-        <TableHead>
-          <Th>Produk</Th>
-          <Th>SKU</Th>
-          <Th>Rencana</Th>
-          <Th>Diterima</Th>
-          <Th>Cacat</Th>
-          <Th>Ditukar</Th>
-          <Th>Dilepas</Th>
-          <Th>Sisa</Th>
-          {showActions && <Th>Barang cacat</Th>}
-        </TableHead>
-        <tbody>
-          {lines.map((line) => (
-            <Tr key={line.id} data-testid="output-row">
-              <Td className="font-medium text-neutral-900">{variantLabel(line)}</Td>
-              <Td className="font-mono text-sm text-neutral-700">{line.sku}</Td>
-              <Td className="tabular-nums text-neutral-700">{line.planned} pcs</Td>
-              <Td className="tabular-nums text-neutral-700">{line.received} pcs</Td>
-              <Td className="tabular-nums text-neutral-700">{line.defectHeld} pcs</Td>
-              <Td className="tabular-nums text-neutral-700">{line.returned} pcs</Td>
-              <Td className="tabular-nums text-neutral-700">{line.released} pcs</Td>
-              <Td className="tabular-nums text-neutral-700">{line.outstanding} pcs</Td>
-              {showActions && <Td>{actions?.(line)}</Td>}
-            </Tr>
-          ))}
-        </tbody>
-      </TableContainer>
+      <div className="flex flex-col gap-2" data-testid="output-products">
+        {groups.map((group) => {
+          const total = (pick: (line: BatchReceiptLine) => number) => group.lines.reduce((sum, line) => sum + pick(line), 0);
+          return (
+            <ProductPanel
+              key={group.productId}
+              panelKey={group.productId}
+              testId="output-product"
+              title={group.productName}
+              defaultOpen={groups.length === 1}
+              summary={`Rencana ${total((l) => l.planned)} · Diterima ${total((l) => l.received)} · Cacat ${total((l) => l.defectHeld)} · ${
+                deliveredCosting ? `Datang ${total((l) => l.delivered)}` : `Sisa ${total((l) => l.outstanding)}`
+              } pcs`}
+            >
+              <div className="flex flex-col gap-4">
+                {group.colours.map((colour) => {
+                  const cells = colour.cells.filter((cell): cell is NonNullable<typeof cell> => cell !== undefined);
+                  const withActions = actions ? cells.filter((cell) => cell.defectHeld > 0) : [];
+                  const differing = deliveredCosting ? cells.filter((cell) => planDifferenceLabel(cell.planned, cell.delivered) !== null) : [];
+                  return (
+                    <div key={colour.key} data-testid="output-colour" className="flex flex-col gap-2">
+                      <ColourName name={colour.colorName} hex={colour.colorHex} />
+                      <div className="overflow-x-auto">
+                        <table className="w-full min-w-max border-collapse text-sm">
+                          <thead>
+                            <tr>
+                              <th scope="col" className="w-0 pr-3 text-left font-normal text-neutral-600">
+                                <span className="sr-only">Ukuran</span>
+                              </th>
+                              {colour.cells.map((cell, index) => (
+                                <th key={group.sizes[index]} scope="col" className="min-w-16 px-1 py-1 text-right align-bottom font-semibold text-neutral-900">
+                                  {sizeLabel(group.sizes[index]!)}
+                                  {cell && <span className="block break-all font-mono text-[11px] font-normal leading-tight text-neutral-600">{cell.sku}</span>}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {metrics.map((metric) => (
+                              <tr key={metric.label} className="border-t border-neutral-200">
+                                <th scope="row" className="whitespace-nowrap py-1 pr-3 text-left font-normal text-neutral-600">
+                                  {metric.label}
+                                </th>
+                                {colour.cells.map((cell, index) => (
+                                  <td
+                                    key={group.sizes[index]}
+                                    data-testid={cell ? "output-cell" : undefined}
+                                    data-metric={cell ? metric.label : undefined}
+                                    data-size={cell ? cell.size : undefined}
+                                    className="px-1 py-1 text-right tabular-nums text-neutral-900"
+                                  >
+                                    {cell ? metric.value(cell) : <span className="text-neutral-500">–</span>}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      {differing.map((cell) => (
+                        <p key={cell.id} data-testid="output-plan-info" className="text-sm text-neutral-600">
+                          {sizeLabel(cell.size)}: {planDifferenceLabel(cell.planned, cell.delivered)}
+                        </p>
+                      ))}
+                      {withActions.map((cell) => (
+                        <div key={cell.id} data-testid="output-defect-actions" className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm text-neutral-600">{sizeLabel(cell.size)}</span>
+                          {actions?.(cell)}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            </ProductPanel>
+          );
+        })}
+      </div>
+      <p className="text-sm text-neutral-600">Jumlah dalam pcs.</p>
       {hasDefects && (
         <p className="text-sm text-neutral-600">
           Cacat: stok cacat yang masih disimpan. Ditukar: dikembalikan ke penjahit untuk diperbaiki atau diganti. Dilepas: dilelang, dihibahkan, atau dibuang.
         </p>
       )}
     </>
-  );
-}
-
-function QtyCell({ label, value }: { label: string; value: number }) {
-  return (
-    <div>
-      <dt className="text-neutral-600">{label}</dt>
-      <dd className="tabular-nums text-neutral-900">{value} pcs</dd>
-    </div>
   );
 }
 

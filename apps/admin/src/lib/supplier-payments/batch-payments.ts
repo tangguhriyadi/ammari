@@ -1,6 +1,18 @@
 import "server-only";
 import { eq } from "drizzle-orm";
-import { productionBatchCosts, productionBatches, supplierPayments, type ProductionBatchStatus, type PaidFromSource, type SupplierPaymentMethod } from "@ammari/db/schema";
+import {
+  productionBatchCosts,
+  productionBatches,
+  productionBatchItems,
+  productVariants,
+  supplierPayments,
+  type ProductionBatchStatus,
+  type ProductionCostingMethod,
+  type ProductionReceiptStatus,
+  type PaidFromSource,
+  type SupplierPaymentMethod,
+} from "@ammari/db/schema";
+import { getBatchQuantitiesByLine } from "@/lib/receipts/production";
 import { mapPaidFromWriteError } from "@/lib/paid-from/db-errors";
 import { ActionError, FieldError } from "@/lib/errors";
 import { defaultDb, type Database } from "@/lib/db";
@@ -43,14 +55,54 @@ export function payeeKey(supplierId: string | null): string {
   return supplierId ?? NO_SUPPLIER_PAYEE_KEY;
 }
 
-type BatchForSummary = { id: string; status: ProductionBatchStatus };
+type BatchForSummary = { id: string; status: ProductionBatchStatus; costingMethod: ProductionCostingMethod; receiptStatus: ProductionReceiptStatus };
+
+/** D30 (docs/plans/suppliers-goods-receipt.md §4.4): a 'delivered' batch's per-pcs lines are billed on
+ * delivered pcs, so the cap is max(planned, delivered) pcs while the batch is open (a DP up to the
+ * plan, and the extra pcs of an over-delivery, can both be paid) and delivered pcs once closed (an
+ * overpayment then shows as lebih bayar, the ledger's 1-1402). Fixed lines and 'planned' batches:
+ * the posted line total, as before. */
+export async function billedLines<Line extends { supplierId: string | null; total: number; costType: string; unitPrice: number; productId: string | null }>(
+  batch: BatchForSummary,
+  lines: readonly Line[],
+  db: Database,
+): Promise<readonly Line[]> {
+  if (batch.costingMethod !== "delivered" || !lines.some((line) => line.costType === "variable")) return lines;
+  const [items, quantities] = await Promise.all([
+    db
+      .select({ id: productionBatchItems.id, qty: productionBatchItems.qty, productId: productVariants.productId })
+      .from(productionBatchItems)
+      .innerJoin(productVariants, eq(productVariants.sku, productionBatchItems.sku))
+      .where(eq(productionBatchItems.productionBatchId, batch.id)),
+    getBatchQuantitiesByLine(batch.id, db),
+  ]);
+  const closed = batch.receiptStatus === "closed";
+  const pcsFor = (productId: string | null) => {
+    let planned = 0;
+    let delivered = 0;
+    for (const item of items) {
+      if (productId !== null && item.productId !== productId) continue;
+      planned += item.qty;
+      delivered += quantities.get(item.id)?.settled ?? 0;
+    }
+    return closed ? delivered : Math.max(planned, delivered);
+  };
+  return lines.map((line) => (line.costType === "variable" ? { ...line, total: line.unitPrice * pcsFor(line.productId) } : line));
+}
 
 /** §3.2 for one batch, or null for a draft (no tagihan yet). A writer deciding on it must hold the
  * batch row lock. */
 export async function computeBatchPaymentSummary(batch: BatchForSummary, db: Database = defaultDb): Promise<BatchPaymentSummary | null> {
   const [lines, payments] = await Promise.all([
     db
-      .select({ supplierId: productionBatchCosts.supplierId, supplierName: productionBatchCosts.supplierName, total: productionBatchCosts.total })
+      .select({
+        supplierId: productionBatchCosts.supplierId,
+        supplierName: productionBatchCosts.supplierName,
+        total: productionBatchCosts.total,
+        costType: productionBatchCosts.costType,
+        unitPrice: productionBatchCosts.unitPrice,
+        productId: productionBatchCosts.productId,
+      })
       .from(productionBatchCosts)
       .where(eq(productionBatchCosts.productionBatchId, batch.id)),
     db
@@ -58,7 +110,7 @@ export async function computeBatchPaymentSummary(batch: BatchForSummary, db: Dat
       .from(supplierPayments)
       .where(eq(supplierPayments.productionBatchId, batch.id)),
   ]);
-  const due = batchTagihan(batch.status, lines);
+  const due = batchTagihan(batch.status, await billedLines(batch, lines, db));
   if (!due) return null;
   const rows = payments.map((row) => ({ supplierId: row.supplierId, amount: row.amount, voided: row.voidedAt !== null }));
   // A stable order for the page and the payee picker: by name, "Tanpa pemasok" last (lines saved
@@ -73,7 +125,7 @@ export async function computeBatchPaymentSummary(batch: BatchForSummary, db: Dat
 
 export async function getBatchPaymentSummary(batchId: string, db: Database = defaultDb): Promise<BatchPaymentSummary | null> {
   const [batch] = await db
-    .select({ id: productionBatches.id, status: productionBatches.status })
+    .select({ id: productionBatches.id, status: productionBatches.status, costingMethod: productionBatches.costingMethod, receiptStatus: productionBatches.receiptStatus })
     .from(productionBatches)
     .where(eq(productionBatches.id, batchId))
     .limit(1);
@@ -109,7 +161,7 @@ export async function precheckBatchPayment(input: RecordBatchPaymentInput, db: D
   assertPaidFrom(input.paidFrom, input.paidAt, input.method);
   normalizeNote(input.note);
   const [batch] = await db
-    .select({ id: productionBatches.id, status: productionBatches.status })
+    .select({ id: productionBatches.id, status: productionBatches.status, costingMethod: productionBatches.costingMethod, receiptStatus: productionBatches.receiptStatus })
     .from(productionBatches)
     .where(eq(productionBatches.id, input.productionBatchId))
     .limit(1);

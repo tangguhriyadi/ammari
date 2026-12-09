@@ -65,6 +65,10 @@ export interface PostingEvent {
   /** The journal's `kind` (default `system`): `depreciation` for the monthly depreciation (plan
    * §2.1, Session 11), so Jurnal umum can tell it apart. Both are the engine's own journals. */
   entryKind?: EngineEntryKind;
+  /** The rule version this event's journal is hashed and stamped with, when it is not the rule's own:
+   * an older version kept for sources whose lines a rule change did not touch, so they are not
+   * re-derived (production D-30: 'planned' batches keep version 3). Never above the rule's version. */
+  ruleVersion?: number;
 }
 
 /** The kinds of journal the runner writes and re-derives. */

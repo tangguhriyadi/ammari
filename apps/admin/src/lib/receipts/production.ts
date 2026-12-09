@@ -12,6 +12,7 @@ import {
   staffUsers,
   stockMovements,
   type GoodsReceiptKind,
+  type ProductionCostingMethod,
   type ProductionReceiptStatus,
 } from "@ammari/db/schema";
 import { getDefectDispositionsByBatchLine, getDefectSettledByBatchLine, insertRejectMovements, reverseRejectsInTx } from "@/lib/defects/queries";
@@ -20,7 +21,8 @@ import { defaultDb, writeAuditLog, type Database, type Tx } from "@/lib/db";
 import { nextDocumentNumber } from "@/lib/documents/document-number";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { lockProductionBatchForUpdate } from "@/lib/production/db";
-import { batchReceiptProgressStatus, batchStatusAfterReceiptChange, isOpenBatchReceiptStatus, type BatchLineProgress } from "@/lib/production/receipt-status";
+import { acceptsBatchReceipts, batchReceiptProgressStatus, batchStatusAfterReceiptChange, isOpenBatchReceiptStatus, type BatchLineProgress } from "@/lib/production/receipt-status";
+import { closeDeliveredBatchInTx } from "@/lib/production/closing";
 import { currentBalanceForSkuLocked, lockVariantForUpdate } from "@ammari/commerce/stock";
 import { assertReceivedAt } from "./received-at";
 
@@ -190,9 +192,11 @@ async function lockVariantsInOrder(tx: Tx, skus: readonly string[]): Promise<voi
  * 1. lock the production_batches row FIRST (two phones receiving the same batch serialize; the
  *    second re-reads and either posts the remainder or fails cleanly);
  * 2. require status 'posted' and receipt_status pending / partially received;
- * 3. recompute qtySettled/outstanding per line INSIDE the lock and reject over-receipt (D17:
- *    accepted + rejected together may not exceed what is left) with a message naming the line and
- *    what is left, and reject a receipt where every line is zero;
+ * 3. recompute qtySettled/outstanding per line INSIDE the lock and, for a 'planned' batch only,
+ *    reject over-receipt (D17: accepted + rejected together may not exceed what is left) with a
+ *    message naming the line and what is left. A 'delivered' batch (D30, §4.4) takes any quantity
+ *    while it is not closed: more or fewer than planned is information, never an error. A receipt
+ *    where every line is zero is always rejected;
  * 4. lock the variant rows in sorted SKU order;
  * 5. insert the receipt header and its items;
  * 6. per line, one 'production' stock_movements row for the accepted pcs (ref_type
@@ -219,7 +223,8 @@ export async function postGoodsReceiptForBatch(input: PostBatchReceiptInput, act
     const batch = await lockProductionBatchForUpdate(tx, input.batchId);
     if (!batch) throw new ActionError("Batch tidak ditemukan.");
     if (batch.status !== "posted") throw new ActionError("Batch ini belum diposting, belum ada hasil yang bisa diterima.");
-    if (!isOpenBatchReceiptStatus(batch.receiptStatus)) {
+    const delivered = batch.costingMethod === "delivered";
+    if (!acceptsBatchReceipts(batch)) {
       throw new ActionError(
         batch.receiptStatus === "received"
           ? "Semua hasil batch ini sudah diterima."
@@ -235,8 +240,9 @@ export async function postGoodsReceiptForBatch(input: PostBatchReceiptInput, act
       const line = linesById.get(request.productionBatchItemId);
       if (!line) throw new FieldError("lines", "SKU ini bukan bagian dari batch.");
       const outstanding = line.qty - (quantitiesBefore.get(line.id)?.settled ?? 0);
-      // D17: accepted AND rejected both use up what is left; over-receipt is refused entirely.
-      if (request.qtyAccepted + request.qtyRejected > outstanding) {
+      // D17 ('planned' batches only): accepted AND rejected both use up what is left; over-receipt is
+      // refused entirely. D30: a 'delivered' batch takes more than planned.
+      if (!delivered && request.qtyAccepted + request.qtyRejected > outstanding) {
         throw new FieldError(
           "lines",
           outstanding <= 0
@@ -263,6 +269,9 @@ export async function postGoodsReceiptForBatch(input: PostBatchReceiptInput, act
         receivedByName: input.receivedByName?.trim() || null,
         note: input.note?.trim() || null,
         createdByStaffUserId: actorStaffUserId,
+        // D30: stamped after the batch lock, so the ledger's "created up to the close" boundary
+        // (batchWipAtClosing) orders this receipt correctly against a close.
+        createdAt: sql`clock_timestamp()`,
       })
       .returning();
     if (!receipt) throw new Error("failed to insert goods receipt");
@@ -376,6 +385,10 @@ export async function reverseProductionReceiptInTx(tx: Tx, receiptId: string, ac
   if (!receipt) throw new ActionError("Penerimaan tidak ditemukan.");
   if (receipt.kind !== "receipt") throw new ActionError("Pembatalan penerimaan tidak bisa dibatalkan lagi.");
   if (receipt.reversedAt !== null) throw new ActionError("Penerimaan ini sudah dibatalkan sebelumnya.");
+  // D30: the close fixed the final HPP over these pcs; undo the close first.
+  if (batch.costingMethod === "delivered" && batch.receiptStatus === "closed") {
+    throw new ActionError('Batch ini sudah ditutup dengan HPP akhir. Klik "Batalkan penutupan" dulu, lalu batalkan penerimaan ini.');
+  }
 
   const items = await tx.select().from(goodsReceiptItems).where(eq(goodsReceiptItems.goodsReceiptId, receipt.id));
   const itemIds = items.map((item) => item.id);
@@ -415,6 +428,7 @@ export async function reverseProductionReceiptInTx(tx: Tx, receiptId: string, ac
       reversesReceiptId: receipt.id,
       note: `Pembatalan ${receipt.receiptNo}`,
       createdByStaffUserId: actorStaffUserId,
+      createdAt: sql`clock_timestamp()`,
     })
     .returning();
   if (!reversal) throw new Error("failed to insert reversal receipt");
@@ -484,19 +498,24 @@ export async function reverseProductionReceiptInTx(tx: Tx, receiptId: string, ac
   return { reversal, status };
 }
 
-/** §5 `closeBatchShort` (D19/D27): "Tutup batch" with a required reason, for output that will
- * never arrive. Only a posted batch still waiting for output (pending / partially received) can be
- * closed. Moves no stock and changes no cost: HPP/pcs stays frozen, and the planned-but-never-
+/** "Tutup batch". For a 'delivered' batch (D30, §4.4): fixes the final HPP over the pcs delivered and
+ * books one revaluation (closeDeliveredBatchInTx); the note is optional, and a batch that already
+ * received every planned pcs closes this way too (that is its normal finish).
+ *
+ * For a 'planned' batch, §5 `closeBatchShort` (D19/D27) as before: a required reason, for output that
+ * will never arrive. Only a posted batch still waiting for output (pending / partially received) can
+ * be closed. Moves no stock and changes no cost: HPP/pcs stays frozen, and the planned-but-never-
  * received pcs show as "Nilai belum terserap" on the batch. Always `closed` — a posted batch has
  * already consumed its material, so there is no `cancelled` for batches. */
 export async function closeBatchShort(batchId: string, reason: string, actorStaffUserId: string, db: Database = defaultDb) {
   const trimmed = reason.trim();
-  if (trimmed === "") throw new FieldError("reason", "Alasan wajib diisi.");
 
   return db.transaction(async (tx) => {
     const before = await lockProductionBatchForUpdate(tx, batchId);
     if (!before) throw new ActionError("Batch tidak ditemukan.");
     if (before.status !== "posted") throw new ActionError("Batch yang belum diposting tidak bisa ditutup. Hapus drafnya jika tidak jadi.");
+    if (before.costingMethod === "delivered") return (await closeDeliveredBatchInTx(tx, before, trimmed === "" ? null : trimmed, actorStaffUserId)).batch;
+    if (trimmed === "") throw new FieldError("reason", "Alasan wajib diisi.");
     // Decided on the EFFECTIVE status, recomputed under the lock: a batch the previous release
     // posted after migration 0025 is stored 'pending' but its at-posting stock already counts as
     // fully received, and must not be stamped closed with nothing outstanding.
@@ -534,8 +553,11 @@ export interface BatchReceiptLine {
   returned: number;
   /** Net pcs released ("Dilepas", S6). */
   released: number;
-  /** planned − qtySettled (§4.2): rejects use up the planned pcs too. */
+  /** planned − qtySettled (§4.2): rejects use up the planned pcs too. Negative when more than
+   * planned was delivered (D30). */
   outstanding: number;
+  /** D30: pcs delivered = accepted + rejected − returned to the tailor (qtySettled). */
+  delivered: number;
 }
 
 export interface BatchReceiptSummary {
@@ -544,6 +566,10 @@ export interface BatchReceiptSummary {
    * (stored 'pending', but its at-posting stock already counts as received), which must not be
    * offered a receipt or a close. */
   receiptStatus: ProductionReceiptStatus;
+  /** D30: 'delivered' batches take any quantity until closed, and the close fixes the final HPP. */
+  costingMethod: ProductionCostingMethod;
+  /** Whether a receipt can be posted now (acceptsBatchReceipts on the effective status). */
+  acceptsReceipts: boolean;
   closedAt: Date | null;
   closedByName: string | null;
   closeReason: string | null;
@@ -562,6 +588,7 @@ export async function getBatchReceiptSummary(batchId: string, db: Database = def
   const [header] = await db
     .select({
       receiptStatus: productionBatches.receiptStatus,
+      costingMethod: productionBatches.costingMethod,
       closedAt: productionBatches.closedAt,
       closedByName: closedBy.name,
       closeReason: productionBatches.closeReason,
@@ -585,9 +612,11 @@ export async function getBatchReceiptSummary(batchId: string, db: Database = def
     const { received, rejected } = quantities.get(row.id) ?? NO_QUANTITIES;
     return { planned: row.qty, received, rejected };
   });
+  const receiptStatus = isOpenBatchReceiptStatus(header.receiptStatus) ? batchReceiptProgressStatus(progress) : header.receiptStatus;
   return {
     ...header,
-    receiptStatus: isOpenBatchReceiptStatus(header.receiptStatus) ? batchReceiptProgressStatus(progress) : header.receiptStatus,
+    receiptStatus,
+    acceptsReceipts: acceptsBatchReceipts({ costingMethod: header.costingMethod, receiptStatus }),
     lines: lineRows.map((row) => {
       const { received, rejected, settled } = quantities.get(row.id) ?? NO_QUANTITIES;
       return {
@@ -603,6 +632,7 @@ export async function getBatchReceiptSummary(batchId: string, db: Database = def
         returned: dispositions.get(row.id)?.returned ?? 0,
         released: dispositions.get(row.id)?.released ?? 0,
         outstanding: row.qty - settled,
+        delivered: settled,
       };
     }),
   };

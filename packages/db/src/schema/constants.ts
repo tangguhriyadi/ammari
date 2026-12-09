@@ -108,7 +108,10 @@ export type DefectItemKind = (typeof DEFECT_ITEM_KINDS)[number];
  * the supplier/tailor for exchange. `dispose` (S6): defects released, with a `disposal_type`.
  * `reversal`: the exact negation of one earlier row (D8). Created complete in 0026 so S6 needs no
  * CHECK migration; nothing writes `return_out`/`dispose` until S6. */
-export const DEFECT_MOVEMENT_TYPES = ["reject", "return_out", "dispose", "reversal"] as const;
+/** `revaluation` (migration 0077, docs/plans/suppliers-goods-receipt.md §4.4, D30): a value-only
+ * row (qty 0) on a production batch line, written by "Tutup batch" (to the final HPP) and by its
+ * reopen (back to the provisional HPP). */
+export const DEFECT_MOVEMENT_TYPES = ["reject", "return_out", "dispose", "reversal", "revaluation"] as const;
 export type DefectMovementType = (typeof DEFECT_MOVEMENT_TYPES)[number];
 
 /** How a defect is released (D24 + the owner's answer to N-new-1, recorded as D29): `auction`
@@ -118,7 +121,10 @@ export type DefectMovementType = (typeof DEFECT_MOVEMENT_TYPES)[number];
 export const DEFECT_DISPOSAL_TYPES = ["auction", "donation", "discarded"] as const;
 export type DefectDisposalType = (typeof DEFECT_DISPOSAL_TYPES)[number];
 
-export const STOCK_MOVEMENT_TYPES = ["production", "sale", "return", "adjustment"] as const;
+/** `revaluation` (migration 0077, D30): a value-only row (qty 0) that moves a SKU's moving average,
+ * written by a production batch close (to the final HPP) or its reopen; ref_type
+ * 'production_batch_closing', ref_id = that closing row. */
+export const STOCK_MOVEMENT_TYPES = ["production", "sale", "return", "adjustment", "revaluation"] as const;
 export type StockMovementType = (typeof STOCK_MOVEMENT_TYPES)[number];
 
 // "goods_receipt_item" (migration 0024, docs/plans/suppliers-goods-receipt.md §3.4): a
@@ -126,7 +132,7 @@ export type StockMovementType = (typeof STOCK_MOVEMENT_TYPES)[number];
 // only way finished goods enter stock from S4 (migration 0025) on. ref_id is the
 // goods_receipt_items.id (the receipt's own item, or for a reversal's negative row, the reversal's
 // item). "production_batch_item" rows are history: written at posting by releases before S4.
-export const STOCK_MOVEMENT_REF_TYPES = ["production_batch_item", "order_item", "manual", "goods_receipt_item"] as const;
+export const STOCK_MOVEMENT_REF_TYPES = ["production_batch_item", "order_item", "manual", "goods_receipt_item", "production_batch_closing"] as const;
 export type StockMovementRefType = (typeof STOCK_MOVEMENT_REF_TYPES)[number];
 
 /** Only ever set when `type = 'adjustment'` — see stock_movements_reason_adjustment_pair_check
@@ -146,6 +152,20 @@ export type ProductionBatchStatus = (typeof PRODUCTION_BATCH_STATUSES)[number];
  * `cancelled`: a posted batch already consumed its material, so closing one is always a close. */
 export const PRODUCTION_RECEIPT_STATUSES = ["pending", "partially_received", "received", "closed"] as const;
 export type ProductionReceiptStatus = (typeof PRODUCTION_RECEIPT_STATUSES)[number];
+
+/** How a posted batch is costed (migration 0077, docs/plans/suppliers-goods-receipt.md §4.4, D30,
+ * accounting-decisions.md Keputusan 30). `planned`: HPP/pcs over planned pcs, frozen; over-receipt
+ * refused; a short-close leaves the never-received cost as a loss; the tailor fee is accrued over
+ * planned pcs at posting (every batch already received/closed on 2026-12-09). `delivered`: receipts
+ * use the posted HPP as a provisional value, any quantity may be received, the per-pcs fee follows
+ * delivered pcs per receipt, and "Tutup batch" fixes the final HPP over delivered pcs. */
+export const PRODUCTION_COSTING_METHODS = ["planned", "delivered"] as const;
+export type ProductionCostingMethod = (typeof PRODUCTION_COSTING_METHODS)[number];
+
+/** production_batch_closings.kind (migration 0077): a close fixes the final HPP; a reopen reverses
+ * the latest close. They strictly alternate per batch. */
+export const PRODUCTION_BATCH_CLOSING_KINDS = ["close", "reopen"] as const;
+export type ProductionBatchClosingKind = (typeof PRODUCTION_BATCH_CLOSING_KINDS)[number];
 
 /** Units a cost_components row (and the production_batch_costs lines that snapshot it) can be
  * priced per. "lusin" = a dozen — Pasar Baru suppliers commonly quote accessories this way. */

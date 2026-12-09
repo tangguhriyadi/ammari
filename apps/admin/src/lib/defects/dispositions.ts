@@ -1,5 +1,5 @@
 import "server-only";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
   accessories,
   DEFECT_DISPOSAL_TYPES,
@@ -21,6 +21,7 @@ import { defaultDb, writeAuditLog, type Database, type Tx } from "@/lib/db";
 import { lockAccessoryForUpdate, lockFabricForUpdate } from "@/lib/inventory/db";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { lockProductionBatchForUpdate } from "@/lib/production/db";
+import { reopenDeliveredBatchInTx } from "@/lib/production/closing";
 import { batchStatusAfterReceiptChange } from "@/lib/production/receipt-status";
 import { purchaseLineLabel } from "@/lib/purchases/line-label";
 import { formatPurchaseQty, getLineProgress, getLineQuantities, hasAtMostTwoDecimals, lockPurchaseForUpdate } from "@/lib/purchases/queries";
@@ -130,7 +131,16 @@ async function lockSourceLine(tx: Tx, source: DefectSourceLine): Promise<LockedL
   if (!line) throw new ActionError("SKU ini tidak ditemukan di batch.");
   const batch = await lockProductionBatchForUpdate(tx, line.batchId);
   if (!batch) throw new Error("production batch not found for an existing line");
-  if (!(await lockVariantForUpdate(tx, line.sku))) throw new Error(`variant ${line.sku} not found`);
+  // D30: a closed 'delivered' batch is reopened before the outflow, which locks every SKU the close
+  // touched; take all of the batch's variant locks now, in sorted order (the §5 lock order), rather
+  // than this one first and the others after it, which could deadlock against an order writer.
+  const skus =
+    batch.costingMethod === "delivered" && batch.receiptStatus === "closed"
+      ? (await tx.select({ sku: productionBatchItems.sku }).from(productionBatchItems).where(eq(productionBatchItems.productionBatchId, batch.id))).map((row) => row.sku)
+      : [line.sku];
+  for (const sku of [...new Set(skus)].sort()) {
+    if (!(await lockVariantForUpdate(tx, sku))) throw new Error(`variant ${sku} not found`);
+  }
   return {
     source,
     item: { kind: "sku", sku: line.sku },
@@ -215,6 +225,10 @@ async function insertOutflow(
       occurredAt: params.occurredAt,
       note: params.note,
       createdByStaffUserId: actorStaffUserId,
+      // D30: a batch line's outflow is stamped after the batch lock (clock_timestamp, not the
+      // transaction start), so the ledger's "created up to the close" boundary (batchWipAtClosing)
+      // orders it correctly against a close it waited for.
+      ...(line.document.kind === "batch" ? { createdAt: sql`clock_timestamp()` } : {}),
     })
     .returning();
   if (!movement) throw new Error("failed to insert defect movement");
@@ -250,6 +264,12 @@ export async function returnDefectsToSupplier(input: ReturnDefectsInput, actorSt
 
   return db.transaction(async (tx) => {
     const line = await lockSourceLine(tx, input.source);
+    // D30 (§4.4): a closed 'delivered' batch is reopened FIRST, reversing its close, so the returned
+    // pcs leave defect stock at the provisional HPP they were received at.
+    let deliveredReopen: Awaited<ReturnType<typeof reopenDeliveredBatchInTx>> | null = null;
+    if (line.document.kind === "batch" && line.document.row.costingMethod === "delivered" && line.document.row.receiptStatus === "closed") {
+      deliveredReopen = await reopenDeliveredBatchInTx(tx, line.document.row, reason, actorStaffUserId);
+    }
     const movement = await insertOutflow(tx, line, { type: "return_out", qty: input.qty, occurredAt: input.occurredAt, note: reason }, actorStaffUserId);
 
     const now = new Date();
@@ -271,6 +291,14 @@ export async function returnDefectsToSupplier(input: ReturnDefectsInput, actorSt
         if (reopened) {
           await writeAuditLog(tx, { actorStaffUserId, action: "reopen", entityType: "purchase", entityId: purchase.id, before: purchase, after: updated });
         }
+      }
+    } else if (deliveredReopen) {
+      // Already reopened (status, stamps and its audit entry) by reopenDeliveredBatchInTx.
+      before = line.document.row.receiptStatus;
+      reopened = true;
+      after = batchStatusAfterReceiptChange(deliveredReopen.batch.receiptStatus, await getBatchLineProgress(deliveredReopen.batch.id, tx));
+      if (after !== deliveredReopen.batch.receiptStatus) {
+        await tx.update(productionBatches).set({ receiptStatus: after as ProductionReceiptStatus }).where(eq(productionBatches.id, deliveredReopen.batch.id));
       }
     } else {
       const batch = line.document.row;
@@ -372,14 +400,22 @@ export async function reverseDefectMovement(movementId: string, actorStaffUserId
       throw new ActionError('Barang cacat yang ditolak saat diterima dibatalkan lewat penerimaannya ("Batalkan penerimaan").');
     }
     if (peek.type === "reversal") throw new ActionError("Pembatalan tidak bisa dibatalkan lagi.");
+    if (peek.type === "revaluation") throw new ActionError('Penyesuaian HPP akhir dibatalkan lewat batch-nya ("Batalkan penutupan").');
 
     const source: DefectSourceLine = peek.purchaseItemId ? { purchaseItemId: peek.purchaseItemId } : { productionBatchItemId: peek.productionBatchItemId! };
     const line = await lockSourceLine(tx, source);
     const [original] = await tx.select().from(defectMovements).where(eq(defectMovements.id, movementId)).for("update");
     if (!original) throw new Error("defect movement vanished under lock");
     if (original.reversedAt !== null) throw new ActionError("Catatan ini sudah dibatalkan sebelumnya.");
+    // D30: the close valued this line's defects at the final HPP; undo the close first.
+    const batchRow = line.document.kind === "batch" ? line.document.row : null;
+    const deliveredBatch = batchRow?.costingMethod === "delivered";
+    if (deliveredBatch && batchRow?.receiptStatus === "closed") {
+      throw new ActionError('Batch ini sudah ditutup dengan HPP akhir. Klik "Batalkan penutupan" dulu, lalu batalkan catatan ini.');
+    }
 
-    if (original.type === "return_out") {
+    // D17 guard; a 'delivered' batch (D30) takes more than planned, so it has no cap to protect.
+    if (original.type === "return_out" && !deliveredBatch) {
       const outstanding = await outstandingCentiOnLine(tx, line);
       if (outstanding < toCentiQty(-original.qty)) {
         throw new ActionError(

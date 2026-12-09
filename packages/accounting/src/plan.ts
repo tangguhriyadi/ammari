@@ -50,6 +50,8 @@ export type PlannedOutcome =
  * as the database), every account postable, and the D-14 guard for purchase-side sources. */
 export function planEvent(event: PostingEvent, ruleVersion: number, context: PostingContext): PlannedOutcome {
   const { key, sourceDate, outcome } = event;
+  // Never above the version the caller plans with (a test may plan with an older one on purpose).
+  if (event.ruleVersion !== undefined) ruleVersion = Math.min(event.ruleVersion, ruleVersion);
   if (outcome.kind === "none") return { kind: "none", key, sourceDate };
   if (outcome.kind === "issue") return { kind: "issue", key, sourceDate, issueCode: outcome.issueCode, details: outcome.details };
 

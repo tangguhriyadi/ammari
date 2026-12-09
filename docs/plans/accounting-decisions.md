@@ -3,13 +3,15 @@
 Untuk: Ibu (akuntan Ammari)
 Dari: tim aplikasi Ammari
 
-**Status: semua keputusan sudah DIPUTUSKAN** (1 sampai 29). Keputusan 1 sampai 25 diputuskan oleh pemilik dan
+**Status: semua keputusan sudah DIPUTUSKAN** (1 sampai 30). Keputusan 1 sampai 25 diputuskan oleh pemilik dan
 akuntan pada 26 November 2026. Pada **29 November 2026** pemilik mengubah Keputusan 22, menambah
 Keputusan 23, memberi catatan pada Keputusan 17 dan 20, dan menetapkan Keputusan 26 dan 27. Semua
 perubahan 29 November bersifat **final** dari pemilik; tidak ada persetujuan terpisah dari akuntan. Pada
 **3 Desember 2026** pemilik menetapkan Keputusan 29 (tombol "Ubah" untuk jurnal manual dan lampiran),
 mengubah Keputusan 27 karenanya, dan menetapkan Keputusan 28 (pencairan Midtrans dari email). Keputusan 28
-mengganti waktu pencatatan biaya Midtrans pada Keputusan 8 sampai fitur biaya A aktif.
+mengganti waktu pencatatan biaya Midtrans pada Keputusan 8 sampai fitur biaya A aktif. Pada
+**9 Desember 2026** pemilik menetapkan Keputusan 30 (HPP batch produksi dihitung dari jumlah yang
+benar-benar diterima), yang menggantikan sebagian Keputusan 15 untuk batch produksi.
 Rincian teknisnya ada di [books-from-october.md](books-from-october.md) (tanda "Q-n" di bawah
 menunjuk ke pertanyaan di §14 dokumen itu).
 
@@ -212,6 +214,11 @@ sebagai *Barang dalam proses*.
 
 Contoh nyata: Haura beige L, dipesan 12 potong, hanya 6 jadi karena salah potong. Biaya 6 potong
 yang tidak jadi masuk *Kerusakan & kehilangan persediaan* saat batch ditutup.
+
+**Diganti sebagian oleh Keputusan 30 (9 Desember 2026):** untuk batch yang masih berjalan pada 9
+Desember 2026 dan semua batch sesudahnya, kekurangan potong **tidak lagi** menjadi kerugian; seluruh
+biaya batch dibagi ke potong yang benar-benar diterima. Aturan di atas tetap berlaku untuk batch yang
+sudah selesai atau ditutup sebelum tanggal itu.
 
 **Tidak dipilih:** semua sisa masuk HPP, dengan pemindahan manual oleh Ibu untuk batch yang rusak.
 
@@ -552,6 +559,60 @@ manual:
 **Tidak dipilih:** mengedit jurnal yang sudah dibukukan di tempat; menghapus file lampiran; mengubah
 baris jurnal otomatis dari Jurnal Umum.
 
+### 30. HPP batch produksi dari jumlah yang diterima — DIPUTUSKAN (9 Desember 2026)
+
+**Latar:** penjahit bisa menyetor **lebih banyak atau lebih sedikit** potong per ukuran dan warna
+daripada rencana batch. Sebelumnya HPP per potong dihitung dari jumlah **rencana** dan dibekukan,
+penerimaan di atas rencana ditolak, dan potong yang tidak pernah datang menjadi *Kerusakan &
+kehilangan persediaan* (Keputusan 15).
+
+**Aturan:**
+- **Penerimaan di atas rencana boleh**, per ukuran-warna dan per batch, tanpa batas. Aplikasi hanya
+  memberi keterangan "lebih N pcs dari rencana" atau "kurang N pcs", tidak pernah menolak. (Pembelian
+  kain dan aksesoris tidak berubah.)
+- **Ongkos jahit dibayar per potong yang disetor, termasuk yang cacat** (pemilik membayar penuh untuk
+  potong cacat). Untuk setiap biaya jasa yang dihitung per pcs (jenis "variabel"): jasa = potong
+  diterima (baik + cacat) × tarif. Potong cacat yang **dikembalikan ke penjahit untuk ditukar** tidak
+  dihitung dua kali: potong itu keluar dari hitungan saat dikembalikan, dan penggantinya dihitung
+  saat diterima. Biaya jasa tetap (per batch) tidak berubah.
+- **Utang usaha jasa produksi (2-1102) mengikuti potong yang disetor setiap saat:** posting batch hanya
+  mencatat biaya jasa tetap; setiap penerimaan mencatat jasanya sendiri (Barang dalam proses / Utang
+  jasa produksi), dan pengembalian potong cacat ke penjahit membaliknya. Pembayaran sebelum barang
+  datang tetap menjadi *Uang muka pembelian*, dan kelebihan bayar setelah batch ditutup menjadi
+  *Piutang klaim pemasok* (aturan yang sama dengan sebelumnya).
+- **HPP akhir per potong** = total biaya batch (kain + aksesoris yang dipakai + jasa tetap + potong
+  diterima × tarif) ÷ total potong diterima (baik + cacat), dibulatkan ke atas, sama untuk setiap
+  ukuran dan warna dalam batch. (Bila ada biaya jasa yang khusus untuk satu produk, biaya itu tetap
+  hanya dibebankan ke produk tersebut, seperti sejak migrasi 0047.)
+- **Selama batch berjalan**, penerimaan dinilai dengan **HPP sementara** (HPP per pcs saat posting).
+- **"Tutup batch"** menghitung HPP akhir dan membukukan **satu jurnal penyesuaian** pada tanggal
+  penutupan (bila bulannya sudah ditutup: bulan pertama yang masih terbuka, Keputusan 23):
+  - potong yang **masih di stok** (barang jadi dan barang cacat) dinilai ulang ke HPP akhir melalui
+    rata-rata bergerak;
+  - selisih untuk potong yang **sudah terjual** (termasuk yang terjual tetapi belum dikirim) masuk
+    **HPP barang jadi (5-1101)**. HPP pesanan yang sudah terjual tetap terkunci di pesanannya
+    (Keputusan 12), sehingga *Barang terjual belum dikirim* (1-1505) tidak diubah;
+  - selisih untuk potong cacat yang **sudah dilepas** (lelang, hibah, dibuang) masuk **Barang cacat
+    dilepas (6-4103)**;
+  - sisa *Barang dalam proses* (1-1503) batch itu menjadi nol: sisa pembulatan ke **Selisih biaya
+    produksi (5-1201)**; hanya bila **tidak ada satu potong pun** yang diterima, seluruh biaya ke
+    *Kerusakan & kehilangan persediaan* (6-4102).
+  - **Tidak ada lagi "nilai belum terserap"** hanya karena potong yang datang lebih sedikit dari
+    rencana.
+- **Membuka kembali** batch yang sudah ditutup (tombol "Batalkan penutupan", atau pengembalian potong
+  cacat ke penjahit) membalik penyesuaian itu dalam jurnal pembalik: potong yang masih di stok
+  kembali ke HPP sementara, dan sisanya kembali lewat akun yang sama. Penutupan berikutnya menghitung
+  ulang.
+- **Barang cacat** tetap ditangani seperti sekarang (ditukar, dilepas, laporan kerugian bersih); setelah
+  batch ditutup, nilainya memakai HPP akhir.
+- **Berlaku untuk** batch yang masih berjalan pada 9 Desember 2026 (misalnya batch Cyra Dress Abaya,
+  yang 12 dari 16 potong XL-nya sudah diterima dengan HPP sementara) dan semua batch sesudahnya.
+  Batch yang sudah selesai atau ditutup sebelumnya **tidak diubah**.
+
+**Tidak dipilih:** HPP dari jumlah rencana yang dibekukan; menolak penerimaan di atas rencana;
+mencatat utang jasa dari jumlah rencana lalu mengoreksinya saat batch ditutup (utang akan salah
+selama batch berjalan); menilai ulang *Barang terjual belum dikirim* per pesanan.
+
 ---
 
 ## Ringkasan
@@ -591,3 +652,4 @@ tambahan 29 November 2026 diputuskan pemilik (final). Nomornya sama dengan nomor
 | 27 | Bukti transaksi | 1 sampai 10 lampiran per catatan uang keluar (nota PO 0 sampai 10), wajib berketerangan, hanya bisa dibatalkan (ganti, ubah keterangan, hapus hanya selama bulan terbuka: Keputusan 29) |
 | 28 | Pencairan Midtrans dari email | Dibukukan otomatis dari email "Payout Request" yang terbukti dari Midtrans; gagal periksa = ditahan; sudah dicatat manual = tidak dibukukan lagi; biaya dari email sampai fitur biaya A aktif |
 | 29 | Tombol "Ubah" | Jurnal manual diubah = dibalik + dicatat ulang dalam satu transaksi, selama bulan terbuka; jurnal otomatis diubah di sumbernya; lampiran diganti/dihapus = dibatalkan, file tetap ada |
+| 30 | HPP batch produksi | Dari potong yang diterima (baik + cacat); jasa per potong diterima, utang jasa mengikutinya; HPP sementara saat berjalan, "Tutup batch" menilai ulang stok, selisih terjual ke HPP; tanpa kerugian karena kurang dari rencana |

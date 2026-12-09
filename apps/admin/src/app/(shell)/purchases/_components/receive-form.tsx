@@ -10,6 +10,7 @@ import { receivePurchaseAction } from "../actions";
 import { receiveBatchAction } from "../../production/actions";
 import { STOREFRONT_STALE_MESSAGE } from "@/lib/storefront-stale";
 import { FabricColorLabel } from "@/components/fabric-color-label";
+import { planDifferenceLabel } from "@/lib/production/plan-difference";
 
 /** One shared receipt form for both sources (docs/plans/suppliers-goods-receipt.md §7): purchase
  * lines (fabric in yards, accessories in pcs) and production batch lines (whole pcs per variant).
@@ -27,6 +28,11 @@ export interface ReceiveLine {
   received?: number;
   /** Already rejected into defect stock (shown when non-zero). */
   rejected?: number;
+  /** D30: a batch costed on delivered pcs takes any quantity: no "melebihi sisa" check; the row shows
+   * how the total compares with the plan as information instead. `delivered` = pcs delivered so far
+   * (good + defect − returned to the tailor). */
+  noCap?: boolean;
+  delivered?: number;
   /** Purchase fabric lines only (docs/plans/fabric-colour-stock.md §4.2): the line's colour, where
    * its accepted yards land; name null = "Tanpa warna", `legacy` = a colourless line of a fabric
    * that has colours today ("Tanpa warna (data lama)"). Absent on accessory and batch lines. */
@@ -68,6 +74,7 @@ function rowError(line: ReceiveLine, acceptedRaw: string, rejectedRaw: string, o
   const invalid = line.wholeOnly ? "harus bilangan bulat." : "tidak valid.";
   if (accepted === null) return { message: `Jumlah diterima ${invalid}`, accepted: true, rejected: false };
   if (rejected === null) return { message: `Jumlah ditolak ${invalid}`, accepted: false, rejected: true };
+  if (line.noCap) return null;
   if (Math.round(accepted * 100) + Math.round(rejected * 100) > Math.round(line.outstanding * 100)) {
     return rejected > 0
       ? { message: `Diterima ditambah ditolak melebihi ${outstandingLabel} (${formatQty(line, line.outstanding)} ${line.unit}).`, accepted: true, rejected: true }
@@ -85,7 +92,7 @@ export function ReceiveForm({ source, receiverName, lines }: { source: ReceiveSo
   const [note, setNote] = useState("");
   // Prefilled with what is left on each line — the common case is "everything arrived".
   const [quantities, setQuantities] = useState<Record<string, string>>(() =>
-    Object.fromEntries(lines.map((line) => [line.id, formatQty(line, line.outstanding)])),
+    Object.fromEntries(lines.map((line) => [line.id, formatQty(line, Math.max(0, line.outstanding))])),
   );
   // Defective units are the exception: blank by default.
   const [rejectedQuantities, setRejectedQuantities] = useState<Record<string, string>>({});
@@ -177,6 +184,10 @@ export function ReceiveForm({ source, receiverName, lines }: { source: ReceiveSo
           const hintId = `${inputId}-hint`;
           const labelId = `${inputId}-label`;
           const errorId = `${inputId}-error`;
+          const infoId = `${inputId}-info`;
+          // D30: how this line's total will compare with the plan after this receipt (info only).
+          const arriving = (parseRowQty(line, quantities[line.id] ?? "") ?? 0) + (parseRowQty(line, rejectedQuantities[line.id] ?? "") ?? 0);
+          const planInfo = line.noCap && line.planned !== undefined ? planDifferenceLabel(line.planned, (line.delivered ?? 0) + arriving) : null;
           return (
             <div key={line.id} data-testid="receive-line" className="flex flex-col gap-2 rounded-lg border border-neutral-200 p-3">
               <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
@@ -188,10 +199,12 @@ export function ReceiveForm({ source, receiverName, lines }: { source: ReceiveSo
                 </Label>
                 <span id={hintId} className="text-sm text-neutral-600 tabular-nums">
                   {line.planned !== undefined && line.received !== undefined
-                    ? `Rencana ${formatQty(line, line.planned)} · Diterima ${formatQty(line, line.received)} · `
+                    ? `Rencana ${formatQty(line, line.planned)} · Diterima ${formatQty(line, line.received)}`
                     : ""}
-                  {line.rejected ? `Cacat ${formatQty(line, line.rejected)} · ` : ""}
-                  Sisa {formatQty(line, line.outstanding)} {line.unit}
+                  {line.rejected ? `${line.planned !== undefined ? " · " : ""}Cacat ${formatQty(line, line.rejected)}` : ""}
+                  {line.noCap
+                    ? ` ${line.unit}`
+                    : `${line.planned !== undefined || line.rejected ? " · " : ""}Sisa ${formatQty(line, line.outstanding)} ${line.unit}`}
                 </span>
               </div>
               <Input
@@ -204,8 +217,13 @@ export function ReceiveForm({ source, receiverName, lines }: { source: ReceiveSo
                 value={quantities[line.id] ?? ""}
                 onChange={(event) => setQuantities((current) => ({ ...current, [line.id]: event.target.value }))}
                 aria-invalid={rowErr?.accepted === true}
-                aria-describedby={rowErr?.accepted ? `${hintId} ${errorId}` : hintId}
+                aria-describedby={[hintId, planInfo ? infoId : null, rowErr?.accepted ? errorId : null].filter(Boolean).join(" ")}
               />
+              {planInfo && (
+                <p id={infoId} data-testid="receive-plan-info" className="text-sm text-neutral-700" aria-live="polite">
+                  Setelah penerimaan ini: {planInfo}.
+                </p>
+              )}
               <div className="flex flex-col gap-1">
                 {/* Named "Ditolak (cacat)" only; the row's item is in its description, so the good-
                     quantity input above stays the one input named after the item. */}
@@ -233,7 +251,9 @@ export function ReceiveForm({ source, receiverName, lines }: { source: ReceiveSo
         })}
         <p className="text-sm text-neutral-600">
           {isBatch
-            ? "Isi jumlah yang bagus dan siap dijual, lalu yang cacat di kolom Ditolak. Kosongkan atau isi 0 untuk yang belum datang."
+            ? lines.some((line) => line.noCap)
+              ? "Isi jumlah yang bagus dan siap dijual, lalu yang cacat di kolom Ditolak. Boleh lebih atau kurang dari rencana. Kosongkan atau isi 0 untuk yang belum datang."
+              : "Isi jumlah yang bagus dan siap dijual, lalu yang cacat di kolom Ditolak. Kosongkan atau isi 0 untuk yang belum datang."
             : "Isi jumlah yang bagus, lalu yang cacat di kolom Ditolak. Kosongkan atau isi 0 untuk barang yang belum datang."}
         </p>
       </fieldset>

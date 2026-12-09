@@ -1,4 +1,4 @@
-import type { ProductionReceiptStatus } from "@ammari/db/schema";
+import type { ProductionCostingMethod, ProductionReceiptStatus } from "@ammari/db/schema";
 
 // Pure receipt-progress rules for a posted production batch (docs/plans/suppliers-goods-receipt.md
 // D5, session S4). Production output is whole pcs, so plain integer comparison is exact.
@@ -20,11 +20,19 @@ export function isOpenBatchReceiptStatus(status: ProductionReceiptStatus): boole
   return OPEN_BATCH_RECEIPT_STATUSES.includes(status);
 }
 
-/** `received` when every line ACCEPTED its planned pcs, `pending` when nothing (good or defective)
+/** D-30 (docs/plans/suppliers-goods-receipt.md §4.4): a 'delivered' batch keeps taking receipts (and
+ * can be closed) until "Tutup batch", even once every planned pcs arrived ('received'), because the
+ * tailor may deliver more than planned and only the close fixes the final HPP. A 'planned' batch
+ * keeps the rule above. */
+export function acceptsBatchReceipts(batch: { costingMethod: ProductionCostingMethod; receiptStatus: ProductionReceiptStatus }): boolean {
+  return isOpenBatchReceiptStatus(batch.receiptStatus) || (batch.costingMethod === "delivered" && batch.receiptStatus === "received");
+}
+
+/** `received` when every line ACCEPTED at least its planned pcs (D-30: more may arrive), `pending` when nothing (good or defective)
  * has arrived on any line (e.g. after the only receipt was reversed), `partially_received`
  * otherwise — including a line fully settled with rejects, which is then short-closed. */
 export function batchReceiptProgressStatus(lines: readonly BatchLineProgress[]): "pending" | "partially_received" | "received" {
-  if (lines.length > 0 && lines.every((line) => line.received === line.planned)) return "received";
+  if (lines.length > 0 && lines.every((line) => line.received >= line.planned)) return "received";
   if (lines.every((line) => line.received === 0 && line.rejected === 0)) return "pending";
   return "partially_received";
 }

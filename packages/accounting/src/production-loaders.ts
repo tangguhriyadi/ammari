@@ -8,9 +8,12 @@ import {
   fabrics,
   goodsReceiptItems,
   goodsReceipts,
+  productionBatchClosingLines,
+  productionBatchClosings,
   productionBatchCosts,
   productionBatches,
   productionBatchItems,
+  productVariants,
   purchaseItems,
   stockMovements,
   supplierPayments,
@@ -18,7 +21,7 @@ import {
 import { qualifiedColumn } from "@ammari/db/sql-helpers";
 import type { Database } from "./ledger-write";
 import type { DefectDisposalSnapshot, FinishedGoodsAdjustmentSnapshot } from "./rules/inventory";
-import type { ProductionBatchSnapshot, ProductionDefectReturnSnapshot } from "./rules/production";
+import type { ProductionBatchSnapshot, ProductionClosingSnapshot, ProductionDefectReturnSnapshot } from "./rules/production";
 
 // Snapshot loaders for the Session 8 rules (production batches R1-R5, finished-goods adjustments A1,
 // defect releases A2). Read-only: the ledger is derived from these records and never writes them.
@@ -26,8 +29,10 @@ import type { ProductionBatchSnapshot, ProductionDefectReturnSnapshot } from "./
 const toNumber = (value: string | number | null): number | null => (value === null ? null : Number(value));
 
 /** Every posted batch (and every draft that has a payment, so a payment on it is never lost) with
- * its consumption, cost lines, production receipts, payments and returns to the tailor. */
-export async function loadProductionBatchSnapshots(db: Database): Promise<ProductionBatchSnapshot[]> {
+ * its consumption, cost lines, production receipts, payments, returns to the tailor and (D-30) its
+ * closes and reopens. `onlyBatchIds`: just those batches (the admin's close preview). */
+export async function loadProductionBatchSnapshots(db: Database, onlyBatchIds?: readonly string[]): Promise<ProductionBatchSnapshot[]> {
+  if (onlyBatchIds !== undefined && onlyBatchIds.length === 0) return [];
   const batchId = qualifiedColumn(productionBatches, productionBatches.id);
   const batches = await db
     .select({
@@ -37,19 +42,33 @@ export async function loadProductionBatchSnapshots(db: Database): Promise<Produc
       postedAt: productionBatches.postedAt,
       receiptStatus: productionBatches.receiptStatus,
       closedAt: productionBatches.closedAt,
+      costingMethod: productionBatches.costingMethod,
       // Value of a consumption row is <= 0; the cost it represents is its negation.
       fabricConsumed: sql<string | null>`(select -sum(m.value_amount) from fabric_stock_movements m where m.type = 'production' and m.ref_type = 'production_batch' and m.ref_id = ${batchId}::text)`,
       accessoryConsumed: sql<string>`(select coalesce(-sum(m.value_amount), 0) from accessory_movements m where m.type = 'production' and m.ref_type = 'production_batch' and m.ref_id = ${batchId}::text)`,
     })
     .from(productionBatches)
-    .where(or(eq(productionBatches.status, "posted"), sql`exists (select 1 from supplier_payments sp where sp.production_batch_id = ${batchId})`))
+    .where(
+      and(
+        or(eq(productionBatches.status, "posted"), sql`exists (select 1 from supplier_payments sp where sp.production_batch_id = ${batchId})`),
+        onlyBatchIds === undefined ? undefined : inArray(productionBatches.id, [...onlyBatchIds]),
+      ),
+    )
     .orderBy(asc(productionBatches.createdAt), asc(productionBatches.id));
   if (batches.length === 0) return [];
   // Only the loaded batches' rows (drafts' cost lines and the like are never read).
   const ids = batches.map((batch) => batch.id);
 
   const costRows = await db
-    .select({ batchId: productionBatchCosts.productionBatchId, supplierId: productionBatchCosts.supplierId, supplierName: productionBatchCosts.supplierName, total: productionBatchCosts.total })
+    .select({
+      batchId: productionBatchCosts.productionBatchId,
+      supplierId: productionBatchCosts.supplierId,
+      supplierName: productionBatchCosts.supplierName,
+      total: productionBatchCosts.total,
+      costType: productionBatchCosts.costType,
+      unitPrice: productionBatchCosts.unitPrice,
+      productId: productionBatchCosts.productId,
+    })
     .from(productionBatchCosts)
     .where(inArray(productionBatchCosts.productionBatchId, ids))
     .orderBy(asc(productionBatchCosts.createdAt), asc(productionBatchCosts.id));
@@ -66,6 +85,7 @@ export async function loadProductionBatchSnapshots(db: Database): Promise<Produc
       createdAt: goodsReceipts.createdAt,
       reversesItemId: originalItem.id,
       sku: productionBatchItems.sku,
+      productId: productVariants.productId,
       qtyAccepted: goodsReceiptItems.qtyAccepted,
       qtyRejected: goodsReceiptItems.qtyRejected,
       acceptedValue: sql<string | null>`(select sum(sm.value_amount) from ${stockMovements} sm where sm.type = 'production' and sm.ref_type = 'goods_receipt_item' and sm.ref_id = ${receiptItemId}::text)`,
@@ -74,6 +94,7 @@ export async function loadProductionBatchSnapshots(db: Database): Promise<Produc
     .from(goodsReceiptItems)
     .innerJoin(goodsReceipts, eq(goodsReceipts.id, goodsReceiptItems.goodsReceiptId))
     .innerJoin(productionBatchItems, eq(productionBatchItems.id, goodsReceiptItems.productionBatchItemId))
+    .innerJoin(productVariants, eq(productVariants.sku, productionBatchItems.sku))
     .leftJoin(
       originalItem,
       and(eq(originalItem.goodsReceiptId, goodsReceipts.reversesReceiptId), eq(originalItem.productionBatchItemId, goodsReceiptItems.productionBatchItemId)),
@@ -117,20 +138,61 @@ export async function loadProductionBatchSnapshots(db: Database): Promise<Produc
       occurredAt: defectMovements.occurredAt,
       createdAt: defectMovements.createdAt,
       valueAmount: defectMovements.valueAmount,
+      qty: defectMovements.qty,
       sku: productionBatchItems.sku,
+      productId: productVariants.productId,
     })
     .from(defectMovements)
     .innerJoin(productionBatchItems, eq(productionBatchItems.id, defectMovements.productionBatchItemId))
+    .innerJoin(productVariants, eq(productVariants.sku, productionBatchItems.sku))
     .leftJoin(reversed, eq(reversed.id, defectMovements.reversesMovementId))
     .where(and(inArray(productionBatchItems.productionBatchId, ids), or(eq(defectMovements.type, "return_out"), and(eq(defectMovements.type, "reversal"), eq(reversed.type, "return_out")))))
     .orderBy(asc(defectMovements.createdAt), asc(defectMovements.id));
 
+  // D-30: closes and reopens, each with its lines, in order (they strictly alternate per seq).
+  const closingRows = await db
+    .select({
+      batchId: productionBatchClosings.productionBatchId,
+      id: productionBatchClosings.id,
+      kind: productionBatchClosings.kind,
+      seq: productionBatchClosings.seq,
+      reversesClosingId: productionBatchClosings.reversesClosingId,
+      closedOn: productionBatchClosings.closedOn,
+      createdAt: productionBatchClosings.createdAt,
+    })
+    .from(productionBatchClosings)
+    .where(inArray(productionBatchClosings.productionBatchId, ids))
+    .orderBy(asc(productionBatchClosings.seq), asc(productionBatchClosings.kind)); // close n, reopen n, close n+1 … by construction
+  const closingLineRows =
+    closingRows.length === 0
+      ? []
+      : await db
+          .select({
+            closingId: productionBatchClosingLines.closingId,
+            sku: productionBatchClosingLines.sku,
+            deliveredQty: productionBatchClosingLines.deliveredQty,
+            stockAmount: productionBatchClosingLines.stockAmount,
+            soldAmount: productionBatchClosingLines.soldAmount,
+            defectAmount: productionBatchClosingLines.defectAmount,
+            releasedAmount: productionBatchClosingLines.releasedAmount,
+          })
+          .from(productionBatchClosingLines)
+          .where(inArray(productionBatchClosingLines.closingId, closingRows.map((row) => row.id)))
+          .orderBy(asc(productionBatchClosingLines.sku));
+
   const byId = new Map<string, ProductionBatchSnapshot>(
     batches.map(({ fabricConsumed, accessoryConsumed, ...batch }) => [
       batch.id,
-      { ...batch, fabricConsumed: toNumber(fabricConsumed), accessoryConsumed: Number(accessoryConsumed), costLines: [], legacyStock: [], receiptItems: [], payments: [], defectReturns: [] },
+      { ...batch, fabricConsumed: toNumber(fabricConsumed), accessoryConsumed: Number(accessoryConsumed), costLines: [], legacyStock: [], receiptItems: [], payments: [], defectReturns: [], closings: [] },
     ]),
   );
+  const closingsById = new Map<string, ProductionClosingSnapshot>();
+  for (const { batchId: id, ...row } of closingRows) {
+    const closing: ProductionClosingSnapshot = { ...row, lines: [] };
+    closingsById.set(row.id, closing);
+    byId.get(id)?.closings?.push(closing);
+  }
+  for (const { closingId, ...line } of closingLineRows) closingsById.get(closingId)?.lines.push(line);
   for (const { batchId: id, ...line } of costRows) byId.get(id)?.costLines.push(line);
   for (const { batchId: id, ...row } of legacyRows) byId.get(id)?.legacyStock.push(row);
   for (const { batchId: id, acceptedValue, rejectValue, ...row } of receiptRows) {

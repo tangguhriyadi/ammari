@@ -9,6 +9,7 @@ const TYPE_LABELS: Record<string, string> = {
   sale: "Penjualan",
   return: "Retur",
   adjustment: "Penyesuaian",
+  revaluation: "Penyesuaian HPP akhir",
 };
 
 const REASON_LABELS: Record<StockAdjustmentReason, string> = {

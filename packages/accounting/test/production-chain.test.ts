@@ -356,9 +356,15 @@ describe("D-14 guard and WIP as of a date", () => {
     expect(batchWipAsOf(batch, "2026-12-15")).toBe(0);
   });
 
-  test("the rule is version 3 (\"Dibayar dari\" and legacy batches, books-from-october.md §4.2, §4.4)", () => {
-    expect(productionChainRule.ruleVersion).toBe(3);
+  test("the rule is version 4 (D-30), and a 'planned' batch's journals keep version 3 so they are never re-derived", () => {
+    expect(productionChainRule.ruleVersion).toBe(4);
     expect(productionChainRule.name).toBe("production_chain");
+    const batch = batchOf({ receiptItems: fullReceipts(), receiptStatus: "received", payments: [payment("p1", "2026-12-08", 100_000)] });
+    for (const event of events(batch)) {
+      expect(event.ruleVersion).toBe(3);
+      const planned = planEvent(event, productionChainRule.ruleVersion, defaultContext());
+      if (planned.kind === "journal") expect(planned.ruleVersion).toBe(3);
+    }
   });
 });
 

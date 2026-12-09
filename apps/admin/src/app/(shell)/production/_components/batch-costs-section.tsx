@@ -8,6 +8,10 @@ import { unabsorbedValue, type BatchReceiptSummary } from "@/lib/receipts/produc
 import type { DocumentDefectMovementRow } from "@/lib/defects/queries";
 import { batchVariance, summarizeDefectValues } from "@/lib/defects/variance";
 import { DefectReleaseRows, formatNetLoss, VarianceRow } from "../../purchases/_components/defect-variance";
+import { getActiveClosing } from "@/lib/production/closing";
+import { groupLinesByProduct, sizeLabel } from "@/lib/production/group-lines";
+import { ColourName } from "@/components/production/colour-grid";
+import { ProductPanel } from "@/components/production/product-panel";
 
 /** Only ever rendered by the caller (batch detail page) when the session holds
  * finance.view_profit — see ProductBatasHpp in products/[id]/page.tsx for the identical
@@ -55,11 +59,35 @@ export async function BatchCostsSection({
     sharedTotal: costs.fabricCostAmount + accessoryTotal + extraCosts.filter((line) => line.productId === null).reduce((sum, line) => sum + line.total, 0),
     extraCosts,
   });
+  const productGroups = groupLinesByProduct(lines);
   const hasScopedCosts = extraCosts.some((line) => line.productId !== null);
   const uniformUnitCost = !hasScopedCosts && new Set(productHpp.map((row) => row.unitCostAmount)).size === 1 ? productHpp[0]!.unitCostAmount : null;
   const unitCostByLineId = new Map(lines.map((line) => [line.id, line.unitCostAmount]));
+  // D30 (docs/plans/suppliers-goods-receipt.md §4.4): a batch costed on delivered pcs shows its
+  // posted HPP as provisional, the per-pcs fee owed on delivered pcs, and once closed the final HPP.
+  // No "Nilai belum terserap": pcs that never came are not a loss any more.
+  const delivered = receiptSummary?.costingMethod === "delivered";
+  const closing = delivered ? await getActiveClosing(batchId) : null;
+  const deliveredPcsByProduct = new Map<string | null, number>();
+  if (delivered && receiptSummary) {
+    const productByLine = new Map(lines.map((line) => [line.id, line.productId]));
+    for (const line of receiptSummary.lines) {
+      const productId = productByLine.get(line.id) ?? null;
+      deliveredPcsByProduct.set(productId, (deliveredPcsByProduct.get(productId) ?? 0) + line.delivered);
+      deliveredPcsByProduct.set(null, (deliveredPcsByProduct.get(null) ?? 0) + line.delivered);
+    }
+  }
+  const feeLines = delivered
+    ? variableCosts.map((line) => {
+        const pcs = deliveredPcsByProduct.get(line.productId) ?? 0;
+        return { id: line.id, componentName: line.componentName, supplierName: line.supplierName, unitPrice: line.unitPrice, pcs, amount: pcs * line.unitPrice };
+      })
+    : [];
+  const finalHpp = closing
+    ? [...new Map(closing.lines.map((line) => [lines.find((row) => row.id === line.lineId)?.productName ?? line.sku, line.finalUnitCost])).entries()]
+    : [];
   const unabsorbed =
-    receiptSummary?.receiptStatus === "closed"
+    !delivered && receiptSummary?.receiptStatus === "closed"
       ? unabsorbedValue(receiptSummary.lines.map((line) => ({ outstanding: line.outstanding, unitCostAmount: unitCostByLineId.get(line.id) ?? 0 })))
       : null;
   const defects = summarizeDefectValues(defectRows);
@@ -67,7 +95,7 @@ export async function BatchCostsSection({
     receiptSummary && defects
       ? batchVariance({
           lines: receiptSummary.lines.map((line) => ({ received: line.received, outstanding: line.outstanding, unitCostAmount: unitCostByLineId.get(line.id) ?? 0 })),
-          closed: receiptSummary.receiptStatus === "closed",
+          closed: !delivered && receiptSummary.receiptStatus === "closed",
           defects,
         })
       : null;
@@ -164,9 +192,31 @@ export async function BatchCostsSection({
         <dd className="font-semibold text-neutral-900 tabular-nums">{formatRupiah(totalCost)}</dd>
       </div>
 
+      {delivered && (
+        <div className="flex flex-col gap-2 border-t border-neutral-200 pt-3" data-testid="batch-delivered-costing">
+          <p className="text-sm text-neutral-700">
+            HPP dihitung dari jumlah yang benar-benar datang. Selama batch berjalan, penerimaan memakai HPP sementara di bawah ini; HPP akhir ditetapkan saat batch ditutup.
+          </p>
+          {feeLines.map((line) => (
+            <div key={line.id} data-testid="batch-fee-owed" className="flex items-center justify-between gap-2 text-sm text-neutral-700">
+              <span>
+                {line.componentName} terutang{line.supplierName !== null ? ` ke ${line.supplierName}` : ""} ({line.pcs} pcs datang × {formatRupiah(line.unitPrice)})
+              </span>
+              <span className="font-semibold tabular-nums text-neutral-900">{formatRupiah(line.amount)}</span>
+            </div>
+          ))}
+          {finalHpp.map(([name, unitCost]) => (
+            <div key={name} data-testid="batch-final-hpp" className="flex items-center justify-between gap-2 text-base">
+              <dt className="text-neutral-600">HPP akhir{finalHpp.length > 1 ? ` ${name}` : ""}</dt>
+              <dd className="font-semibold text-neutral-900 tabular-nums">{formatRupiah(unitCost)}/pcs</dd>
+            </div>
+          ))}
+        </div>
+      )}
+
       {uniformUnitCost !== null ? (
         <div className="flex items-center justify-between gap-2 text-base">
-          <dt className="text-neutral-600">HPP/pcs</dt>
+          <dt className="text-neutral-600">{delivered ? "HPP sementara/pcs" : "HPP/pcs"}</dt>
           <dd className="font-semibold text-neutral-900 tabular-nums">{formatRupiah(uniformUnitCost)}</dd>
         </div>
       ) : (
@@ -211,7 +261,7 @@ export async function BatchCostsSection({
           {variance.defects.releasedTotal === 0 && variance.defects.netLoss === 0 && (
             <VarianceRow label="Kerugian bersih barang cacat" value={formatNetLoss(0)} />
           )}
-          {variance.hppRiilPerPcs !== null && (
+          {variance.hppRiilPerPcs !== null && closing === null && (
             <VarianceRow
               label="HPP riil per pcs"
               hint={
@@ -227,27 +277,67 @@ export async function BatchCostsSection({
       )}
 
       {costAssumption && lines.length > 0 && (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2" data-testid="batch-hpp-vs-batas">
           <p className="text-sm text-neutral-600">HPP per pcs vs Batas HPP</p>
-          {lines.map((line) => {
-            const batasHpp = calculateBatasHpp(line.productBasePrice, costAssumption);
-            const isOver = line.unitCostAmount > batasHpp;
+          {productGroups.map((group) => {
+            // HPP is per product (every SKU of a product shares one unit cost, written at posting),
+            // so normally this is one line per product; the SKUs only show when they differ.
+            const batasHpp = calculateBatasHpp(group.lines[0]!.productBasePrice, costAssumption);
+            const costs = group.lines.map((line) => line.unitCostAmount);
+            const low = Math.min(...costs);
+            const high = Math.max(...costs);
+            const anyOver = high > batasHpp;
+            const badge = <HppBadge over={anyOver} />;
+            if (low === high) {
+              return (
+                <div key={group.productId} data-testid="batch-hpp-product" className="flex items-center justify-between gap-2 text-sm">
+                  <span className="text-neutral-700">{group.productName}</span>
+                  <span className="flex items-center gap-2 tabular-nums">
+                    {formatRupiah(low)}
+                    {badge}
+                  </span>
+                </div>
+              );
+            }
             return (
-              <div key={line.id} className="flex items-center justify-between gap-2 text-sm">
-                <span className="text-neutral-700">
-                  {line.productName} · {line.colorName} · {line.size === "ALLSIZE" ? "All Size" : line.size}
-                </span>
-                <span className="flex items-center gap-2 tabular-nums">
-                  {formatRupiah(line.unitCostAmount)}
-                  <Badge variant={isOver ? "danger" : "success"}>{isOver ? "Di atas Batas HPP" : "Di bawah Batas HPP"}</Badge>
-                </span>
-              </div>
+              <ProductPanel
+                key={group.productId}
+                panelKey={group.productId}
+                testId="batch-hpp-product"
+                title={group.productName}
+                defaultOpen={productGroups.length === 1}
+                summary={`${formatRupiah(low)} – ${formatRupiah(high)} per pcs`}
+                badge={badge}
+              >
+                <div className="flex flex-col gap-3">
+                  {group.colours.map((colour) => (
+                    <div key={colour.key} className="flex flex-col gap-1">
+                      <ColourName name={colour.colorName} hex={colour.colorHex} className="text-sm" />
+                      {colour.cells.map((cell) =>
+                        cell ? (
+                          <div key={cell.id} data-testid="batch-hpp-sku" className="flex items-center justify-between gap-2 text-sm">
+                            <span className="text-neutral-700">{sizeLabel(cell.size)}</span>
+                            <span className="flex items-center gap-2 tabular-nums">
+                              {formatRupiah(cell.unitCostAmount)}
+                              <HppBadge over={cell.unitCostAmount > batasHpp} />
+                            </span>
+                          </div>
+                        ) : null,
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </ProductPanel>
             );
           })}
         </div>
       )}
     </Card>
   );
+}
+
+function HppBadge({ over }: { over: boolean }) {
+  return <Badge variant={over ? "danger" : "success"}>{over ? "Di atas Batas HPP" : "Di bawah Batas HPP"}</Badge>;
 }
 
 function CostLineScope({ productId, productName }: { productId: string | null; productName: string | null }) {

@@ -931,6 +931,9 @@ export async function createDraft(input: CreateDraftInput, actorStaffUserId: str
         producedAt: input.producedAt,
         fabricYards: fabricYardsFor(fabricUsages, input.fabricYards),
         notes: input.notes ?? null,
+        // D30 (migration 0077): explicit, because the column DEFAULT stays 'planned' for the previous
+        // release's sake (expand/contract).
+        costingMethod: "delivered",
       })
       .returning();
     if (!batch) throw new Error("failed to insert production batch");

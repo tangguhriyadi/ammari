@@ -33,7 +33,9 @@ import {
   PRODUCT_HIGHLIGHT_KEYS,
   PRODUCT_SHIPPING_WEIGHT_MAX_GRAMS,
   PRODUCT_SHIPPING_WEIGHT_MIN_GRAMS,
+  PRODUCTION_BATCH_CLOSING_KINDS,
   PRODUCTION_BATCH_STATUSES,
+  PRODUCTION_COSTING_METHODS,
   PRODUCTION_RECEIPT_STATUSES,
   RAW_MATERIAL_MOVEMENT_REF_TYPES,
   RAW_MATERIAL_MOVEMENT_TYPES,
@@ -56,6 +58,8 @@ import {
   type ProductClosure,
   type ProductionBatchStatus,
   type ProductionReceiptStatus,
+  type ProductionCostingMethod,
+  type ProductionBatchClosingKind,
   type RawMaterialMovementRefType,
   type RawMaterialMovementType,
   type Size,
@@ -510,9 +514,17 @@ export const productionBatches = pgTable(
     reopenedAt: timestamp("reopened_at", { withTimezone: true, mode: "date" }),
     reopenedByStaffUserId: uuid("reopened_by_staff_user_id").references(() => staffUsers.id, { onDelete: "restrict" }),
     reopenReason: text("reopen_reason"),
+    // Migration 0077 (docs/plans/suppliers-goods-receipt.md §4.4, D30): `delivered` (every batch the
+    // new release creates — createDraft sets it explicitly — and every batch still open on
+    // 2026-12-09) or `planned` (every batch already received/closed then; its rules and journals
+    // never change). The DEFAULT stays 'planned' for one deploy (expand/contract): the previous
+    // release, which never names the column, keeps creating batches under its own rules. Never
+    // updated after creation. A new column, so the freeze trigger never sees it.
+    costingMethod: text("costing_method").$type<ProductionCostingMethod>().notNull().default("planned"),
     ...timestamps(),
   },
   (table) => [
+    check("production_batches_costing_method_check", checkIn(table.costingMethod, PRODUCTION_COSTING_METHODS)),
     index("production_batches_fabric_id_idx").on(table.fabricId),
     index("production_batches_status_idx").on(table.status),
     index("production_batches_receipt_status_idx").on(table.receiptStatus),
@@ -722,6 +734,84 @@ export const productionBatchCosts = pgTable(
   ],
 );
 
+// "Tutup batch" for a `delivered` batch and its reopen (migration 0077, docs/plans/
+// suppliers-goods-receipt.md §4.4, D30). Append-only (prevent_production_batch_closing_mutation): a
+// close fixes the final HPP and records, per batch line, the revaluation it made; a reopen (kind
+// 'reopen', reverses_closing_id = that close, same seq) records the amounts that undid it. They
+// strictly alternate per batch under the batch row lock; the unique keys are the backstop. The
+// journals (production_batch, batch id, close:<seq> / reopen:<seq>) are derived from these rows.
+export const productionBatchClosings = pgTable(
+  "production_batch_closings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    productionBatchId: uuid("production_batch_id")
+      .notNull()
+      .references(() => productionBatches.id, { onDelete: "restrict" }),
+    kind: text("kind").$type<ProductionBatchClosingKind>().notNull(),
+    // 1, 2, ... per batch: the n-th close and the reopen that reverses it share n.
+    seq: integer("seq").notNull(),
+    reversesClosingId: uuid("reverses_closing_id").references((): AnyPgColumn => productionBatchClosings.id, { onDelete: "restrict" }),
+    // The Jakarta day the adjustment is dated (the journal's source date).
+    closedOn: date("closed_on", { mode: "string" }).notNull(),
+    reason: text("reason"),
+    createdByStaffUserId: uuid("created_by_staff_user_id")
+      .notNull()
+      .references(() => staffUsers.id, { onDelete: "restrict" }),
+    ...createdAtOnly(),
+  },
+  (table) => [
+    unique("production_batch_closings_batch_kind_seq_key").on(table.productionBatchId, table.kind, table.seq),
+    // One reopen per close; doubles as the self-FK's RESTRICT index.
+    unique("production_batch_closings_reverses_closing_id_key").on(table.reversesClosingId),
+    index("production_batch_closings_created_by_staff_user_id_idx").on(table.createdByStaffUserId),
+    check("production_batch_closings_kind_check", checkIn(table.kind, PRODUCTION_BATCH_CLOSING_KINDS)),
+    check("production_batch_closings_seq_check", sql`${table.seq} > 0`),
+    check("production_batch_closings_reverses_pair_check", sql`(${table.kind} = 'reopen') = (${table.reversesClosingId} is not null)`),
+    check("production_batch_closings_reason_check", sql`${table.reason} is null or btrim(${table.reason}) <> ''`),
+  ],
+);
+
+// One row per batch line per closing (migration 0077). Amounts are signed rupiah: what the close
+// (or reopen) moved into each account for this line's delivered pcs (§4.4 table).
+export const productionBatchClosingLines = pgTable(
+  "production_batch_closing_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    closingId: uuid("closing_id")
+      .notNull()
+      .references(() => productionBatchClosings.id, { onDelete: "restrict" }),
+    productionBatchItemId: uuid("production_batch_item_id")
+      .notNull()
+      .references(() => productionBatchItems.id, { onDelete: "restrict" }),
+    sku: text("sku").notNull(),
+    provisionalUnitCost: bigint("provisional_unit_cost", { mode: "number" }).notNull(),
+    finalUnitCost: bigint("final_unit_cost", { mode: "number" }).notNull(),
+    deliveredQty: integer("delivered_qty").notNull(),
+    acceptedQty: integer("accepted_qty").notNull(),
+    inStockQty: integer("in_stock_qty").notNull(),
+    heldQty: integer("held_qty").notNull(),
+    releasedQty: integer("released_qty").notNull(),
+    /** 1-1504, via the stock_movements revaluation row. */
+    stockAmount: bigint("stock_amount", { mode: "number" }).notNull(),
+    /** 5-1101: units already sold. */
+    soldAmount: bigint("sold_amount", { mode: "number" }).notNull(),
+    /** 1-1506, via the defect_movements revaluation row. */
+    defectAmount: bigint("defect_amount", { mode: "number" }).notNull(),
+    /** 6-4103: defects already released. */
+    releasedAmount: bigint("released_amount", { mode: "number" }).notNull(),
+    ...createdAtOnly(),
+  },
+  (table) => [
+    unique("production_batch_closing_lines_closing_item_key").on(table.closingId, table.productionBatchItemId),
+    index("production_batch_closing_lines_production_batch_item_id_idx").on(table.productionBatchItemId),
+    check("production_batch_closing_lines_unit_cost_check", sql`${table.provisionalUnitCost} >= 0 and ${table.finalUnitCost} >= 0`),
+    check(
+      "production_batch_closing_lines_qty_check",
+      sql`${table.acceptedQty} >= 0 and ${table.inStockQty} >= 0 and ${table.inStockQty} <= ${table.acceptedQty} and ${table.heldQty} >= 0 and ${table.releasedQty} >= 0 and ${table.deliveredQty} = ${table.acceptedQty} + ${table.heldQty} + ${table.releasedQty}`,
+    ),
+  ],
+);
+
 // How many yards a batch takes from each colour bucket of its fabric — migration 0046,
 // docs/plans/fabric-colour-stock.md D6/A4. One row per SOURCE bucket: a colour of the batch's
 // fabric, or NULL for "Tanpa warna" (stock from before colours were tracked). Draft-editable
@@ -848,7 +938,16 @@ export const stockMovements = pgTable(
     uniqueIndex("stock_movements_type_ref_unique_idx")
       .on(table.type, table.refType, table.refId)
       .where(sql`${table.refType} in ('order_item', 'production_batch_item', 'goods_receipt_item')`),
-    check("stock_movements_qty_check", sql`${table.qty} <> 0`),
+    // Migration 0077 (D30): one revaluation row per SKU per batch closing.
+    uniqueIndex("stock_movements_revaluation_unique_idx")
+      .on(table.refId, table.sku)
+      .where(sql`${table.type} = 'revaluation'`),
+    // A revaluation (0077) is value only; every other movement moves quantity.
+    check("stock_movements_qty_check", sql`(${table.type} = 'revaluation') = (${table.qty} = 0)`),
+    check(
+      "stock_movements_revaluation_ref_check",
+      sql`(${table.type} = 'revaluation') = (${table.refType} = 'production_batch_closing') and (${table.type} <> 'revaluation' or ${table.refId} is not null)`,
+    ),
     check("stock_movements_type_check", checkIn(table.type, STOCK_MOVEMENT_TYPES)),
     check("stock_movements_ref_type_check", checkIn(table.refType, STOCK_MOVEMENT_REF_TYPES)),
     check("stock_movements_reason_check", checkIn(table.reason, STOCK_ADJUSTMENT_REASONS)),
@@ -1574,6 +1673,10 @@ export const defectMovements = pgTable(
     // Asia/Jakarta calendar date (the receipt's received_at for a 'reject'); a display/reporting
     // label only, the ledger's own order stays insertion order.
     occurredAt: date("occurred_at", { mode: "string" }).notNull(),
+    // Migration 0077 (D30): set exactly on a 'revaluation' row, the batch closing that wrote it.
+    productionBatchClosingId: uuid("production_batch_closing_id").references((): AnyPgColumn => productionBatchClosings.id, {
+      onDelete: "restrict",
+    }),
     reversesMovementId: uuid("reverses_movement_id").references((): AnyPgColumn => defectMovements.id, {
       onDelete: "restrict",
     }),
@@ -1654,7 +1757,15 @@ export const defectMovements = pgTable(
       sql`(${table.purchaseItemId} is null) <> (${table.productionBatchItemId} is null) and (${table.itemKind} = 'sku') = (${table.productionBatchItemId} is not null)`,
     ),
     check("defect_movements_type_check", checkIn(table.type, DEFECT_MOVEMENT_TYPES)),
-    check("defect_movements_qty_nonzero_check", sql`${table.qty} <> 0`),
+    // A revaluation (0077, D30) is value only, on a production batch line, naming its closing.
+    check("defect_movements_qty_nonzero_check", sql`(${table.type} = 'revaluation') = (${table.qty} = 0)`),
+    check(
+      "defect_movements_revaluation_closing_check",
+      sql`(${table.type} = 'revaluation') = (${table.productionBatchClosingId} is not null) and (${table.type} <> 'revaluation' or ${table.productionBatchItemId} is not null)`,
+    ),
+    uniqueIndex("defect_movements_revaluation_unique_idx")
+      .on(table.productionBatchClosingId, table.productionBatchItemId)
+      .where(sql`${table.type} = 'revaluation'`),
     check("defect_movements_reject_qty_check", sql`${table.type} <> 'reject' or ${table.qty} > 0`),
     check("defect_movements_outflow_qty_check", sql`${table.type} not in ('return_out', 'dispose') or ${table.qty} < 0`),
     check("defect_movements_whole_qty_check", sql`${table.itemKind} = 'fabric' or ${table.qty} = round(${table.qty})`),
