@@ -13,6 +13,7 @@ import { isUuid } from "@/lib/purchases/queries";
 import { toFabricUsageStock, type FabricUsageStock } from "@/lib/production/fabric-usage-stock";
 import { saveAccessoryOverride } from "@/lib/production/accessory-needs";
 import { closeBatchShort, postGoodsReceiptForBatch } from "@/lib/receipts/production";
+import { reopenClosedBatch } from "@/lib/production/closing";
 import { revalidateAdmin } from "@/lib/admin-revalidate";
 import { revalidateStorefrontForSkus, skusForBatchLines } from "@/lib/storefront-stock";
 
@@ -293,9 +294,11 @@ export async function receiveBatchAction(input: z.input<typeof receiveBatchSchem
   });
 }
 
+// The reason is required for a 'planned' batch (closeBatchShort checks it) and optional for one costed
+// on delivered pcs (D30), where closing is the batch's normal finish.
 const closeBatchSchema = z.object({
   batchId: z.string().uuid("Batch tidak ditemukan."),
-  reason: z.string().trim().min(1, "Alasan wajib diisi.").max(1000, "Alasan terlalu panjang."),
+  reason: z.string().trim().max(1000, "Alasan terlalu panjang.").default(""),
 });
 
 export async function closeBatchAction(input: z.input<typeof closeBatchSchema>): Promise<ActionResult> {
@@ -304,6 +307,24 @@ export async function closeBatchAction(input: z.input<typeof closeBatchSchema>):
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Input tidak valid." };
   return runAction(async () => {
     await closeBatchShort(parsed.data.batchId, parsed.data.reason, session.staffUser.id);
+    revalidateAdmin(...BATCH_STOCK_SECTIONS);
+    return undefined;
+  });
+}
+
+const reopenBatchSchema = z.object({
+  batchId: z.string().uuid("Batch tidak ditemukan."),
+  reason: z.string().trim().min(1, "Alasan wajib diisi.").max(1000, "Alasan terlalu panjang."),
+});
+
+/** "Batalkan penutupan" (D30, inventory.manage): reverse the final-HPP close of a batch costed on
+ * delivered pcs so it can take receipts again. */
+export async function reopenBatchAction(input: z.input<typeof reopenBatchSchema>): Promise<ActionResult> {
+  const session = await requirePermission("inventory.manage");
+  const parsed = reopenBatchSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Input tidak valid." };
+  return runAction(async () => {
+    await reopenClosedBatch(parsed.data.batchId, parsed.data.reason, session.staffUser.id);
     revalidateAdmin(...BATCH_STOCK_SECTIONS);
     return undefined;
   });

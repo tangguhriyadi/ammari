@@ -5,6 +5,7 @@ import {
   fabricColors,
   goodsReceiptItems,
   orders,
+  productionBatchClosings,
   productionBatchItems,
   products,
   productVariants,
@@ -216,7 +217,7 @@ export async function listStockLedger(
       createdAt: windowed.createdAt,
       createdByName: staffUsers.name,
       runningBalance: sql<number>`${windowed.totalStock} - ${windowed.cumFromNewest} + ${windowed.qty}`,
-      productionBatchId: sql<string | null>`coalesce(${productionBatchItems.productionBatchId}, ${receiptBatchItems.productionBatchId})`,
+      productionBatchId: sql<string | null>`coalesce(${productionBatchItems.productionBatchId}, ${receiptBatchItems.productionBatchId}, ${productionBatchClosings.productionBatchId})`,
     })
     .from(windowed)
     .leftJoin(staffUsers, eq(staffUsers.id, windowed.createdByStaffUserId))
@@ -237,6 +238,11 @@ export async function listStockLedger(
       sql`${goodsReceiptItems.id} = case when ${windowed.refType} = 'goods_receipt_item' then ${windowed.refId}::uuid end`,
     )
     .leftJoin(receiptBatchItems, eq(receiptBatchItems.id, goodsReceiptItems.productionBatchItemId))
+    // D30: a value-only revaluation row links to the batch whose close (or reopen) wrote it.
+    .leftJoin(
+      productionBatchClosings,
+      sql`${productionBatchClosings.id} = case when ${windowed.refType} = 'production_batch_closing' then ${windowed.refId}::uuid end`,
+    )
     .orderBy(desc(windowed.createdAt), desc(windowed.id))
     .limit(pagination.limit)
     .offset(pagination.offset);

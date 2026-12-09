@@ -77,6 +77,7 @@ export async function getLineDefectTotals(source: DefectSourceLine, db: Database
       rejectedValue: sql<string>`coalesce(sum(${defectMovements.valueAmount}) filter (where ${category} = 'reject'), 0)::bigint`,
       outQty: sql<string>`coalesce(-sum(${defectMovements.qty}) filter (where ${category} <> 'reject'), 0)`,
       outValue: sql<string>`coalesce(-sum(${defectMovements.valueAmount}) filter (where ${category} <> 'reject'), 0)::bigint`,
+      revalued: sql<boolean>`coalesce(bool_or(${defectMovements.type} = 'revaluation'), false)`,
     })
     .from(defectMovements)
     .leftJoin(reversed, eq(reversed.id, defectMovements.reversesMovementId))
@@ -86,6 +87,7 @@ export async function getLineDefectTotals(source: DefectSourceLine, db: Database
     rejectedValue: Number(row?.rejectedValue ?? 0),
     outQty: Number(row?.outQty ?? 0),
     outValue: Number(row?.outValue ?? 0),
+    ...(row?.revalued === true ? { revalued: true } : {}),
   };
 }
 
@@ -134,6 +136,9 @@ export interface LineDefectDispositions {
   returned: number;
   /** Net released by lelang/hibah/dibuang ("Dilepas"). */
   released: number;
+  /** Value still held from this line (Σ value of its rows). Cost data: never shown without
+   * finance.view_profit; read by the D-30 batch close. */
+  heldValue: number;
 }
 
 /** Per source line, for the document line tables. A reversal is attributed to the type of the row
@@ -152,13 +157,14 @@ async function dispositionsByLine(
       held: sql<string>`sum(${defectMovements.qty})`,
       returned: sql<string>`coalesce(sum(-${defectMovements.qty}) filter (where ${category} = 'return_out'), 0)`,
       released: sql<string>`coalesce(sum(-${defectMovements.qty}) filter (where ${category} = 'dispose'), 0)`,
+      heldValue: sql<string>`sum(${defectMovements.valueAmount})::bigint`,
     })
     .from(defectMovements)
     .leftJoin(reversed, eq(reversed.id, defectMovements.reversesMovementId))
     .where(inArray(column, [...lineIds]))
     .groupBy(column);
   return new Map(
-    rows.map((row) => [row.lineId!, { held: Number(row.held), returned: Number(row.returned), released: Number(row.released) }]),
+    rows.map((row) => [row.lineId!, { held: Number(row.held), returned: Number(row.returned), released: Number(row.released), heldValue: Number(row.heldValue) }]),
   );
 }
 

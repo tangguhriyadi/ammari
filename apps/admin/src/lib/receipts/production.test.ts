@@ -46,6 +46,10 @@ async function postedBatch(tx: TestDatabase) {
     tx,
   );
   await postBatch(draft.id, staff.id, tx);
+  // These tests pin the planned-pcs rules (D17 over-receipt refusal, D19 short-close, frozen HPP),
+  // which still hold for a 'planned' batch; D30's 'delivered' batches are covered in
+  // lib/production/closing.test.ts.
+  await tx.update(productionBatches).set({ costingMethod: "planned" }).where(eq(productionBatches.id, draft.id));
   const lines = await tx.select().from(productionBatchItems).where(eq(productionBatchItems.productionBatchId, draft.id));
   const lineA = lines.find((line) => line.sku === variantA.sku)!;
   const lineB = lines.find((line) => line.sku === variantB.sku)!;

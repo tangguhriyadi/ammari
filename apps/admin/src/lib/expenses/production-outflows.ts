@@ -4,6 +4,7 @@ import { resolvePagination, type Pagination } from "@ammari/ui/lib";
 import { productionBatchCosts, productionBatches, purchaseItems, purchases, supplierPayments, type PurchaseItemType } from "@ammari/db/schema";
 import { defaultDb, type Database } from "@/lib/db";
 import { purchaseLineTagihanSql } from "@/lib/supplier-payments/purchase-tagihan-sql";
+import { billedLines } from "@/lib/supplier-payments/batch-payments";
 import { monthRange } from "./figures";
 import {
   batchItemLabel,
@@ -207,7 +208,10 @@ async function loadTargetDetails(purchaseIds: readonly string[], batchIds: reado
           .where(inArray(purchaseItems.purchaseId, [...purchaseIds]))
       : Promise.resolve([]),
     batchIds.length > 0
-      ? db.select({ id: productionBatches.id, status: productionBatches.status }).from(productionBatches).where(inArray(productionBatches.id, [...batchIds]))
+      ? db
+          .select({ id: productionBatches.id, status: productionBatches.status, costingMethod: productionBatches.costingMethod, receiptStatus: productionBatches.receiptStatus })
+          .from(productionBatches)
+          .where(inArray(productionBatches.id, [...batchIds]))
       : Promise.resolve([]),
     batchIds.length > 0
       ? db
@@ -217,6 +221,9 @@ async function loadTargetDetails(purchaseIds: readonly string[], batchIds: reado
             supplierName: productionBatchCosts.supplierName,
             componentName: productionBatchCosts.componentName,
             total: productionBatchCosts.total,
+            costType: productionBatchCosts.costType,
+            unitPrice: productionBatchCosts.unitPrice,
+            productId: productionBatchCosts.productId,
           })
           .from(productionBatchCosts)
           .where(inArray(productionBatchCosts.productionBatchId, [...batchIds]))
@@ -242,10 +249,16 @@ async function loadTargetDetails(purchaseIds: readonly string[], batchIds: reado
     purchaseTagihan.set(line.purchaseId, toAmount((purchaseTagihan.get(line.purchaseId) ?? 0) + toAmount(line.tagihan)));
   }
 
-  const batches: TargetDetails["batches"] = new Map(batchRows.map((row) => [row.id, { status: row.status, lines: [] }]));
-  for (const line of costLines) {
-    batches.get(line.productionBatchId)?.lines.push({ supplierId: line.supplierId, supplierName: line.supplierName, componentName: line.componentName, total: line.total });
-  }
+  // D30: a 'delivered' batch's per-pcs lines are billed on delivered pcs, exactly as the batch page
+  // bills them (billedLines; one read per such batch on the page).
+  const batches: TargetDetails["batches"] = new Map();
+  await Promise.all(
+    batchRows.map(async (row) => {
+      const own = costLines.filter((line) => line.productionBatchId === row.id);
+      const billed = await billedLines(row, own, db);
+      batches.set(row.id, { status: row.status, lines: billed.map((line) => ({ supplierId: line.supplierId, supplierName: line.supplierName, componentName: line.componentName, total: line.total })) });
+    }),
+  );
 
   return { ordinals, paid, purchaseItemTypes, purchaseTagihan, batches };
 }

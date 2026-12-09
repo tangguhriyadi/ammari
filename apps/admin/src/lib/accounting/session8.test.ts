@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { PRODUCTION_CHAIN_RULE_VERSION, supplierPaymentPaidOutcome } from "@ammari/accounting";
 import { loadSupplierPaymentSnapshots, runPosting, type Database as LedgerDatabase, type PostingSource } from "@ammari/accounting/runner";
-import { costComponents, defectMovements, journalEntries, journalLines, postingIssues, productionBatchItems, stockMovements, suppliers } from "@ammari/db/schema";
+import { costComponents, defectMovements, journalEntries, journalLines, postingIssues, productionBatches, productionBatchItems, stockMovements, suppliers } from "@ammari/db/schema";
 import { insertProductVariant, insertStaffUser, insertVariantForProduct } from "@ammari/db/test-fixtures";
 import { withRollback, withTriggerDisabled, type TestTx } from "@ammari/db/test-utils";
 import { disposeDefects, returnDefectsToSupplier, reverseDefectMovement } from "@/lib/defects/dispositions";
@@ -98,6 +98,10 @@ async function hauraBatch(tx: TestTx, postedOn = "2026-12-02") {
     tx,
   );
   await postBatch(draft.id, staff.id, tx);
+  // Session 8 pins the planned-pcs rules (R1 accrues every line, R3 short-close loss), which still
+  // hold for a 'planned' batch (every batch finished before D30, 2026-12-09); 'delivered' batches are
+  // covered in lib/production/closing.test.ts.
+  await tx.update(productionBatches).set({ costingMethod: "planned" }).where(eq(productionBatches.id, draft.id));
   const lines = await tx.select().from(productionBatchItems).where(eq(productionBatchItems.productionBatchId, draft.id));
   const lineM = lines.find((line) => line.sku === variantM.sku)!;
   const lineL = lines.find((line) => line.sku === variantL.sku)!;
@@ -156,7 +160,9 @@ describe("Session 8 through the real production write paths", () => {
       const first = await postAll(tx);
       expect(first.failedCount).toBe(0);
       const [r1] = await activeJournal(tx, "production_batch", batch.id, "posted");
-      expect(r1).toMatchObject({ entryDate: "2026-12-02", ruleVersion: PRODUCTION_CHAIN_RULE_VERSION });
+      // A 'planned' batch's journals keep version 3 (D30 changed nothing for them).
+      expect(PRODUCTION_CHAIN_RULE_VERSION).toBe(4);
+      expect(r1).toMatchObject({ entryDate: "2026-12-02", ruleVersion: 3 });
       expect(r1!.sides).toEqual([`Dr 1-1503 ${TOTAL}`, `Cr 1-1501 ${FABRIC}`, `Cr 2-1102 ${24 * JAHIT_PER_PCS}`, `Cr 2-1103 ${FINISHING}`]);
       expect(ROUNDING).toBe(13);
       // Still in production: no WIP close yet.
@@ -302,7 +308,7 @@ describe("Session 8 through the real production write paths", () => {
       expect(history.map((entry) => [entry.kind, entry.ruleVersion])).toEqual([
         ["system", 1],
         ["reversal", 1],
-        ["system", PRODUCTION_CHAIN_RULE_VERSION],
+        ["system", 3],
       ]);
       // v3 (books-from-october.md §4.2): the cash side follows "Dibayar dari" (Dana pribadi pemilik →
       // 3-1001 Modal pemilik), not the method.

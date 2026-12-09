@@ -9,7 +9,8 @@ import type { LineDefectTotals } from "@/lib/defects/valuation";
 import { DefectHistory } from "../../purchases/_components/defect-history";
 import { DisposeDefectsButton, ReturnDefectsButton } from "../../purchases/_components/defect-actions";
 import { ReverseReceiptButton } from "../../purchases/_components/reverse-receipt-button";
-import { CloseBatchButton } from "./close-batch-button";
+import { CloseBatchButton, ReopenBatchButton, type CloseBatchPreview } from "./close-batch-button";
+import { planDifferenceLabel } from "@/lib/production/plan-difference";
 import { ReceiptStatusBadge } from "./receipt-status-badge";
 
 function sizeLabel(size: string): string {
@@ -34,8 +35,11 @@ export function BatchOutputSection({
   canReceive,
   canManage,
   lineTotals,
+  closePreview = null,
 }: {
   batchId: string;
+  /** D30: the close dialog's adjustment preview; only for finance.view_profit. */
+  closePreview?: CloseBatchPreview | null;
   summary: BatchReceiptSummary;
   receipts: BatchReceiptRow[];
   /** Already stripped of cost for a session without finance.view_profit. */
@@ -48,9 +52,11 @@ export function BatchOutputSection({
    * without finance.view_profit. */
   lineTotals: ReadonlyMap<string, LineDefectTotals>;
 }) {
-  const isOpen = isOpenBatchReceiptStatus(summary.receiptStatus);
+  // D30: a batch costed on delivered pcs takes receipts (any quantity) until "Tutup batch".
+  const deliveredCosting = summary.costingMethod === "delivered";
+  const isOpen = deliveredCosting ? summary.acceptsReceipts : isOpenBatchReceiptStatus(summary.receiptStatus);
   // Open but fully settled (some of it as defects): nothing left to receive, only to close.
-  const hasOutstanding = summary.lines.some((line) => line.outstanding > 0);
+  const hasOutstanding = deliveredCosting || summary.lines.some((line) => line.outstanding > 0);
   const outstandingPcs = summary.lines.reduce((sum, line) => sum + Math.max(0, line.outstanding), 0);
 
   return (
@@ -84,6 +90,12 @@ export function BatchOutputSection({
         </div>
       )}
 
+      {isOpen && deliveredCosting && (
+        <p className="text-base text-neutral-700" data-testid="delivered-costing-note">
+          Penjahit boleh menyetor lebih atau kurang dari rencana. Tutup batch setelah semua hasil datang: HPP akhir dihitung dari jumlah yang datang.
+        </p>
+      )}
+
       {isOpen && !hasOutstanding && (
         <p className="text-base text-neutral-700">Semua sisa sudah diterima atau dicatat cacat. Barang cacat bisa dikembalikan ke penjahit untuk diperbaiki atau dilepas. Tutup batch jika tidak ada lagi yang ditunggu.</p>
       )}
@@ -95,12 +107,19 @@ export function BatchOutputSection({
               <Button>Terima hasil</Button>
             </Link>
           )}
-          {canManage && <CloseBatchButton batchId={batchId} outstandingPcs={outstandingPcs} />}
+          {canManage && <CloseBatchButton batchId={batchId} outstandingPcs={outstandingPcs} deliveredCosting={deliveredCosting} preview={closePreview} />}
+        </div>
+      )}
+
+      {deliveredCosting && summary.receiptStatus === "closed" && canManage && (
+        <div className="flex flex-wrap gap-2">
+          <ReopenBatchButton batchId={batchId} />
         </div>
       )}
 
       <OutputLines
         lines={summary.lines}
+        deliveredCosting={deliveredCosting}
         actions={
           canManage
             ? (line) =>
@@ -144,7 +163,9 @@ export function BatchOutputSection({
 
 /** Rencana / Diterima / Cacat / Ditukar / Dilepas / Sisa. "Cacat" is what is STILL held in defect
  * stock (it shrinks after a return or a release). */
-function OutputLines({ lines, actions }: { lines: BatchReceiptLine[]; actions?: (line: BatchReceiptLine) => ReactNode }) {
+/** D30: a batch costed on delivered pcs shows "Datang" (good + defect − returned) and how it compares
+ * with the plan as information, instead of "Sisa". */
+function OutputLines({ lines, actions, deliveredCosting = false }: { lines: BatchReceiptLine[]; actions?: (line: BatchReceiptLine) => ReactNode; deliveredCosting?: boolean }) {
   const showActions = actions !== undefined && lines.some((line) => line.defectHeld > 0);
   const hasDefects = lines.some((line) => line.rejected !== 0);
   return (
@@ -161,8 +182,9 @@ function OutputLines({ lines, actions }: { lines: BatchReceiptLine[]; actions?: 
                 <QtyCell label="Cacat" value={line.defectHeld} />
                 <QtyCell label="Ditukar" value={line.returned} />
                 <QtyCell label="Dilepas" value={line.released} />
-                <QtyCell label="Sisa" value={line.outstanding} />
+                {deliveredCosting ? <QtyCell label="Datang" value={line.delivered} /> : <QtyCell label="Sisa" value={line.outstanding} />}
               </dl>
+              {deliveredCosting && <PlanInfo planned={line.planned} delivered={line.delivered} />}
               {actions?.(line)}
             </Card>
           </li>
@@ -177,7 +199,7 @@ function OutputLines({ lines, actions }: { lines: BatchReceiptLine[]; actions?: 
           <Th>Cacat</Th>
           <Th>Ditukar</Th>
           <Th>Dilepas</Th>
-          <Th>Sisa</Th>
+          {deliveredCosting ? <Th>Datang</Th> : <Th>Sisa</Th>}
           {showActions && <Th>Barang cacat</Th>}
         </TableHead>
         <tbody>
@@ -190,7 +212,14 @@ function OutputLines({ lines, actions }: { lines: BatchReceiptLine[]; actions?: 
               <Td className="tabular-nums text-neutral-700">{line.defectHeld} pcs</Td>
               <Td className="tabular-nums text-neutral-700">{line.returned} pcs</Td>
               <Td className="tabular-nums text-neutral-700">{line.released} pcs</Td>
-              <Td className="tabular-nums text-neutral-700">{line.outstanding} pcs</Td>
+              {deliveredCosting ? (
+                <Td className="tabular-nums text-neutral-700">
+                  {line.delivered} pcs
+                  <PlanInfo planned={line.planned} delivered={line.delivered} />
+                </Td>
+              ) : (
+                <Td className="tabular-nums text-neutral-700">{line.outstanding} pcs</Td>
+              )}
               {showActions && <Td>{actions?.(line)}</Td>}
             </Tr>
           ))}
@@ -202,6 +231,16 @@ function OutputLines({ lines, actions }: { lines: BatchReceiptLine[]; actions?: 
         </p>
       )}
     </>
+  );
+}
+
+function PlanInfo({ planned, delivered }: { planned: number; delivered: number }) {
+  const label = planDifferenceLabel(planned, delivered);
+  if (label === null) return null;
+  return (
+    <span data-testid="output-plan-info" className="block text-sm text-neutral-600">
+      {label}
+    </span>
   );
 }
 

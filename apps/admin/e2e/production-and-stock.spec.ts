@@ -129,7 +129,8 @@ test("a staffer purchases fabric and an accessory, sets a recipe, creates a draf
   // The line's own supplier (the override, not the component's default) is snapshotted onto it.
   await expect(page.getByText(`Supplier: ${overrideName}`)).toBeVisible();
   await expect(page.getByText(`Supplier: ${tailorName}`)).toHaveCount(0);
-  await expect(page.getByText("HPP/pcs")).toBeVisible();
+  // D30: the posted HPP is provisional until the batch is closed.
+  await expect(page.getByText("HPP sementara/pcs")).toBeVisible();
   // "Rp 204.000" appears twice (the HPP/pcs figure itself, and again next to its Batas HPP
   // badge below) — .first() is enough to confirm the value renders at all.
   await expect(page.getByText("Rp 204.000").first()).toBeVisible();
@@ -161,10 +162,11 @@ test("a staffer purchases fabric and an accessory, sets a recipe, creates a draf
   await expect(page).toHaveURL(/\/receive$/);
   const outputInput = page.getByLabel(`${productName} · Sage · M`);
   await expect(outputInput).toHaveValue("5"); // prefilled with what is left
-  await expect(page.getByText("Rencana 5 · Diterima 0 · Sisa 5 pcs")).toBeVisible();
-  // Over-receipt is blocked before it reaches the server, with a clear message.
+  await expect(page.getByText("Rencana 5 · Diterima 0 pcs")).toBeVisible();
+  // D30: more than planned is allowed; the form says so as information, never as an error.
   await outputInput.fill("6");
-  await expect(page.getByText("Melebihi sisa batch (5 pcs).")).toBeVisible();
+  await expect(page.getByTestId("receive-plan-info")).toHaveText("Setelah penerimaan ini: lebih 1 pcs dari rencana.");
+  await expect(page.getByText(/Melebihi/)).toHaveCount(0);
   await outputInput.fill("2");
   await page.getByRole("button", { name: "Simpan penerimaan" }).click();
   await expect(page).toHaveURL(batchUrl, { timeout: 15_000 });
@@ -270,7 +272,7 @@ test("an inactive supplier still shows on the cost component that defaults to it
   await expect(page.locator("#extra-cost-supplier-0 option").filter({ hasText: supplierName })).toHaveCount(0);
 });
 
-test("a batch whose remaining output will never arrive is short-closed with a reason: stock keeps what was received, HPP stays, the unabsorbed value shows", async ({
+test("a batch closed after 1 of 4 pcs arrived: the final HPP is the whole cost over the 1 pc (D30), stock keeps what was received, no unabsorbed value", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -309,13 +311,13 @@ test("a batch whose remaining output will never arrive is short-closed with a re
   await expect(page).toHaveURL(batchUrl, { timeout: 15_000 });
   await expect(page.getByText("Diterima sebagian", { exact: true })).toBeVisible();
 
-  // Close it: a reason is required.
+  // Close it (D30, docs/plans/suppliers-goods-receipt.md §4.4): the dialog shows the final HPP (the
+  // whole Rp 200.000 over the 1 pc that came) before confirming; the note is optional.
   await page.getByRole("button", { name: "Tutup batch" }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("Sisa 3 pcs yang belum diterima tidak akan ditunggu lagi.", { exact: false })).toBeVisible();
-  await dialog.getByRole("button", { name: "Tutup batch" }).click();
-  await expect(dialog.getByRole("alert")).toHaveText("Alasan wajib diisi.");
-  await dialog.getByLabel("Alasan").fill("Sisa kain rusak saat dijahit");
+  await expect(dialog.getByTestId("close-preview-hpp")).toContainText("Rp 200.000/pcs");
+  await expect(dialog.getByTestId("close-preview-hpp")).toContainText("sementara Rp 50.000/pcs");
+  await dialog.getByLabel("Catatan").fill("Sisa kain rusak saat dijahit");
   await dialog.getByRole("button", { name: "Tutup batch" }).click();
   await expect(page.getByRole("status")).toContainText("Batch ditutup");
   await expect(page.getByText("Ditutup", { exact: true }).first()).toBeVisible();
@@ -323,11 +325,10 @@ test("a batch whose remaining output will never arrive is short-closed with a re
   await expect(page.getByRole("link", { name: "Terima hasil" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Tutup batch" })).toHaveCount(0);
 
-  // HPP/pcs is unchanged; the 3 pcs that never arrived show as unabsorbed value (3 × 50.000).
-  await expect(page.getByText("HPP/pcs")).toBeVisible();
-  await expect(page.getByText("Rp 50.000").first()).toBeVisible();
-  await expect(page.getByText("Nilai belum terserap", { exact: true })).toBeVisible();
-  await expect(page.getByText("Rp 150.000")).toBeVisible();
+  // The posted HPP was provisional; the final one is fixed, and nothing is "unabsorbed" any more.
+  await expect(page.getByText("HPP sementara/pcs")).toBeVisible();
+  await expect(page.getByTestId("batch-final-hpp")).toContainText("Rp 200.000/pcs");
+  await expect(page.getByText("Nilai belum terserap", { exact: true })).toHaveCount(0);
 
   // Stock keeps exactly what was received, and the count page no longer warns about the batch.
   await page.goto(`/stock/${sku}`);

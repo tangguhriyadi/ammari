@@ -163,7 +163,9 @@ test.describe("Barang cacat: ditolak saat penerimaan", () => {
     const line = page.getByTestId("receive-line").filter({ hasText: variantLabel });
     await line.getByLabel(variantLabel).fill("4");
     await line.getByLabel("Ditolak (cacat)").fill("1");
-    await expect(line.getByText("Diterima ditambah ditolak melebihi sisa batch (4 pcs).")).toBeVisible();
+    // D30: more than planned is information, never an error.
+    await expect(line.getByTestId("receive-plan-info")).toHaveText("Setelah penerimaan ini: lebih 1 pcs dari rencana.");
+    await expect(line.getByText(/melebihi/)).toHaveCount(0);
     await line.getByLabel(variantLabel).fill("2");
     await page.getByRole("button", { name: "Simpan penerimaan" }).click();
     await expect(page).toHaveURL(batchUrl, { timeout: 15_000 });
@@ -171,7 +173,8 @@ test.describe("Barang cacat: ditolak saat penerimaan", () => {
     const output = page.getByRole("region", { name: "Hasil produksi" });
     await expect(output.getByText("Diterima sebagian", { exact: true })).toBeVisible();
     await expect(output.getByTestId("output-line")).toContainText("Cacat1 pcs");
-    await expect(output.getByTestId("output-line")).toContainText("Sisa1 pcs");
+    await expect(output.getByTestId("output-line")).toContainText("Datang3 pcs");
+    await expect(output.getByTestId("output-line")).toContainText("kurang 1 pcs");
     await expect(output.getByTestId("defect-row")).toContainText("Ditolak saat diterima");
     await expect(output.getByTestId("defect-row")).toContainText("1 pcs");
     await expect(output.getByTestId("defect-row")).toContainText("Nilai Rp 50.000");
@@ -184,7 +187,7 @@ test.describe("Barang cacat: ditolak saat penerimaan", () => {
       "1 pcs",
       "0 pcs",
       "0 pcs",
-      "1 pcs",
+      "3 pcskurang 1 pcs",
       /^Kembalikan ke penjahit/,
     ]);
     await setLayout(page, MOBILE);
@@ -209,13 +212,14 @@ test.describe("Barang cacat: ditolak saat penerimaan", () => {
     await page.goto(batchUrl);
     await page.getByRole("link", { name: "Terima hasil" }).click();
     const lastLine = page.getByTestId("receive-line").filter({ hasText: variantLabel });
-    await expect(lastLine.getByText("Rencana 4 · Diterima 2 · Cacat 1 · Sisa 1 pcs")).toBeVisible();
+    await expect(lastLine.getByText("Rencana 4 · Diterima 2 · Cacat 1 pcs")).toBeVisible();
     await lastLine.getByLabel(variantLabel).fill("0");
     await lastLine.getByLabel("Ditolak (cacat)").fill("1");
     await page.getByRole("button", { name: "Simpan penerimaan" }).click();
     await expect(page).toHaveURL(batchUrl, { timeout: 15_000 });
     await expect(output.getByText("Diterima sebagian", { exact: true })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Terima hasil" })).toHaveCount(0);
+    // D30: nothing is "left" to cap a batch costed on delivered pcs; it takes receipts until closed.
+    await expect(page.getByRole("link", { name: "Terima hasil" })).toBeVisible();
     await expect(output.getByTestId("defect-row")).toHaveCount(2);
 
     // The Cacat tab, both layouts: 2 pcs at Rp 50.000 each; still only 2 sellable.

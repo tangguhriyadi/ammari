@@ -141,8 +141,8 @@ async function insertTikTokPayout(tx: TestTx, paymentId: string, paidTime: strin
 }
 
 describe("S4 rule versions", () => {
-  test("E1/E2 v2, purchase_chain v3, production_chain v3, legacy_raw_purchase v1, sales v2, TikTok payout v2", () => {
-    expect([EXPENSE_RULE_VERSION, PURCHASE_CHAIN_RULE_VERSION, PRODUCTION_CHAIN_RULE_VERSION, LEGACY_PURCHASE_RULE_VERSION, SALES_RULE_VERSION, TIKTOK_PAYOUT_RULE_VERSION]).toEqual([2, 3, 3, 1, 2, 2]);
+  test("E1/E2 v2, purchase_chain v3, production_chain v4 (D-30; 'planned' batches keep 3), legacy_raw_purchase v1, sales v2, TikTok payout v2", () => {
+    expect([EXPENSE_RULE_VERSION, PURCHASE_CHAIN_RULE_VERSION, PRODUCTION_CHAIN_RULE_VERSION, LEGACY_PURCHASE_RULE_VERSION, SALES_RULE_VERSION, TIKTOK_PAYOUT_RULE_VERSION]).toEqual([2, 3, 4, 1, 2, 2]);
   });
 });
 

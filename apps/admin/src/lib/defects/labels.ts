@@ -9,6 +9,7 @@ export const DEFECT_MOVEMENT_TYPE_LABELS: Record<DefectMovementType, string> = {
   return_out: "Dikembalikan untuk ditukar",
   dispose: "Dilepas",
   reversal: "Pembatalan",
+  revaluation: "Penyesuaian HPP akhir",
 };
 
 /** D24 + D29. Hibah and Dibuang/Dimusnahkan are both Rp 0 but always shown separately: a donation

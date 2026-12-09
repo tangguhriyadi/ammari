@@ -22,6 +22,8 @@ import { BatchPaymentSection, DraftPaymentNotice } from "../_components/batch-pa
 import { PaymentStatusBadge } from "@/components/supplier-payments/payment-status-badge";
 import { listClosedMonths } from "@/lib/paid-from/closed-months";
 import { getBatchPaymentSummary, listBatchPayments } from "@/lib/supplier-payments/batch-payments";
+import { getClosePreview } from "@/lib/production/closing";
+import type { CloseBatchPreview } from "../_components/close-batch-button";
 
 export default async function ProductionBatchDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await requirePermission("production.manage");
@@ -78,6 +80,10 @@ async function PostedView({
   const lineTotals = new Map<string, LineDefectTotals>(
     await Promise.all(heldLineIds.map(async (id) => [id, await getLineDefectTotals({ productionBatchItemId: id })] as const)),
   );
+  // D30: the close dialog's adjustment preview, cost data, so only for finance.view_profit (and
+  // only queried when the close button can show).
+  const closePreview: CloseBatchPreview | null =
+    canManage && canViewProfit && summary.costingMethod === "delivered" && summary.acceptsReceipts ? toClosePreview(await getClosePreview(batch.id), batch.lines) : null;
 
   return (
     <>
@@ -97,6 +103,7 @@ async function PostedView({
           canReceive={permissionKeys.includes("inventory.receive")}
           canManage={canManage}
           lineTotals={lineTotals}
+          closePreview={closePreview}
         />
       </div>
       {canViewProfit && (
@@ -179,4 +186,28 @@ async function DraftView({
       {canViewProfit && <DraftPaymentNotice />}
     </>
   );
+}
+
+function toClosePreview(
+  preview: Awaited<ReturnType<typeof getClosePreview>>,
+  lines: readonly { id: string; productId: string; productName: string; unitCostAmount: number }[],
+): CloseBatchPreview | null {
+  if (!preview) return null;
+  const products = new Map<string, CloseBatchPreview["products"][number]>();
+  for (const line of lines) {
+    const final = preview.finalByProduct.get(line.productId);
+    if (final === undefined || products.has(line.productId)) continue;
+    products.set(line.productId, { name: line.productName, provisionalUnitCost: line.unitCostAmount, finalUnitCost: final });
+  }
+  const previewLines = preview.lines;
+  const sum = (pick: (line: (typeof previewLines)[number]) => number) => previewLines.reduce((total, line) => total + pick(line), 0);
+  return {
+    deliveredPcs: preview.deliveredPcs,
+    products: [...products.values()],
+    stockAmount: sum((line) => line.stockAmount),
+    defectAmount: sum((line) => line.defectAmount),
+    soldAmount: sum((line) => line.soldAmount),
+    releasedAmount: sum((line) => line.releasedAmount),
+    residual: preview.residual,
+  };
 }

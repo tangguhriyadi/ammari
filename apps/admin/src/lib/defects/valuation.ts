@@ -21,8 +21,13 @@ export interface LineDefectTotals {
   /** Net qty that left the line: 'return_out'/'dispose' rows plus their reversals, as a positive
    * number. */
   outQty: number;
-  /** Net value of those rows, as a positive number. */
+  /** Net value of those rows, as a positive number. A 'revaluation' row (D-30, qty 0) counts here
+   * with its own sign, so rejectedValue − outValue is always the value the line holds. */
   outValue: number;
+  /** The line has a 'revaluation' row (a production batch close or reopen, D-30): its held value no
+   * longer sits on the cumulative target of its rejects, so outflows are valued proportionally to
+   * what it holds instead. Absent = false. */
+  revalued?: boolean;
 }
 
 /** The value (positive: what leaves the defect ledger; the row stores its negation) of an outflow
@@ -43,6 +48,11 @@ export function lineOutflowValue(totals: LineDefectTotals, qty: number): number 
   if (now > held) throw new Error("outflow exceeds the line's held defect quantity");
   const heldValue = totals.rejectedValue - totals.outValue;
   if (now === held) return heldValue;
+  if (totals.revalued) {
+    // D-30: held value × q / held, half up, in integers; the outflow that empties the line takes the rest.
+    const proportional = (2n * BigInt(Math.max(heldValue, 0)) * now + held) / (2n * held);
+    return Math.min(Number(proportional), Math.max(heldValue, 0));
+  }
   const target = cumulativeValue(totals.rejectedValue, rejected, out + now) - totals.outValue;
   return Math.min(Math.max(target, 0), Math.max(heldValue, 0));
 }

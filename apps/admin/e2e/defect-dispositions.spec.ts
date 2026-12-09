@@ -144,7 +144,8 @@ test.describe("Barang cacat: tukar dan pelepasan", () => {
     const output = page.getByRole("region", { name: "Hasil produksi" });
     await page.getByRole("button", { name: "Tutup batch" }).click();
     const closeDialog = page.getByRole("dialog", { name: "Tutup batch ini?" });
-    await closeDialog.getByLabel("Alasan").fill("Yang cacat dibiarkan dulu");
+    // D30: the close note is optional for a batch costed on delivered pcs.
+    await closeDialog.getByLabel("Catatan").fill("Yang cacat dibiarkan dulu");
     await closeDialog.getByRole("button", { name: "Tutup batch" }).click();
     await expect(output.getByText("Ditutup", { exact: true }).first()).toBeVisible({ timeout: 15_000 });
 
@@ -165,9 +166,11 @@ test.describe("Barang cacat: tukar dan pelepasan", () => {
         const card = output.getByTestId("output-line");
         await expect(card).toContainText("Cacat0 pcs");
         await expect(card).toContainText("Ditukar1 pcs");
-        await expect(card).toContainText("Sisa1 pcs");
+        // D30: "Datang" (3 good + 1 defect − 1 returned) and the plan difference as info.
+        await expect(card).toContainText("Datang3 pcs");
+        await expect(card).toContainText("kurang 1 pcs");
       } else {
-        await expect(output.getByTestId("output-row").getByRole("cell")).toHaveText([variantLabel, sku, "4 pcs", "3 pcs", "0 pcs", "1 pcs", "0 pcs", "1 pcs"]);
+        await expect(output.getByTestId("output-row").getByRole("cell")).toHaveText([variantLabel, sku, "4 pcs", "3 pcs", "0 pcs", "1 pcs", "0 pcs", "3 pcskurang 1 pcs"]);
       }
     }
 

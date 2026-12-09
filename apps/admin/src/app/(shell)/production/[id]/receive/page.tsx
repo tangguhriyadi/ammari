@@ -3,7 +3,6 @@ import { PageHeader, Breadcrumb } from "@ammari/ui";
 import { requireAllPermissions } from "@/lib/auth/require-all-permissions";
 import { isUuid } from "@/lib/purchases/queries";
 import { getBatchDetail } from "@/lib/production/queries";
-import { isOpenBatchReceiptStatus } from "@/lib/production/receipt-status";
 import { getBatchReceiptSummary } from "@/lib/receipts/production";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
 import { ReceiveForm } from "../../../purchases/_components/receive-form";
@@ -23,9 +22,11 @@ export default async function ReceiveBatchOutputPage({ params }: { params: Promi
   const summary = await getBatchReceiptSummary(id);
   if (!summary) notFound();
   // The summary's effective status, not the stored one — see BatchReceiptSummary.receiptStatus.
-  if (!isOpenBatchReceiptStatus(summary.receiptStatus)) redirect(`/production/${id}`);
-  // Open but nothing left to receive: every line is fully settled, some of it as defects (S5).
-  const openLines = summary.lines.filter((line) => line.outstanding > 0);
+  if (!summary.acceptsReceipts) redirect(`/production/${id}`);
+  // D30: a batch costed on delivered pcs takes any quantity on any line until it is closed.
+  const noCap = summary.costingMethod === "delivered";
+  // 'planned' batches: open but nothing left to receive means every line is settled (S5).
+  const openLines = noCap ? summary.lines : summary.lines.filter((line) => line.outstanding > 0);
   if (openLines.length === 0) redirect(`/production/${id}`);
 
   return (
@@ -44,6 +45,8 @@ export default async function ReceiveBatchOutputPage({ params }: { params: Promi
           planned: line.planned,
           received: line.received,
           rejected: line.rejected,
+          noCap,
+          delivered: line.delivered,
         }))}
       />
     </>
