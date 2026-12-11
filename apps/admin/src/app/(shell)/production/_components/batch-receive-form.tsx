@@ -46,9 +46,8 @@ export function BatchReceiveForm({ batchId, receiverName, lines, noCap }: { batc
   const [receivedAt, setReceivedAt] = useState(today);
   const [receivedByName, setReceivedByName] = useState("");
   const [note, setNote] = useState("");
-  // Prefilled with what is left on each SKU: the common case is "everything arrived".
-  const [good, setGood] = useState<Record<string, string>>(() => Object.fromEntries(lines.map((line) => [line.id, String(left(line))])));
-  // Defective pcs are the exception: blank by default.
+  // Both start blank (blank = 0): receiving everything must be a deliberate "Isi sesuai sisa".
+  const [good, setGood] = useState<Record<string, string>>({});
   const [defect, setDefect] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -85,6 +84,10 @@ export function BatchReceiveForm({ batchId, receiverName, lines, noCap }: { batc
       setError("Periksa lagi jumlah yang diterima.");
       setOpenIds((current) => new Set([...current, ...bad.map((group) => group.productId)]));
       setFocusInvalid((count) => count + 1);
+      return;
+    }
+    if (lines.every((line) => !parseBatchQty(good[line.id] ?? "") && !parseBatchQty(defect[line.id] ?? ""))) {
+      setError("Isi minimal satu jumlah");
       return;
     }
     startTransition(async () => {
@@ -213,6 +216,7 @@ export function BatchReceiveForm({ batchId, receiverName, lines, noCap }: { batc
                                 <Input
                                   id={base}
                                   inputMode="numeric"
+                                  placeholder="0"
                                   className="min-h-10 px-2 text-right text-sm tabular-nums"
                                   aria-label={variantLabel(cell)}
                                   value={good[cell.id] ?? ""}

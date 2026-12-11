@@ -60,8 +60,8 @@ async function purchaseWithRejects(page: Page, layout: Layout): Promise<void> {
   await page.getByRole("link", { name: "Terima barang" }).click();
   await expect(page).toHaveURL(/\/receive$/);
   const line = page.getByTestId("receive-line").filter({ hasText: fabricName });
-  await expect(line.getByLabel(fabricName)).toHaveValue("10.00"); // prefilled with what is left
-  await expect(line.getByLabel("Ditolak (cacat)")).toHaveValue(""); // defects are the exception
+  await expect(line.getByLabel(fabricName)).toHaveValue("");
+  await expect(line.getByLabel("Ditolak (cacat)")).toHaveValue("");
   // Good + defective together may not exceed what is left (D17), blocked before the server.
   await line.getByLabel(fabricName).fill("9");
   await line.getByLabel("Ditolak (cacat)").fill("2");
