@@ -161,10 +161,18 @@ test("a staffer purchases fabric and an accessory, sets a recipe, creates a draf
   await page.getByRole("link", { name: "Terima hasil" }).click();
   await expect(page).toHaveURL(/\/receive$/);
   const outputInput = page.getByLabel(`${productName} · Sage · M`);
-  await expect(outputInput).toHaveValue("5"); // prefilled with what is left
+  // Starts empty: saving untouched receives nothing.
+  await expect(outputInput).toHaveValue("");
+  await expect(outputInput).toHaveAttribute("placeholder", "0");
+  await expect(page.getByLabel("Ditolak (cacat)")).toHaveValue("");
   await expect(page.getByText("Rencana 5 · Diterima 0 · Sisa 5")).toBeVisible();
+  await expect(page.getByTestId("receive-filled")).toHaveText("Diisi 0 pcs");
+  await page.getByRole("button", { name: "Simpan penerimaan" }).click();
+  await expect(page.locator("p[role=alert]")).toHaveText("Isi minimal satu jumlah");
+  await expect(page).toHaveURL(/\/receive$/);
+  await page.getByRole("button", { name: "Isi sesuai sisa" }).click();
+  await expect(outputInput).toHaveValue("5");
   await expect(page.getByTestId("receive-filled")).toHaveText("Diisi 5 pcs");
-  await expect(page.getByRole("button", { name: "Isi sesuai sisa" })).toBeVisible();
   // Same grouped form at the desktop width.
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect(page.getByTestId("receive-line")).toBeVisible();

@@ -90,11 +90,8 @@ export function ReceiveForm({ source, receiverName, lines }: { source: ReceiveSo
   const [receivedAt, setReceivedAt] = useState(today);
   const [receivedByName, setReceivedByName] = useState("");
   const [note, setNote] = useState("");
-  // Prefilled with what is left on each line — the common case is "everything arrived".
-  const [quantities, setQuantities] = useState<Record<string, string>>(() =>
-    Object.fromEntries(lines.map((line) => [line.id, formatQty(line, Math.max(0, line.outstanding))])),
-  );
-  // Defective units are the exception: blank by default.
+  // Both start blank (blank = 0), so nothing is received that was not typed in.
+  const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [rejectedQuantities, setRejectedQuantities] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -112,6 +109,10 @@ export function ReceiveForm({ source, receiverName, lines }: { source: ReceiveSo
     setError(null);
     if (hasRowError) {
       setError("Periksa lagi jumlah yang diterima.");
+      return;
+    }
+    if (lines.every((line) => !parseRowQty(line, quantities[line.id] ?? "") && !parseRowQty(line, rejectedQuantities[line.id] ?? ""))) {
+      setError("Isi minimal satu jumlah");
       return;
     }
     const common = { receivedAt, receivedByName: receivedByName || undefined, note: note || undefined };
@@ -214,6 +215,7 @@ export function ReceiveForm({ source, receiverName, lines }: { source: ReceiveSo
                 // every line names the same fabric. Set explicitly: a name computed from the
                 // two-line label comes out as "Marbella , Sage" in Chrome.
                 aria-label={line.color ? `${line.itemName}, ${colorText(line.color)}` : undefined}
+                placeholder="0"
                 value={quantities[line.id] ?? ""}
                 onChange={(event) => setQuantities((current) => ({ ...current, [line.id]: event.target.value }))}
                 aria-invalid={rowErr?.accepted === true}

@@ -9,12 +9,19 @@ export async function postBatch(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Posting batch" })).toHaveCount(0, { timeout: 15_000 });
 }
 
-/** On a posted batch's detail page: "Terima hasil", keep the prefilled remaining pcs, save, and
- * land back on the batch with everything received. */
+/** On a posted batch's detail page: "Terima hasil", "Isi sesuai sisa" on every colour row, save,
+ * and land back on the batch with everything received. */
 export async function receiveAllBatchOutput(page: Page): Promise<void> {
   const detailUrl = page.url();
   await page.getByRole("link", { name: "Terima hasil" }).click();
   await expect(page).toHaveURL(/\/receive$/);
+  const panels = page.getByTestId("product-panel");
+  await expect(panels.first()).toBeVisible();
+  for (const panel of await panels.all()) {
+    const header = panel.locator("h3 button");
+    if ((await header.getAttribute("aria-expanded")) === "false") await header.click();
+    for (const fill of await panel.getByRole("button", { name: /^Isi sesuai sisa/ }).all()) await fill.click();
+  }
   await page.getByRole("button", { name: "Simpan penerimaan" }).click();
   try {
     await page.waitForURL(detailUrl, { timeout: 10_000 });

@@ -4,7 +4,7 @@ import { addAttachmentFiles } from "./helpers/attachments";
 import { loginAs } from "./helpers/login";
 import { choosePaidFrom } from "./helpers/paid-from";
 import { openCreated } from "./helpers/open-created";
-import { createPurchase, createSupplier } from "./helpers/purchase";
+import { createPurchase, createSupplier, receiveAllOutstanding } from "./helpers/purchase";
 import { addVariants, createProductDraft } from "./helpers/product";
 import { postBatch } from "./helpers/production";
 import { E2E_FABRIC_COLOUR_EMAIL } from "./global-setup";
@@ -209,8 +209,8 @@ function receiveLine(page: Page, color: string) {
   return page.getByTestId("receive-line").filter({ has: page.getByTestId("receive-line-color").getByText(color, { exact: true }) });
 }
 
-/** On a purchase detail page: "Terima barang", fill each listed colour (others left as prefilled
- * unless given), save, land back on the document. */
+/** On a purchase detail page: "Terima barang", fill each listed colour (others left empty),
+ * save, land back on the document. */
 async function receiveColours(page: Page, fabricName: string, quantities: Record<string, { good: string; defect?: string }>): Promise<void> {
   const documentUrl = page.url();
   await page.getByRole("link", { name: "Terima barang" }).click();
@@ -268,10 +268,10 @@ async function runReceiveColours(page: Page, layout: Layout): Promise<void> {
     { color: "Tosca", qty: "5", amount: "97.500" },
   ]);
 
-  // The receive form: one row per colour, swatch + name, prefilled with what is left.
+  // The receive form: one row per colour, swatch + name, each input empty.
   await page.getByRole("link", { name: "Terima barang" }).click();
   await expect(page.getByTestId("receive-line-color")).toHaveText([...COLOURS]);
-  await expect(receiveLine(page, "Sage").getByRole("textbox", { name: `${fabricName}, Sage` })).toHaveValue("10.00");
+  await expect(receiveLine(page, "Sage").getByRole("textbox", { name: `${fabricName}, Sage` })).toHaveValue("");
   await page.goto(purchaseUrl);
   await receiveColours(page, fabricName, { Sage: { good: "10" }, Mocca: { good: "7", defect: "1" }, Tosca: { good: "3" } });
 
@@ -289,11 +289,11 @@ async function runReceiveColours(page: Page, layout: Layout): Promise<void> {
   const defectRow = page.locator(layout === MOBILE ? '[data-testid="defect-material-card"]' : '[data-testid="defect-material-row"]').filter({ hasText: fabricName });
   await expect(defectRow.getByTestId("defect-color-chip")).toHaveText(["Mocca1.00 yard"]);
 
-  // Partial receipt: only Tosca is left, prefilled with its 2.00 yard.
+  // Partial receipt: only Tosca is left, with 2.00 yard outstanding.
   await page.goto(purchaseUrl);
   await page.getByRole("link", { name: "Terima barang" }).click();
   await expect(page.getByTestId("receive-line")).toHaveCount(1);
-  await expect(receiveLine(page, "Tosca").getByRole("textbox", { name: `${fabricName}, Tosca` })).toHaveValue("2.00");
+  await expect(receiveLine(page, "Tosca").getByRole("textbox", { name: `${fabricName}, Tosca` })).toHaveValue("");
   await page.goto(purchaseUrl);
   await receiveColours(page, fabricName, { Tosca: { good: "2" } });
   await expectColourLine(page, layout, "Tosca", { diterima: "5.00 yard", cacat: "0.00 yard", sisa: "0.00 yard" });
@@ -598,7 +598,7 @@ async function runMoveToColour(page: Page, layout: Layout): Promise<void> {
   await page.getByRole("switch", { name: "Aktif" }).click();
   await expect(page.getByRole("switch", { name: "Aktif" })).toHaveAttribute("aria-checked", "false");
   await createPurchase(page, supplierName, [{ type: "Kain", itemName: fabricName, qty: "13.45", amount: "269.000" }]);
-  await receiveColours(page, fabricName, {});
+  await receiveAllOutstanding(page);
   await page.goto(fabricUrl);
   await page.getByRole("switch", { name: "Aktif" }).click();
   await expect(page.getByRole("switch", { name: "Aktif" })).toHaveAttribute("aria-checked", "true");

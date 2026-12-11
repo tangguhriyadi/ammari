@@ -66,11 +66,19 @@ export async function createPurchase(page: Page, supplierName: string, lines: Pu
   await openCreated(page, "/purchases", supplierName);
 }
 
-/** On a purchase detail page: "Terima barang", keep the prefilled remaining quantities, save. */
+/** On a purchase detail page: "Terima barang", type each line's remaining quantity, save. */
 export async function receiveAllOutstanding(page: Page): Promise<void> {
   const detailUrl = page.url();
   await page.getByRole("link", { name: "Terima barang" }).click();
   await expect(page).toHaveURL(/\/receive$/);
+  const rows = page.getByTestId("receive-line");
+  await expect(rows.first()).toBeVisible();
+  for (const row of await rows.all()) {
+    const sisa = (await row.innerText()).match(/Sisa ([\d.]+)/)?.[1];
+    if (!sisa) throw new Error("receive line without a \"Sisa\" figure");
+    // The first textbox is the good quantity; the second is "Ditolak (cacat)".
+    await row.getByRole("textbox").first().fill(sisa);
+  }
   await saveAndLand(page, page.getByRole("button", { name: "Simpan penerimaan" }), new RegExp(`^${detailUrl}$`), detailUrl);
   await expect(page.getByText("Diterima lengkap").first()).toBeVisible();
 }

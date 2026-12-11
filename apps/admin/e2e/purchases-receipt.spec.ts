@@ -94,6 +94,12 @@ async function runPurchaseFlow(page: Page, layout: Layout): Promise<void> {
   await page.goto(purchaseUrl);
   await goToReceive(page);
   await expect(page.getByLabel("Tanggal terima")).toHaveValue(/^\d{4}-\d{2}-\d{2}$/);
+  await expect(page.getByLabel(fabricName)).toHaveValue("");
+  await expect(page.getByLabel(accessoryName)).toHaveValue("");
+  await expect(page.getByLabel(fabricName)).toHaveAttribute("placeholder", "0");
+  await page.getByRole("button", { name: "Simpan penerimaan" }).click();
+  await expect(page.locator("p[role=alert]")).toHaveText("Isi minimal satu jumlah");
+  await expect(page).toHaveURL(/\/receive$/);
   await page.getByLabel(fabricName).fill("4");
   await page.getByLabel(accessoryName).fill("0");
   await page.getByLabel("Diterima oleh").fill("Pak Satpam");
@@ -116,9 +122,9 @@ async function runPurchaseFlow(page: Page, layout: Layout): Promise<void> {
   await expect(page.locator("p[role=alert]")).toContainText("Periksa lagi jumlah yang diterima.");
   await expect(page).toHaveURL(/\/receive$/);
 
-  // 5. Second receipt completes the document: the remaining quantities are prefilled.
+  // 5. Second receipt completes the document: type in what is left.
   await page.getByLabel(fabricName).fill("6.00");
-  await expect(page.getByLabel(accessoryName)).toHaveValue("3");
+  await page.getByLabel(accessoryName).fill("3");
   await page.getByRole("button", { name: "Simpan penerimaan" }).click();
   await expect(page).toHaveURL(purchaseUrl, { timeout: 15_000 });
   await expect(page.getByText("Diterima lengkap").first()).toBeVisible();

@@ -95,7 +95,8 @@ test.describe("Barang cacat: tukar dan pelepasan", () => {
     await page.setViewportSize(MOBILE);
     await page.getByRole("link", { name: "Terima barang" }).click();
     const line = page.getByTestId("receive-line").filter({ hasText: fabricName });
-    await expect(line.getByLabel(fabricName)).toHaveValue("2.00");
+    await expect(line).toContainText("Sisa 2.00 yard");
+    await line.getByLabel(fabricName).fill("2");
     await page.getByRole("button", { name: "Simpan penerimaan" }).click();
     await expect(page.getByText("Diterima lengkap").first()).toBeVisible({ timeout: 15_000 });
     await expectPurchaseLine(page, fabricName, { cacat: "0.00 yard", ditukar: "2.00 yard", dilepas: "0.00 yard", sisa: "0.00 yard" });
@@ -171,7 +172,10 @@ test.describe("Barang cacat: tukar dan pelepasan", () => {
     // The repaired pc arrives: fully received.
     await page.setViewportSize(MOBILE);
     await page.getByRole("link", { name: "Terima hasil" }).click();
-    await expect(page.getByTestId("receive-line").filter({ hasText: variantLabel }).getByLabel(variantLabel)).toHaveValue("1");
+    const repaired = page.getByTestId("receive-line").filter({ hasText: variantLabel }).getByLabel(variantLabel);
+    await expect(repaired).toHaveValue("");
+    await page.getByRole("button", { name: /^Isi sesuai sisa/ }).click();
+    await expect(repaired).toHaveValue("1");
     await page.getByRole("button", { name: "Simpan penerimaan" }).click();
     await expect(page).toHaveURL(batchUrl, { timeout: 15_000 });
     await expect(output.getByText("Diterima lengkap", { exact: true })).toBeVisible();
