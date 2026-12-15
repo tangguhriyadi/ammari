@@ -137,6 +137,8 @@ export function postingIssueMessage(issueCode: string, details: Record<string, u
       return `Pembayaran ${text("providerOrderId")} pesanan ${text("orderNo")} terkena chargeback. Jumlahnya tidak tercatat, jadi buat jurnal manual sesuai laporan Midtrans.`;
     case "unmapped_sales_channel":
       return `Kanal penjualan "${text("channelId")}" belum dipetakan ke akun penjualan.`;
+    case "unmapped_defect_sales":
+      return `Penjualan barang cacat pesanan ${text("orderNo")} belum bisa dibukukan: kunci revenue.defect_goods belum dipetakan ke akun penjualan. Petakan di Pemetaan akun.`;
     case "unmapped_fixed_asset_disposal":
       return "Akun laba/rugi pelepasan aset tetap belum dipetakan (kunci fixed_asset.disposal_result), jadi pelepasan aset ini belum dibukukan.";
     case "account_not_postable":

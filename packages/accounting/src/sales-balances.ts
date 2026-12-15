@@ -44,6 +44,10 @@ export function orderAccountMovements(order: OrderSnapshot, from: string, to: st
     if (movement.type === "sale") result.soldNotShipped -= movement.valueAmount;
     else if (order.status !== "returned") result.soldNotShipped -= movement.valueAmount;
   }
+  // D-31: a defect line's units in (sale) and out again (cancel before shipping), each on its own date.
+  for (const movement of order.defectMovements ?? []) {
+    if (inWindow(movement.occurredAt)) result.soldNotShipped -= movement.valueAmount;
+  }
   const recognised = recognitionDate(order);
   if (order.shippedAt && recognised === null) result.pending = true;
   const recognisedInWindow = inWindow(recognised);
@@ -54,7 +58,7 @@ export function orderAccountMovements(order: OrderSnapshot, from: string, to: st
 
   // 2-1201
   if (kind === "manual") {
-    const sold = order.movements.some((movement) => movement.type === "sale");
+    const sold = order.movements.some((movement) => movement.type === "sale") || (order.defectMovements ?? []).some((movement) => movement.kind === "sale");
     if (sold && !order.manualPayment) result.pending = true;
     if (order.manualPayment && inWindow(order.manualPayment.paidOn)) result.deposit += order.totalAmount;
     if (sold && order.status === "cancelled" && inWindow(at(order.cancelledAt))) result.deposit -= order.totalAmount;

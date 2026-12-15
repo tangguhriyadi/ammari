@@ -15,7 +15,7 @@ const COSTS: ClosingCostLine[] = [
 ];
 
 function line(sku: string, accepted: number, extra: Partial<ClosingLineInput> = {}): ClosingLineInput {
-  return { lineId: `line-${sku}`, sku, productId: "cyra", provisionalUnitCost: H, accepted, held: 0, heldValue: 0, released: 0, ...extra };
+  return { lineId: `line-${sku}`, sku, productId: "cyra", provisionalUnitCost: H, accepted, held: 0, heldValue: 0, released: 0, defectSold: 0, ...extra };
 }
 
 describe("computeClose", () => {
@@ -75,8 +75,8 @@ describe("computeClose", () => {
         { costType: "fixed", unitPrice: 50_000, total: 50_000, productId: "b" },
       ],
       lines: [
-        { lineId: "a1", sku: "A", productId: "a", provisionalUnitCost: 0, accepted: 10, held: 0, heldValue: 0, released: 0 },
-        { lineId: "b1", sku: "B", productId: "b", provisionalUnitCost: 0, accepted: 0, held: 0, heldValue: 0, released: 0 },
+        { lineId: "a1", sku: "A", productId: "a", provisionalUnitCost: 0, accepted: 10, held: 0, heldValue: 0, released: 0, defectSold: 0 },
+        { lineId: "b1", sku: "B", productId: "b", provisionalUnitCost: 0, accepted: 0, held: 0, heldValue: 0, released: 0, defectSold: 0 },
       ],
       onHandBySku: new Map([["A", 10]]),
     });
@@ -112,8 +112,74 @@ describe("computeReopen", () => {
       expect(amounts.stockAmount + amounts.soldAmount + amounts.defectAmount + amounts.releasedAmount).toBe(
         -(original.stockAmount + original.soldAmount + original.defectAmount + original.releasedAmount),
       );
-      expect(amounts.deliveredQty).toBe(amounts.acceptedQty + amounts.heldQty + amounts.releasedQty);
+      expect(amounts.deliveredQty).toBe(amounts.acceptedQty + amounts.heldQty + amounts.releasedQty + amounts.defectSoldQty);
     }
+  });
+});
+
+// D31 (accounting Keputusan 31): defect pcs sold through a manual order count as "already sold" at the
+// close: their difference goes to 5-1101 (soldAmount), never to 6-4103 (releasedAmount).
+describe("D31: defects sold through a manual order", () => {
+  test("the close puts the sold defects' difference into soldAmount, the released ones' into releasedAmount", () => {
+    const close = computeClose({
+      materialCost: MATERIAL,
+      costLines: COSTS,
+      // XL: 10 accepted (8 still on hand), 1 defect held, 2 defects sold, 1 released.
+      lines: [line("XL", 10, { held: 1, heldValue: H, defectSold: 2, released: 1 }), line("L", 10)],
+      onHandBySku: new Map([["XL", 8], ["L", 10]]),
+    });
+    expect(close.deliveredPcs).toBe(24);
+    const F = close.finalByProduct.get("cyra")!;
+    const d = F - H;
+    const [xl] = close.lines;
+    expect(xl).toMatchObject({ deliveredQty: 14, defectSoldQty: 2, inStockQty: 8, soldAmount: (2 + 2) * d, releasedAmount: 1 * d, defectAmount: F - H, stockAmount: 8 * d });
+    expect(xl!.deliveredQty).toBe(xl!.acceptedQty + xl!.heldQty + xl!.releasedQty + xl!.defectSoldQty);
+  });
+
+  test("the reopen sends every defect sold at the close or since back through 5-1101, and still negates the close", () => {
+    const close = computeClose({
+      materialCost: MATERIAL,
+      costLines: COSTS,
+      lines: [line("XL", 10, { held: 3, heldValue: 3 * H, defectSold: 1 }), line("L", 10)],
+      onHandBySku: new Map([["XL", 10], ["L", 10]]),
+    });
+    const F = close.finalByProduct.get("cyra")!;
+    const d = F - H;
+    // Since the close: one more XL defect sold (left at F), so 2 held, 2 defects sold.
+    const reopen = computeReopen({
+      close: close.lines,
+      onHandBySku: new Map([["XL", 10], ["L", 10]]),
+      heldNowByLine: new Map([
+        ["line-XL", { held: 2, heldValue: 2 * F, sold: 2 }],
+        ["line-L", { held: 0, heldValue: 0, sold: 0 }],
+      ]),
+    });
+    expect(sumAmounts(reopen)).toBe(-close.adjustmentTotal);
+    const [xl] = reopen;
+    expect(xl).toMatchObject({ heldQty: 2, defectSoldQty: 2, releasedQty: 0, stockAmount: -10 * d, soldAmount: -2 * d, defectAmount: 2 * (H - F), releasedAmount: 0 });
+    expect(xl!.deliveredQty).toBe(xl!.acceptedQty + xl!.heldQty + xl!.releasedQty + xl!.defectSoldQty);
+  });
+
+  test("a defect sale cancelled after the close: its close difference comes back through 5-1101, not 6-4103", () => {
+    const close = computeClose({
+      materialCost: MATERIAL,
+      costLines: COSTS,
+      lines: [line("XL", 10, { defectSold: 1 }), line("L", 10)],
+      onHandBySku: new Map([["XL", 10], ["L", 10]]),
+    });
+    const F = close.finalByProduct.get("cyra")!;
+    const d = F - H;
+    // The order was cancelled after the close: the pc is back in defect stock at the provisional value.
+    const reopen = computeReopen({
+      close: close.lines,
+      onHandBySku: new Map([["XL", 10], ["L", 10]]),
+      heldNowByLine: new Map([
+        ["line-XL", { held: 1, heldValue: H, sold: 0 }],
+        ["line-L", { held: 0, heldValue: 0, sold: 0 }],
+      ]),
+    });
+    expect(sumAmounts(reopen)).toBe(-close.adjustmentTotal);
+    expect(reopen[0]).toMatchObject({ stockAmount: -10 * d, soldAmount: -d, defectAmount: 0, releasedAmount: 0 });
   });
 });
 

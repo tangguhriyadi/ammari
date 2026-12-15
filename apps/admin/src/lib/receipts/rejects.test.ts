@@ -339,7 +339,7 @@ describe("purchase receipt with rejects", () => {
       });
       const error = await rejection(reverseGoodsReceipt(receipt.id, staff.id, tx));
       expect(error).toBeInstanceOf(ActionError);
-      expect(error.message).toContain("Batalkan pengembalian atau pelepasan dulu");
+      expect(error.message).toContain("Batalkan pengembalian, pelepasan, atau pesanannya dulu");
       expect(await getFabricBalance(fabric.id, tx)).toEqual({ qty: 8, valueAmount: 800_000 });
     });
   });

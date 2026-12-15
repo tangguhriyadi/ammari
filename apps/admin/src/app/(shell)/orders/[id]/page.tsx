@@ -21,6 +21,7 @@ import { getManualPaymentState, loadManualPaymentOptions } from "@/lib/orders/ma
 import { MANUAL_PAYMENT_METHOD_LABELS, OWNER_PERSONAL_DESTINATION_LABEL, OWNER_PERSONAL_OPTION, type ManualPaymentOptions } from "@/lib/orders/manual-payment-input";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { ManualPaymentSection, type ManualPaymentDisplay } from "./_components/manual-payment-section";
+import { DEFECT_AS_IS_NOTICE } from "@/lib/orders/defect-line";
 
 export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await requirePermission("orders.view");
@@ -89,6 +90,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     time: step.at,
   }));
   const shipped = detail.status === "shipped" || detail.status === "completed";
+  // D31: defect lines are sold as they are: no return (the server refuses it too).
+  const hasDefectLines = detail.items.some((item) => item.stockSource === "defect");
+  const allowedTransitions = ORDER_STATUS_TRANSITIONS[detail.status].filter((status) => !(hasDefectLines && status === "returned"));
 
   return (
     <>
@@ -142,7 +146,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           ) : (
             <StatusActions
               orderId={detail.id}
-              allowedTransitions={[...ORDER_STATUS_TRANSITIONS[detail.status]]}
+              allowedTransitions={allowedTransitions}
               manualPayment={paymentOptions ? { options: paymentOptions, today } : undefined}
             />
           ))}
@@ -159,7 +163,18 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     <div className="min-w-0">
                       <p className="text-base text-neutral-900">
                         {item.productName} <span className="text-sm text-neutral-600">{item.colorName} · {sizeLabel(item.size)}</span>
+                        {item.stockSource === "defect" && (
+                          <Badge variant="warning" className="ml-2 whitespace-nowrap align-middle">
+                            Stok cacat
+                          </Badge>
+                        )}
                       </p>
+                      {item.stockSource === "defect" && (
+                        <div className="text-sm" data-testid="order-item-defect-note">
+                          <p className="text-neutral-800">Kondisi: {item.conditionNote}</p>
+                          <p className="font-medium text-neutral-900">{DEFECT_AS_IS_NOTICE}</p>
+                        </div>
+                      )}
                       <p className="text-sm text-neutral-600">
                         {item.qty} x{" "}
                         {item.listUnitPrice !== null && item.listUnitPrice > item.unitPrice && (
@@ -190,6 +205,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <TotalRow label="Total" value={formatRupiah(detail.totalAmount)} strong />
               </div>
               {checkout && <p className="text-sm text-neutral-600">Pesanan dari checkout website: item dan ongkir tidak bisa diubah.</p>}
+              {hasDefectLines && <p className="text-sm text-neutral-600">Pesanan ini berisi barang cacat yang dijual apa adanya, jadi tidak bisa diretur atau ditukar.</p>}
             </SectionCard>
 
             {checkout ? (

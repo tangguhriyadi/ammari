@@ -144,7 +144,7 @@ export default async function MappingsPage() {
         )}
       </Section>
 
-      <Section id="mapping-channels" title="Penjualan per kanal" description="Akun pendapatan untuk penjualan setiap kanal.">
+      <Section id="mapping-channels" title="Penjualan per kanal" description="Akun pendapatan untuk penjualan setiap kanal, dan untuk barang cacat yang dijual lewat pesanan manual.">
         {page.channels.map((row) => (
           <MappingRow key={row.mappingKey} mappingKey={row.mappingKey} label={row.label} accountCode={row.accountCode} options={optionsFor(row.mappingKey, row.accountCode, page)} canManage={canManage} />
         ))}

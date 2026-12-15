@@ -28,6 +28,9 @@ export interface ClosingLineInput {
   heldValue: number;
   /** Net pcs released (lelang / hibah / dibuang). */
   released: number;
+  /** Net defect pcs sold to customers through manual orders (D31): "already sold", like sold
+   * sellable pcs, so their difference goes to 5-1101. */
+  defectSold: number;
 }
 
 export interface ClosingLineAmounts {
@@ -40,9 +43,11 @@ export interface ClosingLineAmounts {
   inStockQty: number;
   heldQty: number;
   releasedQty: number;
+  /** Defect pcs already sold through a manual order (D31). */
+  defectSoldQty: number;
   /** 1-1504 (stock revaluation row). */
   stockAmount: number;
-  /** 5-1101 (already sold, shipped or not). */
+  /** 5-1101 (already sold, shipped or not: sellable pcs and, D31, defect pcs sold through a manual order). */
   soldAmount: number;
   /** 1-1506 (defect revaluation row). */
   defectAmount: number;
@@ -63,7 +68,7 @@ export interface ClosingComputation {
   adjustmentTotal: number;
 }
 
-const delivered = (line: ClosingLineInput) => line.accepted + line.held + line.released;
+const delivered = (line: ClosingLineInput) => line.accepted + line.held + line.released + line.defectSold;
 
 /** The close (§4.4): final HPP over delivered pcs per product (allocateBatchHpp, the 0047 rule), and per
  * line the revaluation of its delivered pcs from the provisional to the final HPP. `onHandBySku` is
@@ -118,8 +123,9 @@ export function computeClose(params: {
       inStockQty: inStock,
       heldQty: line.held,
       releasedQty: line.released,
+      defectSoldQty: line.defectSold,
       stockAmount: inStock * d,
-      soldAmount: (line.accepted - inStock) * d,
+      soldAmount: (line.accepted - inStock + line.defectSold) * d,
       defectAmount: line.held * finalUnitCost - line.heldValue,
       releasedAmount: line.released * d,
     };
@@ -133,28 +139,41 @@ export function sumAmounts(lines: readonly Pick<ClosingLineAmounts, "stockAmount
 
 /** The reopen of a close (§4.4): per line, stock back to the provisional HPP for the units of the close's
  * in-stock share still on hand, held defects back to held × provisional, and the rest of each part
- * of the close through the same accounts, so per line the reopen totals exactly −(the close). */
+ * of the close through the same accounts, so per line the reopen totals exactly −(the close).
+ *
+ * D31: the defect part of the rest splits between 5-1101 and 6-4103. Every defect pc that was sold at
+ * the close, or is sold now, takes its difference back through 5-1101 (a sale after the close left
+ * defect stock at the final HPP, a sale before it was revalued through 5-1101 by the close, and a sale
+ * cancelled after the close leaves that close difference on 5-1101 until now); whatever defect rest
+ * remains (releases) goes back through 6-4103, as before. */
 export function computeReopen(params: {
   close: readonly ClosingLineAmounts[];
   onHandBySku: ReadonlyMap<string, number>;
-  heldNowByLine: ReadonlyMap<string, { held: number; heldValue: number }>;
+  heldNowByLine: ReadonlyMap<string, { held: number; heldValue: number; sold?: number }>;
 }): ClosingLineAmounts[] {
   return params.close.map((line) => {
     const d = line.finalUnitCost - line.provisionalUnitCost;
     const inStock = Math.max(0, Math.min(line.inStockQty, params.onHandBySku.get(line.sku) ?? 0));
     const stockAmount = -inStock * d;
-    const now = params.heldNowByLine.get(line.lineId) ?? { held: 0, heldValue: 0 };
+    const now = params.heldNowByLine.get(line.lineId) ?? { held: 0, heldValue: 0, sold: 0 };
     const heldQty = Math.min(now.held, line.heldQty);
     const defectAmount = now.held * line.provisionalUnitCost - now.heldValue;
+    const closeDefectSold = line.defectSoldQty ?? 0;
+    const defectDeliveredRest = Math.max(0, line.deliveredQty - line.acceptedQty - heldQty);
+    const defectSoldQty = Math.min(Math.max(closeDefectSold, now.sold ?? 0), defectDeliveredRest);
+    // The close's own defect-sold difference sits inside its soldAmount (5-1101).
+    const closeDefectSoldAmount = closeDefectSold * d;
+    const defectSoldAmount = -defectSoldQty * d;
     return {
       ...line,
       inStockQty: inStock,
       heldQty,
-      releasedQty: line.deliveredQty - line.acceptedQty - heldQty,
+      releasedQty: defectDeliveredRest - defectSoldQty,
+      defectSoldQty,
       stockAmount,
-      soldAmount: -(line.stockAmount + line.soldAmount) - stockAmount,
+      soldAmount: -(line.stockAmount + line.soldAmount - closeDefectSoldAmount) - stockAmount + defectSoldAmount,
       defectAmount,
-      releasedAmount: -(line.defectAmount + line.releasedAmount) - defectAmount,
+      releasedAmount: -(line.defectAmount + line.releasedAmount + closeDefectSoldAmount) - defectAmount - defectSoldAmount,
     };
   });
 }

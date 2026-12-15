@@ -1,7 +1,9 @@
 import { MARKETPLACE_CHANNEL_IDS, type ChannelId, type OrderStatus, type PaymentStatus } from "@ammari/db/schema";
+import { DEFECT_SALES_MAPPING_KEY } from "@ammari/db/accounting";
 import { jakartaDateOf } from "../dates";
 import type { JournalLineDraft } from "../journal";
 import { STOCK_MOVEMENT_SOURCE_TYPE } from "./inventory";
+import { DEFECT_MOVEMENT_SOURCE_TYPE } from "./purchases";
 import { receivedIntoAccount } from "./funding";
 import { isManualPaymentOrder, manualOrderMoneyIn, MANUAL_PAYMENT_MISSING_ISSUE, type ManualPaymentRecord } from "./manual-orders";
 import { mappedAccount, negateOutcome, resolveOrIssue, systemAccount, type PostingContext, type PostingEvent, type PostingKey, type PostingOutcome, type PostingRule } from "./types";
@@ -57,6 +59,19 @@ import { mappedAccount, negateOutcome, resolveOrIssue, systemAccount, type Posti
 //   W10 (shipment, id, cancelled), cancelled_at: the exact negation of W9 (Biteship credits the
 //      balance back); posted only while W9 is active (void rule, plan §2).
 //
+// Defect goods sold through a manual order (D-31, accounting-decisions.md Keputusan 31, rule version 3):
+//   D1 (defect_movement, id, sale), occurred_at: a "Stok cacat" line's units leave defect stock at their
+//      carried value (the source batch line's defect value: provisional HPP, or the final HPP after
+//      "Tutup batch", D-30). Dr 1-1505 / Cr 1-1506 Persediaan barang cacat, −value_amount. Its cancel
+//      before shipping (defect_movement, <reversal row id>, sale) books the reversal row's own values:
+//      Dr 1-1506 / Cr 1-1505, so the units are back in defect stock at exactly the value they left at.
+//   S3 of such an order: the defect lines' subtotal is credited to the account mapped by
+//      `revenue.defect_goods` (4-1106 Penjualan barang cacat; no mapping → `unmapped_defect_sales`), the
+//      rest to the channel's account as before; the HPP moved out of 1-1505 to 5-1101 includes the defect
+//      units' carried value (D1). No return exists for such an order (refused in the app), and the money
+//      side (S6, "Diterima ke", Prive) is unchanged.
+// Orders without a defect line keep rule version 2 on every event (their content hashes never change).
+//
 // Held events. A return (S2 after shipping, S4) and the marketplace fees (M2) build on the order's
 // recognition: while S3 is blocked by a posting issue they are held behind it (no journal, no second
 // issue) and follow in the same run once it posts. The cancel of a manual order is held the same way
@@ -71,7 +86,13 @@ export const SHIPMENT_SOURCE_TYPE = "shipment";
 // 2: S6 posts money received into the owner's personal account to Prive (books-from-october.md §4.2).
 // Every other event is unchanged, but the bump re-derives every sales journal (marketplace ones
 // included): on prod none exists yet; on dev it is reverse + repost inside open months.
-export const SALES_RULE_VERSION = 2;
+// 3: D-31, defect lines (D1, the split revenue in S3). Only orders with a defect line are stamped 3; every
+// other order keeps version 2 (PostingEvent.ruleVersion), so no existing journal is re-derived.
+export const SALES_RULE_VERSION = 3;
+export const SALES_RULE_VERSION_WITHOUT_DEFECTS = 2;
+
+export const UNMAPPED_DEFECT_SALES_ISSUE = "unmapped_defect_sales";
+export { DEFECT_SALES_MAPPING_KEY };
 
 export const MARKETPLACE_SHIP_DATE_MISSING_ISSUE = "marketplace_ship_date_missing";
 export const PAYMENT_CHARGEBACK_ISSUE = "payment_chargeback";
@@ -86,6 +107,18 @@ export interface OrderStockMovementSnapshot {
   /** Signed: negative for a sale, its negation for the return. */
   valueAmount: number;
   createdAt: Date;
+}
+
+/** A defect_movements row of the order's defect lines (D-31): a 'sale' or the reversal of one (a cancel
+ * before shipping). */
+export interface OrderDefectMovementSnapshot {
+  id: string;
+  kind: "sale" | "cancel";
+  sku: string;
+  /** Signed, as stored: negative for a sale, its negation for the cancel. */
+  valueAmount: number;
+  /** Jakarta calendar date (defect_movements.occurred_at). */
+  occurredAt: string;
 }
 
 export interface OrderPaymentSnapshot {
@@ -147,6 +180,10 @@ export interface OrderSnapshot {
   /** order_manual_payments (Session 6), manual orders only. */
   manualPayment: ManualPaymentRecord | null;
   movements: OrderStockMovementSnapshot[];
+  /** D-31: the defect lines' defect_movements rows (empty for an order without a defect line). */
+  defectMovements?: OrderDefectMovementSnapshot[];
+  /** D-31: Σ qty × unit_price over the order's defect lines (part of subtotalAmount). */
+  defectSubtotalAmount?: number;
   payments: OrderPaymentSnapshot[];
   shipments: OrderShipmentSnapshot[];
   /** Marketplace fees (order_channel_fees). */
@@ -203,9 +240,17 @@ export function recognitionDate(order: OrderSnapshot): string | null {
   return jakartaDateOf(order.shippedAt);
 }
 
-/** The HPP S3 moves out of 1-1505: the exact value of the order's sale movements. */
-export function orderSaleValue(order: Pick<OrderSnapshot, "movements">): number {
-  return -order.movements.filter((movement) => movement.type === "sale").reduce((sum, movement) => sum + movement.valueAmount, 0);
+/** The HPP S3 moves out of 1-1505: the exact value of the order's sale movements, sellable and (D-31)
+ * defect. A shipped order has no cancel rows. */
+export function orderSaleValue(order: Pick<OrderSnapshot, "movements" | "defectMovements">): number {
+  const sellable = order.movements.filter((movement) => movement.type === "sale").reduce((sum, movement) => sum + movement.valueAmount, 0);
+  const defect = (order.defectMovements ?? []).filter((movement) => movement.kind === "sale").reduce((sum, movement) => sum + movement.valueAmount, 0);
+  return -(sellable + defect);
+}
+
+/** D-31: whether the order has a defect line that ever left defect stock. */
+export function hasDefectSales(order: Pick<OrderSnapshot, "defectMovements" | "defectSubtotalAmount">): boolean {
+  return (order.defectMovements ?? []).length > 0 || (order.defectSubtotalAmount ?? 0) > 0;
 }
 
 /** The deposit a paid checkout order still holds at its cancel: payments paid by then, less the
@@ -280,15 +325,32 @@ function s2Outcome(order: OrderSnapshot, movement: OrderStockMovementSnapshot, a
 function s3Outcome(order: OrderSnapshot, context: PostingContext): PostingOutcome {
   return resolveOrIssue(() => {
     const revenue = mappedAccount(context, `revenue.channel.${order.channelId}`, "unmapped_sales_channel", { channelId: order.channelId });
+    const defectSubtotal = order.defectSubtotalAmount ?? 0;
+    // D-31: never a guessed account; the mapping is only needed when there is defect revenue to post.
+    const defectRevenue = defectSubtotal > 0 ? mappedAccount(context, DEFECT_SALES_MAPPING_KEY, UNMAPPED_DEFECT_SALES_ISSUE, { orderNo: order.orderNo }) : null;
     const hpp = orderSaleValue(order);
     const d = dims(order);
     return ordered(`Penjualan pesanan ${order.orderNo}`, [
       signed(prepaymentAccount(order, context), order.totalAmount, d),
       signed(systemAccount(context, "contra_revenue.sales_discount"), order.discountAmount, d),
       signed(systemAccount(context, "cogs.finished_goods"), hpp, d),
-      signed(revenue, -order.subtotalAmount, d),
+      signed(revenue, -(order.subtotalAmount - defectSubtotal), d),
+      ...(defectRevenue ? [signed(defectRevenue, -defectSubtotal, d)] : []),
       signed(systemAccount(context, "liability.buyer_shipping"), -order.shippingAmount, d),
       signed(systemAccount(context, "inventory.sold_not_shipped"), -hpp, d),
+    ]);
+  });
+}
+
+/** D1 (D-31): a defect line's units leave defect stock for the order (Dr 1-1505 / Cr 1-1506 at their
+ * carried value), or come back on a cancel before shipping (the reversal row's own values). */
+function d1Outcome(order: OrderSnapshot, movement: OrderDefectMovementSnapshot, context: PostingContext): PostingOutcome {
+  return resolveOrIssue(() => {
+    const memo = `${movement.sku} (cacat)`;
+    const description = movement.kind === "sale" ? `Barang cacat keluar untuk pesanan ${order.orderNo}: ${movement.sku}` : `Pembatalan pesanan ${order.orderNo}: ${movement.sku} kembali ke stok cacat`;
+    return ordered(description, [
+      signed(systemAccount(context, "inventory.sold_not_shipped"), -movement.valueAmount, dims(order, { memo })),
+      signed(systemAccount(context, "inventory.defect"), movement.valueAmount, dims(order, { memo })),
     ]);
   });
 }
@@ -389,13 +451,20 @@ export function shipmentChargeOutcome(order: OrderSnapshot, shipment: OrderShipm
 
 /** Every posting event of one order, in dependency order (see the module comment). */
 export function salesEvents(order: OrderSnapshot, context: PostingContext): PostingEvent[] {
+  const events = salesEventsOf(order, context);
+  // D-31: an order without a defect line keeps version 2, so none of its journals is re-derived.
+  return hasDefectSales(order) ? events : events.map((event) => ({ ...event, ruleVersion: SALES_RULE_VERSION_WITHOUT_DEFECTS }));
+}
+
+function salesEventsOf(order: OrderSnapshot, context: PostingContext): PostingEvent[] {
   const start = context.postingStartDate;
   const kind = orderKind(order);
   const events: PostingEvent[] = [];
   const dated = (date: string, build: () => PostingOutcome): PostingOutcome => (date < start ? { kind: "none" } : build());
   const sales = order.movements.filter((movement) => movement.type === "sale");
   const returns = order.movements.filter((movement) => movement.type === "return");
-  const sold = sales.length > 0;
+  const defectSales = (order.defectMovements ?? []).filter((movement) => movement.kind === "sale");
+  const sold = sales.length > 0 || defectSales.length > 0;
 
   // S1
   for (const movement of sales) {
@@ -403,10 +472,19 @@ export function salesEvents(order: OrderSnapshot, context: PostingContext): Post
     events.push({ key: key(STOCK_MOVEMENT_SOURCE_TYPE, movement.id, "sale"), sourceDate: date, outcome: dated(date, () => s1Outcome(order, movement, context)) });
   }
 
+  // D1 (D-31): defect units out for the order, and back on a cancel before shipping.
+  for (const movement of order.defectMovements ?? []) {
+    const date = movement.occurredAt;
+    events.push({ key: key(DEFECT_MOVEMENT_SOURCE_TYPE, movement.id, "sale"), sourceDate: date, outcome: dated(date, () => d1Outcome(order, movement, context)) });
+  }
+
   // S6
   let s6Blocked = false;
   if (kind === "manual" && sold) {
-    const firstSale = jakartaDateOf(new Date(Math.min(...sales.map((movement) => movement.createdAt.getTime()))));
+    const firstSale = [
+      ...sales.map((movement) => jakartaDateOf(movement.createdAt)),
+      ...defectSales.map((movement) => movement.occurredAt),
+    ].sort()[0]!;
     const date = order.manualPayment?.paidOn ?? firstSale;
     const outcome = dated(date, () => s6Outcome(order, context));
     s6Blocked = outcome.kind === "issue" && outcome.issueCode === MANUAL_PAYMENT_MISSING_ISSUE;

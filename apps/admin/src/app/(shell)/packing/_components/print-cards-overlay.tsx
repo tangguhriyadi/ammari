@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { Button } from "@ammari/ui";
 import type { PrintableCard } from "../actions";
 import { THANK_YOU_CARD_MESSAGE } from "@/lib/packing/card-copy";
+import { DEFECT_AS_IS_NOTICE } from "@/lib/orders/defect-line";
 
 type Layout = "a6" | "a4x4";
 
@@ -113,6 +114,17 @@ export function PrintCardsOverlay({ cards, onClose }: { cards: PrintableCard[]; 
             {/* Server-generated SVG from the trusted `qrcode` package, built from our own URL
                 (never raw user input) — see packing/actions.ts's printThankYouCardsAction. */}
             <div className="size-[32mm]" dangerouslySetInnerHTML={{ __html: card.qrSvg }} />
+            {/* D31: lines sold from defect stock, as is, each with its condition note. */}
+            {card.defectLines.length > 0 && (
+              <div className="flex w-full flex-col gap-0.5 border-t border-neutral-300 pt-1 text-left" data-testid="card-defect-lines">
+                {card.defectLines.map((line) => (
+                  <p key={line.label} className="text-[9pt] leading-tight text-neutral-900">
+                    {line.qty}x {line.label} (cacat): {line.conditionNote}
+                  </p>
+                ))}
+                <p className="text-[9pt] font-medium leading-tight text-neutral-900">{DEFECT_AS_IS_NOTICE}</p>
+              </div>
+            )}
             <div className="flex flex-col gap-1">
               {THANK_YOU_CARD_MESSAGE.qrHint.map((line) => (
                 <p key={line} className="text-sm text-neutral-700">

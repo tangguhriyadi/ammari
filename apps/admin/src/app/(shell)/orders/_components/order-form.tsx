@@ -15,6 +15,9 @@ import { OrderItemPicker, type OrderLine } from "./order-item-picker";
 import { STOREFRONT_STALE_MESSAGE } from "@/lib/storefront-stale";
 import type { ManualPaymentOptions } from "@/lib/orders/manual-payment-input";
 import { emptyManualPaymentDraft, ManualPaymentFields, manualPaymentFromDraft, type ManualPaymentDraft } from "./manual-payment-fields";
+import type { SellableDefectSkuRow } from "@/lib/defects/queries";
+import { conditionNoteFormProblem } from "@/lib/orders/defect-line";
+import { DefectLinePicker, defectSkuLabel, emptyDefectLine, type DefectLineDraft } from "./defect-line-picker";
 
 type CustomerMode = "none" | "existing" | "new";
 
@@ -33,15 +36,24 @@ export function OrderForm({
   variants,
   paymentOptions,
   tiktokNotice = null,
+  defectSkus = [],
+  initialDefectSku = null,
 }: {
   channels: ChannelOption[];
   variants: OrderableVariantRow[];
   paymentOptions: ManualPaymentOptions;
   tiktokNotice?: TikTokEntryNotice;
+  /** D31: finished goods with defect pcs on hand ("Stok cacat"). */
+  defectSkus?: SellableDefectSkuRow[];
+  /** "Jual sebagai barang cacat": start with a defect line for this SKU. */
+  initialDefectSku?: string | null;
 }) {
   const router = useRouter();
   const toast = useToast();
-  const [channelId, setChannelId] = useState<ChannelId>(channels[0]?.id ?? "offline");
+  // A sale of defect stock is a manual order: start on a manual channel when the form opens for one.
+  const [channelId, setChannelId] = useState<ChannelId>(
+    (initialDefectSku ? channels.find((channel) => !MARKETPLACE_CHANNEL_IDS.includes(channel.id))?.id : undefined) ?? channels[0]?.id ?? "offline",
+  );
   const [channelOrderNo, setChannelOrderNo] = useState("");
   const [orderDate, setOrderDate] = useState(todayInJakarta());
   const [status, setStatus] = useState<"awaiting_payment" | "to_ship">("to_ship");
@@ -57,6 +69,7 @@ export function OrderForm({
   const [shippingAddress, setShippingAddress] = useState("");
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<Record<string, OrderLine>>({});
+  const [defectLines, setDefectLines] = useState<DefectLineDraft[]>(() => (initialDefectSku ? [emptyDefectLine("initial", initialDefectSku)] : []));
   const [discountAmount, setDiscountAmount] = useState("");
   const [shippingAmount, setShippingAmount] = useState("");
 
@@ -89,9 +102,35 @@ export function OrderForm({
 
   function handleSubmit() {
     setError(null);
-    const items = Object.entries(lines)
+    const sellableItems = Object.entries(lines)
       .filter(([, line]) => line.qty > 0)
       .map(([sku, line]) => ({ sku, qty: line.qty, unitPrice: line.unitPrice }));
+    // D31: "Stok cacat" lines, checked here for a clear message; the server re-checks every rule.
+    const defectSkuBySku = new Map(defectSkus.map((row) => [row.sku, row]));
+    const seenDefect = new Set<string>();
+    for (const [index, line] of defectLines.entries()) {
+      const n = index + 1;
+      const row = defectSkuBySku.get(line.sku);
+      if (!row) return setError(`Pilih SKU untuk barang cacat ${n}.`);
+      if (seenDefect.has(line.sku) || sellableItems.some((item) => item.sku === line.sku)) {
+        return setError(`${defectSkuLabel(row)} sudah ada di pesanan ini. Satu SKU hanya bisa dari satu sumber stok per pesanan.`);
+      }
+      seenDefect.add(line.sku);
+      const qty = Number(line.qty);
+      if (!Number.isInteger(qty) || qty <= 0) return setError(`Jumlah barang cacat ${n} harus bilangan bulat lebih dari 0.`);
+      if (qty > row.qty) return setError(`Stok cacat ${defectSkuLabel(row)} tidak cukup (tersisa ${row.qty}).`);
+      if (line.unitPrice.trim() === "") return setError(`Harga satuan barang cacat ${n} wajib diisi.`);
+      const noteProblem = conditionNoteFormProblem(line.conditionNote);
+      if (noteProblem) return setError(`Barang cacat ${n}: ${noteProblem}`);
+    }
+    if (defectLines.length > 0 && isMarketplace) {
+      setError("Barang cacat hanya bisa dijual lewat pesanan manual (WhatsApp, Instagram, offline), tidak lewat Shopee atau TikTok.");
+      return;
+    }
+    const items = [
+      ...sellableItems,
+      ...defectLines.map((line) => ({ sku: line.sku, qty: Number(line.qty), unitPrice: line.unitPrice, stockSource: "defect" as const, conditionNote: line.conditionNote })),
+    ];
     if (items.length === 0) {
       setError("Pilih minimal 1 item untuk dipesan.");
       return;
@@ -294,6 +333,16 @@ export function OrderForm({
       </div>
 
       <OrderItemPicker variants={variants} lines={lines} onLineChange={handleLineChange} />
+
+      {isMarketplace ? (
+        defectLines.length > 0 && (
+          <p role="alert" className="rounded-lg border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-700">
+            Barang cacat hanya bisa dijual lewat pesanan manual. Pilih kanal WhatsApp, Instagram, atau offline.
+          </p>
+        )
+      ) : (
+        <DefectLinePicker skus={defectSkus} lines={defectLines} onChange={setDefectLines} disabled={pending} />
+      )}
 
       <div className="grid grid-cols-2 gap-3">
         <div>

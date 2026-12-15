@@ -18,6 +18,8 @@ import {
 } from "drizzle-orm/pg-core";
 import { checkArraySubset, checkIn, citext, createdAtOnly, timestamps } from "./columns";
 import { sizeCharts } from "./content";
+// Lazy references only (`() => orderItems.id`): orders.ts imports this module too.
+import { orderItems } from "./orders";
 import {
   COST_COMPONENT_TYPES,
   COST_COMPONENT_UNITS,
@@ -791,6 +793,9 @@ export const productionBatchClosingLines = pgTable(
     inStockQty: integer("in_stock_qty").notNull(),
     heldQty: integer("held_qty").notNull(),
     releasedQty: integer("released_qty").notNull(),
+    /** Migration 0078 (D31): defect pcs of the line already sold through a manual order (their difference
+     * is in sold_amount, 5-1101, like sold sellable pcs). DEFAULT 0 for every row the previous release writes. */
+    defectSoldQty: integer("defect_sold_qty").notNull().default(0),
     /** 1-1504, via the stock_movements revaluation row. */
     stockAmount: bigint("stock_amount", { mode: "number" }).notNull(),
     /** 5-1101: units already sold. */
@@ -807,7 +812,7 @@ export const productionBatchClosingLines = pgTable(
     check("production_batch_closing_lines_unit_cost_check", sql`${table.provisionalUnitCost} >= 0 and ${table.finalUnitCost} >= 0`),
     check(
       "production_batch_closing_lines_qty_check",
-      sql`${table.acceptedQty} >= 0 and ${table.inStockQty} >= 0 and ${table.inStockQty} <= ${table.acceptedQty} and ${table.heldQty} >= 0 and ${table.releasedQty} >= 0 and ${table.deliveredQty} = ${table.acceptedQty} + ${table.heldQty} + ${table.releasedQty}`,
+      sql`${table.acceptedQty} >= 0 and ${table.inStockQty} >= 0 and ${table.inStockQty} <= ${table.acceptedQty} and ${table.heldQty} >= 0 and ${table.releasedQty} >= 0 and ${table.defectSoldQty} >= 0 and ${table.deliveredQty} = ${table.acceptedQty} + ${table.heldQty} + ${table.releasedQty} + ${table.defectSoldQty}`,
     ),
   ],
 );
@@ -1673,6 +1678,10 @@ export const defectMovements = pgTable(
     // Asia/Jakarta calendar date (the receipt's received_at for a 'reject'); a display/reporting
     // label only, the ledger's own order stays insertion order.
     occurredAt: date("occurred_at", { mode: "string" }).notNull(),
+    // Migration 0078 (D31): the order line a 'sale' row left for, copied onto its reversal (a cancel
+    // before shipping), so "which order took these defects" is one indexed read and a cancel finds its
+    // rows without a self-join.
+    orderItemId: uuid("order_item_id").references((): AnyPgColumn => orderItems.id, { onDelete: "restrict" }),
     // Migration 0077 (D30): set exactly on a 'revaluation' row, the batch closing that wrote it.
     productionBatchClosingId: uuid("production_batch_closing_id").references((): AnyPgColumn => productionBatchClosings.id, {
       onDelete: "restrict",
@@ -1698,6 +1707,7 @@ export const defectMovements = pgTable(
     index("defect_movements_purchase_item_id_idx").on(table.purchaseItemId),
     index("defect_movements_production_batch_item_id_idx").on(table.productionBatchItemId),
     index("defect_movements_goods_receipt_item_id_idx").on(table.goodsReceiptItemId),
+    index("defect_movements_order_item_id_idx").on(table.orderItemId),
     index("defect_movements_reversed_by_staff_user_id_idx").on(table.reversedByStaffUserId),
     index("defect_movements_created_by_staff_user_id_idx").on(table.createdByStaffUserId),
     // One 'reject' movement per receipt line: a double-posted reject is impossible at the DB level.
@@ -1767,7 +1777,13 @@ export const defectMovements = pgTable(
       .on(table.productionBatchClosingId, table.productionBatchItemId)
       .where(sql`${table.type} = 'revaluation'`),
     check("defect_movements_reject_qty_check", sql`${table.type} <> 'reject' or ${table.qty} > 0`),
-    check("defect_movements_outflow_qty_check", sql`${table.type} not in ('return_out', 'dispose') or ${table.qty} < 0`),
+    check("defect_movements_outflow_qty_check", sql`${table.type} not in ('return_out', 'dispose', 'sale') or ${table.qty} < 0`),
+    // A sale (0078, D31) names its order line, and only a sale or its reversal names one; a sale is
+    // always a finished-goods SKU from a production batch line.
+    check(
+      "defect_movements_sale_order_item_check",
+      sql`(${table.type} <> 'sale' or (${table.orderItemId} is not null and ${table.itemKind} = 'sku')) and (${table.orderItemId} is null or ${table.type} in ('sale', 'reversal'))`,
+    ),
     check("defect_movements_whole_qty_check", sql`${table.itemKind} = 'fabric' or ${table.qty} = round(${table.qty})`),
     check(
       "defect_movements_reject_receipt_item_check",

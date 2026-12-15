@@ -50,6 +50,7 @@ export type MappingFamily =
   | "tiktok_payout"
   | "tiktok_adjustment"
   | "revenue_channel"
+  | "revenue_defect"
   | "supplier_payable"
   | "paid_from_cash_bank"
   | "owner_equity";
@@ -66,6 +67,8 @@ export function mappingFamily(mappingKey: string): MappingFamily | null {
   if (mappingKey === "cash.tiktok_payout") return "tiktok_payout";
   if (mappingKey.startsWith("tiktok.adjustment.")) return "tiktok_adjustment";
   if (mappingKey.startsWith("revenue.channel.")) return "revenue_channel";
+  // Migration 0078 (D-31): defect goods sold through manual orders, a revenue account like a channel.
+  if (mappingKey === "revenue.defect_goods") return "revenue_defect";
   if (mappingKey.startsWith("supplier_payable.")) return "supplier_payable";
   // Migration 0067 ("Dibayar dari", Prive): exact keys, as the trigger lists them.
   if (mappingKey === PAID_FROM_MAPPING_KEYS.bank || mappingKey === PAID_FROM_MAPPING_KEYS.cash) return "paid_from_cash_bank";
@@ -120,6 +123,7 @@ export function mappingTargetProblem(mappingKey: string, account: MappingTargetA
     case "owner_equity":
       return account.type === "equity" ? null : "not_equity";
     case "revenue_channel":
+    case "revenue_defect":
       return account.type === "revenue" ? null : "not_revenue";
     case "supplier_payable":
       return account.type === "liability" ? null : "not_liability";

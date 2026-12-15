@@ -7,7 +7,6 @@ import { formatRupiah } from "@ammari/ui/lib";
 import type { DefectDisposalType } from "@ammari/db/schema";
 import { DEFECT_DISPOSAL_TYPE_LABELS } from "@/lib/defects/labels";
 import { lineOutflowValue, type LineDefectTotals } from "@/lib/defects/valuation";
-import { parseRupiah } from "@/lib/products/money";
 import { todayInJakarta } from "@/lib/products/jakarta-date";
 import { disposeDefectsAction, returnDefectsAction, reverseDefectMovementAction } from "../../stock/defects/actions";
 
@@ -153,8 +152,9 @@ export function ReturnDefectsButton({ sourceType, lineId, itemLabel, maxQty, isF
   );
 }
 
+// D31 (2026-12-15): no Lelang for a new release; barang jadi cacat are sold through a manual order
+// ("Jual sebagai barang cacat"). Earlier lelang rows stay visible and reversible in the history.
 const DISPOSAL_OPTIONS: readonly { value: DefectDisposalType; hint: string }[] = [
-  { value: "auction", hint: "Dijual murah, isi uang yang benar-benar diterima." },
   { value: "donation", hint: "Diberikan (zakat, sedekah, CSR). Hasil Rp 0." },
   { value: "discarded", hint: "Tidak bisa dipakai sama sekali. Hasil Rp 0." },
 ];
@@ -176,8 +176,7 @@ export function DisposeDefectsButton({
   const today = todayInJakarta();
   const [open, setOpen] = useState(false);
   const [qty, setQty] = useState("");
-  const [disposalType, setDisposalType] = useState<DefectDisposalType>("auction");
-  const [proceeds, setProceeds] = useState("");
+  const [disposalType, setDisposalType] = useState<DefectDisposalType>("donation");
   const [occurredAt, setOccurredAt] = useState(today);
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -186,13 +185,12 @@ export function DisposeDefectsButton({
 
   const parsedQty = parseQty(qty, maxQty, isFabric);
   const releasedValue = lineTotals && "qty" in parsedQty ? previewOutflowValue(lineTotals, parsedQty.qty) : null;
-  const proceedsAmount = disposalType === "auction" ? (parseRupiah(proceeds) ?? 0) : 0;
-  const netLoss = releasedValue !== null ? releasedValue - proceedsAmount : null;
+  // Hibah and Dibuang have no proceeds: the whole released value is the loss.
+  const netLoss = releasedValue;
 
   function handleConfirm() {
     setError(null);
     if ("error" in parsedQty) return setError(parsedQty.error);
-    if (disposalType === "auction" && !(proceedsAmount > 0)) return setError("Hasil lelang wajib diisi dan lebih dari Rp 0.");
     if (note.trim() === "") return setError("Catatan wajib diisi.");
     startTransition(async () => {
       const result = await disposeDefectsAction({
@@ -200,8 +198,8 @@ export function DisposeDefectsButton({
         lineId,
         qty: qty.trim(),
         disposalType,
-        // Hidden and forced to Rp 0 for Hibah and Dibuang/Dimusnahkan (D24/D29).
-        proceeds: disposalType === "auction" ? proceeds : "",
+        // Rp 0 for Hibah and Dibuang/Dimusnahkan (D24/D29), the only types of a new release (D31).
+        proceeds: "",
         note,
         occurredAt,
       });
@@ -223,8 +221,7 @@ export function DisposeDefectsButton({
         aria-label={`Pelepasan barang cacat: ${itemLabel}`}
         onClick={() => {
           setQty(String(maxQty));
-          setDisposalType("auction");
-          setProceeds("");
+          setDisposalType("donation");
           setOccurredAt(today);
           setNote("");
           setError(null);
@@ -237,7 +234,7 @@ export function DisposeDefectsButton({
         open={open}
         onOpenChange={setOpen}
         title={`Pelepasan ${itemLabel}`}
-        description="Barang cacat keluar dari stok cacat dan tidak diganti. Sisa yang ditunggu tidak bertambah."
+        description="Barang cacat keluar dari stok cacat dan tidak diganti (hibah atau dibuang). Sisa yang ditunggu tidak bertambah. Untuk menjual barang jadi cacat, pakai Jual sebagai barang cacat di halaman Stok cacat."
         confirmLabel="Lepas barang"
         confirmVariant="danger"
         onConfirm={handleConfirm}
@@ -270,14 +267,6 @@ export function DisposeDefectsButton({
               </label>
             ))}
           </fieldset>
-          {disposalType === "auction" && (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor={`${idPrefix}-proceeds`} required>
-                Hasil lelang
-              </Label>
-              <Input id={`${idPrefix}-proceeds`} inputMode="numeric" placeholder="mis. 50.000" value={proceeds} onChange={(event) => setProceeds(event.target.value)} />
-            </div>
-          )}
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={`${idPrefix}-date`} required>
               Tanggal

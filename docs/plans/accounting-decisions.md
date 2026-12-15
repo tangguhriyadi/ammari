@@ -3,7 +3,7 @@
 Untuk: Ibu (akuntan Ammari)
 Dari: tim aplikasi Ammari
 
-**Status: semua keputusan sudah DIPUTUSKAN** (1 sampai 30). Keputusan 1 sampai 25 diputuskan oleh pemilik dan
+**Status: semua keputusan sudah DIPUTUSKAN** (1 sampai 31). Keputusan 1 sampai 25 diputuskan oleh pemilik dan
 akuntan pada 26 November 2026. Pada **29 November 2026** pemilik mengubah Keputusan 22, menambah
 Keputusan 23, memberi catatan pada Keputusan 17 dan 20, dan menetapkan Keputusan 26 dan 27. Semua
 perubahan 29 November bersifat **final** dari pemilik; tidak ada persetujuan terpisah dari akuntan. Pada
@@ -11,7 +11,9 @@ perubahan 29 November bersifat **final** dari pemilik; tidak ada persetujuan ter
 mengubah Keputusan 27 karenanya, dan menetapkan Keputusan 28 (pencairan Midtrans dari email). Keputusan 28
 mengganti waktu pencatatan biaya Midtrans pada Keputusan 8 sampai fitur biaya A aktif. Pada
 **9 Desember 2026** pemilik menetapkan Keputusan 30 (HPP batch produksi dihitung dari jumlah yang
-benar-benar diterima), yang menggantikan sebagian Keputusan 15 untuk batch produksi.
+benar-benar diterima), yang menggantikan sebagian Keputusan 15 untuk batch produksi. Pada
+**15 Desember 2026** pemilik menetapkan Keputusan 31 (barang jadi cacat boleh dijual, hanya lewat
+pesanan manual), yang mengubah bagian lelang pada Keputusan 7.
 Rincian teknisnya ada di [books-from-october.md](books-from-october.md) (tanda "Q-n" di bawah
 menunjuk ke pertanyaan di §14 dokumen itu).
 
@@ -124,6 +126,10 @@ marketplace dicatat sebagai **beban penjualan**.
 
 **Tidak dipilih:** hasil lelang sebagai pengurang beban barang cacat; barang cacat dilepas sebagai
 bagian dari HPP.
+
+**Diubah oleh Keputusan 31 (15 Desember 2026):** pelepasan baru tidak lagi bisa berupa lelang; barang jadi
+cacat dijual lewat pesanan manual. Lelang yang sudah tercatat tetap dibukukan seperti di atas dan tetap
+bisa dibatalkan.
 
 ---
 
@@ -613,6 +619,50 @@ kehilangan persediaan* (Keputusan 15).
 mencatat utang jasa dari jumlah rencana lalu mengoreksinya saat batch ditutup (utang akan salah
 selama batch berjalan); menilai ulang *Barang terjual belum dikirim* per pesanan.
 
+### 31. Barang jadi cacat dijual lewat pesanan manual — DIPUTUSKAN (15 Desember 2026)
+
+**Latar:** barang jadi cacat (dari penerimaan hasil produksi) selama ini hanya bisa ditukar ke penjahit
+atau dilepas (lelang, hibah, dibuang). Pemilik ingin barang cacat bisa **dijual**, tetapi hanya oleh staf
+dan dengan kondisi yang jelas untuk pembeli.
+
+**Aturan:**
+- **Hanya lewat pesanan manual** (WhatsApp, Instagram, offline). Saat menambah item, staf memilih sumber
+  stok **"Stok normal"** atau **"Stok cacat"**. Baris stok cacat mengambil dari stok cacat SKU itu (tidak
+  pernah dari stok normal) dan ditolak bila jumlahnya melebihi stok cacat yang ada. Stok cacat **tidak
+  pernah** ditawarkan di website, keranjang/checkout, TikTok/Shopee, atau sinkron stok mana pun.
+- **Harga diisi staf** (tidak ada harga bawaan dari harga jual). **"Catatan kondisi" wajib** (3–200 huruf,
+  misalnya "jahitan lengan lepas"), tampil di halaman pesanan dan di kartu yang dicetak saat packing,
+  bersama tulisan **"Dijual apa adanya — tidak bisa ditukar atau dikembalikan"**.
+- **Tidak ada retur atau tukar** untuk pesanan yang berisi barang cacat (ditolak di server dan di layar).
+- **Pembukuan** (mengikuti aturan pesanan manual S1–S6; versi aturan penjualan naik ke 3, hanya untuk
+  pesanan yang berisi barang cacat):
+  - saat barang cacat keluar untuk pesanan (Siap Kirim): Dr *Barang terjual belum dikirim* (1-1505) /
+    Cr *Persediaan barang cacat* (1-1506), sebesar **nilai yang dibawa** unit itu (HPP sementara batch,
+    atau HPP akhir setelah "Tutup batch", Keputusan 30);
+  - saat dikirim: penjualan baris cacat ke akun baru terkunci **4-1106 Penjualan barang cacat** (kelompok
+    Penjualan, lewat kunci pemetaan `revenue.defect_goods`, bukan kode di aturan), baris lain ke akun
+    kanalnya seperti biasa; HPP (5-1101) termasuk nilai unit cacat itu, keluar dari 1-1505;
+  - uang pesanan ("Diterima ke", Prive, dan seterusnya) tidak berubah (Keputusan 3, 26).
+- **Batal sebelum dikirim:** unit kembali ke stok cacat dengan nilai persis saat keluar (jurnal pembalik
+  1-1506 / 1-1505). Setelah dikirim pesanan tidak bisa dibatalkan (aturan status pesanan) dan tidak bisa
+  diretur.
+- **Tutup batch (Keputusan 30):** unit cacat yang sudah dijual dihitung **sudah terjual**: selisih HPP
+  akhirnya masuk *HPP barang jadi* (5-1101), sama seperti barang baik yang sudah terjual (bukan 6-4103).
+- **Lelang dihapus untuk pelepasan baru.** Pelepasan tinggal *Hibah* dan *Dibuang/Dimusnahkan*. Lelang
+  yang sudah tercatat tetap terbaca dan tetap bisa dibatalkan. Baris barang cacat di halaman *Stok cacat*
+  punya tombol **"Jual sebagai barang cacat"** yang membuka pesanan manual baru dengan SKU itu dan sumber
+  stok cacat.
+- **Laporan:** Laba rugi menampilkan *Penjualan barang cacat* sebagai baris sendiri; ringkasan penjualan
+  per kanal di Beranda menampilkan baris *Penjualan barang cacat*; riwayat barang cacat di halaman batch
+  menampilkan unit yang terjual dengan nomor pesanannya.
+
+Catatan: barang cacat dari pembelian adalah kain/aksesoris (bukan barang jadi), jadi tidak bisa dijual
+lewat pesanan; untuk itu pelepasan tinggal Hibah atau Dibuang.
+
+**Tidak dipilih:** menjual barang cacat di website atau marketplace; harga bawaan dari harga jual; retur
+untuk barang cacat; tetap memakai lelang (hasilnya *Pendapatan lain-lain*) untuk barang jadi cacat;
+mencatat penjualan cacat sebagai pengurang beban barang cacat.
+
 ---
 
 ## Ringkasan
@@ -653,3 +703,4 @@ tambahan 29 November 2026 diputuskan pemilik (final). Nomornya sama dengan nomor
 | 28 | Pencairan Midtrans dari email | Dibukukan otomatis dari email "Payout Request" yang terbukti dari Midtrans; gagal periksa = ditahan; sudah dicatat manual = tidak dibukukan lagi; biaya dari email sampai fitur biaya A aktif |
 | 29 | Tombol "Ubah" | Jurnal manual diubah = dibalik + dicatat ulang dalam satu transaksi, selama bulan terbuka; jurnal otomatis diubah di sumbernya; lampiran diganti/dihapus = dibatalkan, file tetap ada |
 | 30 | HPP batch produksi | Dari potong yang diterima (baik + cacat); jasa per potong diterima, utang jasa mengikutinya; HPP sementara saat berjalan, "Tutup batch" menilai ulang stok, selisih terjual ke HPP; tanpa kerugian karena kurang dari rencana |
+| 31 | Barang jadi cacat dijual | Hanya lewat pesanan manual (Stok cacat), harga diisi staf, catatan kondisi wajib, tanpa retur/tukar; penjualan ke 4-1106 lewat pemetaan, HPP = nilai yang dibawa; terjual dihitung saat Tutup batch; lelang baru dihapus |

@@ -4,7 +4,7 @@ import { RankBars, type RankDatum } from "@/components/charts/rank-bars";
 import { shareBps } from "@/lib/overview/charts";
 import { formatCompactRupiah, formatPercentBps } from "@/lib/overview/format";
 import type { ResolvedPeriod } from "@/lib/overview/period";
-import { getChannelBreakdown, getProductTypeBreakdown } from "@/lib/overview/queries";
+import { getChannelBreakdown, getDefectSalesSummary, getProductTypeBreakdown } from "@/lib/overview/queries";
 
 const EMPTY = "Belum ada penjualan di periode ini.";
 
@@ -26,7 +26,7 @@ function leaderSummary(rows: readonly { label: string; value: number }[], of: st
  * finance.view_profit it ranks by orders and no amount is selected (D9).
  */
 export async function OverviewChannelBreakdown({ resolved, canViewProfit, className }: { resolved: ResolvedPeriod; canViewProfit: boolean; className?: string }) {
-  const rows = await getChannelBreakdown(resolved.current, { canViewProfit });
+  const [rows, defectSales] = await Promise.all([getChannelBreakdown(resolved.current, { canViewProfit }), getDefectSalesSummary(resolved.current, { canViewProfit })]);
   const totalOmzet = rows.reduce((sum, row) => sum + (row.omzet ?? 0), 0);
   const totalOrders = rows.reduce((sum, row) => sum + row.orders, 0);
 
@@ -50,11 +50,11 @@ export async function OverviewChannelBreakdown({ resolved, canViewProfit, classN
         },
   );
 
-  return (
+  const chart = (
     <RankBars
       id="overview-channels"
       testId="overview-channels"
-      className={className}
+      className={defectSales ? undefined : className}
       title="Per kanal"
       summary={leaderSummary(
         data.map((datum) => ({ label: datum.label, value: datum.value })),
@@ -64,6 +64,17 @@ export async function OverviewChannelBreakdown({ resolved, canViewProfit, classN
       headers={["Kanal", canViewProfit ? "Omzet" : "Pesanan", "Keterangan"]}
       emptyText={EMPTY}
     />
+  );
+  if (!defectSales) return chart;
+  // D31: defect goods sold through manual orders, its own line (already inside the channels above).
+  return (
+    <div className={`flex flex-col gap-2 ${className ?? ""}`}>
+      {chart}
+      <p className="text-sm text-neutral-700" data-testid="overview-defect-sales">
+        <span className="font-medium text-neutral-900">Penjualan barang cacat</span>
+        {defectSales.amount !== null && <>: {formatRupiah(defectSales.amount)}</>} · {formatNumber(defectSales.pcs)} pcs dari {formatNumber(defectSales.orders)} pesanan (sudah termasuk di atas)
+      </p>
+    </div>
   );
 }
 

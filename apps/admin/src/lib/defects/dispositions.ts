@@ -3,6 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import {
   accessories,
   DEFECT_DISPOSAL_TYPES,
+  NEW_DEFECT_DISPOSAL_TYPES,
   defectMovements,
   fabricColors,
   fabrics,
@@ -338,10 +339,15 @@ export interface DisposeDefectsInput {
   occurredAt: string;
 }
 
-/** D24/D29: Lelang needs proceeds > 0; Hibah and Dibuang/Dimusnahkan are exactly Rp 0. Pure, so the
- * server action and this module apply the same rule (the DB CHECKs are the backstop). */
-export function validateDisposal(disposalType: DefectDisposalType, proceedsAmount: number): string | null {
+export const AUCTION_RETIRED_MESSAGE = 'Lelang tidak lagi tersedia untuk pelepasan baru. Jual barang cacat lewat pesanan manual ("Jual sebagai barang cacat").';
+
+/** D24/D29: Lelang needs proceeds > 0; Hibah and Dibuang/Dimusnahkan are exactly Rp 0. D31 (2026-12-15):
+ * a NEW release is Hibah or Dibuang only (selling goes through a manual order); an earlier Lelang row
+ * stays readable and reversible. Pure, so the server action and this module apply the same rule (the DB
+ * CHECKs are the backstop). */
+export function validateDisposal(disposalType: DefectDisposalType, proceedsAmount: number, { allowRetiredAuction = false }: { allowRetiredAuction?: boolean } = {}): string | null {
   if (!DEFECT_DISPOSAL_TYPES.includes(disposalType)) return "Jenis pelepasan tidak valid.";
+  if (!allowRetiredAuction && !(NEW_DEFECT_DISPOSAL_TYPES as readonly string[]).includes(disposalType)) return AUCTION_RETIRED_MESSAGE;
   if (!Number.isSafeInteger(proceedsAmount) || proceedsAmount < 0) return "Hasil lelang tidak valid.";
   if (disposalType === "auction" && proceedsAmount <= 0) return "Hasil lelang wajib diisi dan lebih dari Rp 0.";
   if (disposalType !== "auction" && proceedsAmount !== 0) return "Hibah dan barang yang dibuang tidak punya hasil (Rp 0).";
@@ -353,11 +359,18 @@ export function validateDisposal(disposalType: DefectDisposalType, proceedsAmoun
  * at the line's own defect value, disposal_type + proceeds_amount). NO change to qtySettled, outstanding or
  * status: releasing is the owner accepting the shortfall, never room for a replacement. No journal
  * entry anywhere — the proceeds are stored for a future accounting module. One audit entry. */
-export async function disposeDefects(input: DisposeDefectsInput, actorStaffUserId: string, db: Database = defaultDb) {
+export async function disposeDefects(
+  input: DisposeDefectsInput,
+  actorStaffUserId: string,
+  db: Database = defaultDb,
+  /** Tests only (never passed by a server action): write a Lelang row the way the release before D31
+   * did, so the history, reversal and reporting of earlier lelang rows stay covered. */
+  options: { legacyAuction?: boolean } = {},
+) {
   const note = input.note.trim();
   if (note === "") throw new FieldError("note", "Catatan wajib diisi.");
   if (note.length > MAX_TEXT) throw new FieldError("note", "Catatan terlalu panjang.");
-  const invalid = validateDisposal(input.disposalType, input.proceedsAmount);
+  const invalid = validateDisposal(input.disposalType, input.proceedsAmount, { allowRetiredAuction: options.legacyAuction === true });
   if (invalid) throw new FieldError("proceedsAmount", invalid);
   assertOccurredAt(input.occurredAt);
 
@@ -401,6 +414,7 @@ export async function reverseDefectMovement(movementId: string, actorStaffUserId
     }
     if (peek.type === "reversal") throw new ActionError("Pembatalan tidak bisa dibatalkan lagi.");
     if (peek.type === "revaluation") throw new ActionError('Penyesuaian HPP akhir dibatalkan lewat batch-nya ("Batalkan penutupan").');
+    if (peek.type === "sale") throw new ActionError("Barang cacat yang terjual kembali ke stok cacat hanya lewat pembatalan pesanannya.");
 
     const source: DefectSourceLine = peek.purchaseItemId ? { purchaseItemId: peek.purchaseItemId } : { productionBatchItemId: peek.productionBatchItemId! };
     const line = await lockSourceLine(tx, source);

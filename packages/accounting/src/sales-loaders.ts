@@ -1,6 +1,6 @@
 import "server-only";
 import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
-import { auditLog, paymentNotifications, orderChannelFees, orderItems, orderManualPayments, orders, payments, shipments, stockMovements } from "@ammari/db/schema";
+import { auditLog, defectMovements, paymentNotifications, orderChannelFees, orderItems, orderManualPayments, orders, payments, shipments, stockMovements } from "@ammari/db/schema";
 import { qualifiedColumn } from "@ammari/db/sql-helpers";
 import type { Database } from "./ledger-write";
 import type { OrderSnapshot } from "./rules/sales";
@@ -48,6 +48,7 @@ export async function loadOrderSnapshots(db: Database): Promise<OrderSnapshot[]>
     .where(
       sql`${orderId} in (
         select oi.order_id from order_items oi join stock_movements sm on sm.ref_type = 'order_item' and sm.ref_id = oi.id::text
+        union select oi.order_id from order_items oi join defect_movements dm on dm.order_item_id = oi.id
         union select p.order_id from payments p where p.paid_at is not null
         union select s.order_id from shipments s where s.booked_at is not null and s.cost_amount is not null
       )`,
@@ -68,6 +69,28 @@ export async function loadOrderSnapshots(db: Database): Promise<OrderSnapshot[]>
       .orderBy(asc(stockMovements.createdAt), asc(stockMovements.id));
     for (const { orderId: id, type, ...movement } of movementRows) {
       if (type === "sale" || type === "return") byId.get(id)?.movements.push({ ...movement, type });
+    }
+
+    // D-31: the defect lines' sale rows and their cancels, and the defect lines' subtotal.
+    const defectRows = await db
+      .select({ orderId: orderItems.orderId, id: defectMovements.id, type: defectMovements.type, sku: defectMovements.sku, valueAmount: defectMovements.valueAmount, occurredAt: defectMovements.occurredAt })
+      .from(defectMovements)
+      .innerJoin(orderItems, eq(orderItems.id, defectMovements.orderItemId))
+      .where(and(inArray(orderItems.orderId, ids), inArray(defectMovements.type, ["sale", "reversal"])))
+      .orderBy(asc(defectMovements.createdAt), asc(defectMovements.id));
+    for (const { orderId: id, type, sku, ...movement } of defectRows) {
+      const order = byId.get(id);
+      if (!order) continue;
+      (order.defectMovements ??= []).push({ ...movement, sku: sku!, kind: type === "sale" ? "sale" : "cancel" });
+    }
+    const defectSubtotals = await db
+      .select({ orderId: orderItems.orderId, amount: sql<string>`sum(${orderItems.qty}::bigint * ${orderItems.unitPrice})::bigint` })
+      .from(orderItems)
+      .where(and(inArray(orderItems.orderId, ids), eq(orderItems.stockSource, "defect")))
+      .groupBy(orderItems.orderId);
+    for (const row of defectSubtotals) {
+      const order = byId.get(row.orderId);
+      if (order) order.defectSubtotalAmount = Number(row.amount);
     }
 
     const refundRows = (await db

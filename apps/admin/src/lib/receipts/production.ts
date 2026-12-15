@@ -553,6 +553,8 @@ export interface BatchReceiptLine {
   returned: number;
   /** Net pcs released ("Dilepas", S6). */
   released: number;
+  /** Net defect pcs sold through manual orders ("Terjual", D31). */
+  defectSold: number;
   /** planned − qtySettled (§4.2): rejects use up the planned pcs too. Negative when more than
    * planned was delivered (D30). */
   outstanding: number;
@@ -631,6 +633,7 @@ export async function getBatchReceiptSummary(batchId: string, db: Database = def
         defectHeld: dispositions.get(row.id)?.held ?? 0,
         returned: dispositions.get(row.id)?.returned ?? 0,
         released: dispositions.get(row.id)?.released ?? 0,
+        defectSold: dispositions.get(row.id)?.sold ?? 0,
         outstanding: row.qty - settled,
         delivered: settled,
       };

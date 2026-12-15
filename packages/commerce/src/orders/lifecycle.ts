@@ -3,11 +3,12 @@ import { and, desc, eq, inArray, notInArray, sql, type SQL } from "drizzle-orm";
 import { orderItems, orderNotifications, orders, products, productVariants, shipments, stockMovements, vouchers, MARKETPLACE_CHANNEL_IDS } from "@ammari/db/schema";
 import { resolveUnitPrice } from "@ammari/db/pricing";
 import { productPricingColumns } from "@ammari/db/pricing-columns";
-import type { ChannelId, OrderStatus } from "@ammari/db/schema";
+import type { ChannelId, OrderItemStockSource, OrderStatus } from "@ammari/db/schema";
 import { valueDeltaForConsumption } from "../inventory/moving-average";
 import { lockVariantForUpdate } from "../stock/lock";
 import { currentBalanceForSkuLocked } from "../stock/ledger";
 import { consumeReservationsForOrder, releaseReservationsForOrder } from "../stock/reservations";
+import { conditionNoteProblem, lockDefectSourcesForSkus, orderHasDefectLines, restoreDefectUnitsForOrder, sellDefectUnitsForOrderItems } from "../stock/defect-sale";
 import { ActionError, FieldError, isPostgresConstraintViolation, mapUniqueViolation } from "../errors";
 import { defaultDb, writeAuditLog, type Database, type Tx } from "../db";
 import { withAttentionFlags, withoutAttentionFlag } from "./attention";
@@ -26,6 +27,10 @@ export interface CreateOrderItemInput {
   sku: string;
   qty: number;
   unitPrice: number;
+  /** D31: "Stok cacat" draws from the SKU's defect stock (manual channels only). Default sellable. */
+  stockSource?: OrderItemStockSource;
+  /** "Catatan kondisi", required (3-200 chars) on a defect line, never on a sellable one. */
+  conditionNote?: string | null;
 }
 
 export interface CreateOrderInput {
@@ -73,10 +78,20 @@ const ORDER_CONSTRAINT_FIELDS = {
  * go negative, never a generic "stock tidak cukup". */
 export async function decrementStockForOrderItems(
   tx: Tx,
-  items: readonly { id: string; sku: string; qty: number }[],
+  items: readonly { id: string; sku: string; qty: number; stockSource?: OrderItemStockSource }[],
   actorStaffUserId: string | null,
 ): Promise<void> {
-  const sorted = [...items].sort((a, b) => (a.sku < b.sku ? -1 : a.sku > b.sku ? 1 : 0));
+  // D31: a defect line leaves defect stock (defect_movements), never stock_movements. Its source batches
+  // are locked FIRST, then every variant of the order in one sorted pass, so this transaction takes the
+  // same batch → variant order as receipts, dispositions and a batch close (no deadlock against them).
+  const defectItems = items.filter((item) => item.stockSource === "defect");
+  const sellableItems = items.filter((item) => item.stockSource !== "defect");
+  let lockedBatchIds: Set<string> = new Set();
+  if (defectItems.length > 0) {
+    lockedBatchIds = await lockDefectSourcesForSkus(tx, defectItems.map((item) => item.sku));
+    for (const sku of [...new Set(items.map((item) => item.sku))].sort()) await lockVariantForUpdate(tx, sku);
+  }
+  const sorted = [...sellableItems].sort((a, b) => (a.sku < b.sku ? -1 : a.sku > b.sku ? 1 : 0));
   for (const item of sorted) {
     await lockVariantForUpdate(tx, item.sku);
     const balance = await currentBalanceForSkuLocked(tx, item.sku);
@@ -100,6 +115,7 @@ export async function decrementStockForOrderItems(
       .set({ unitCost: Math.round(-valueAmount / item.qty) })
       .where(eq(orderItems.id, item.id));
   }
+  await sellDefectUnitsForOrderItems(tx, defectItems, lockedBatchIds, actorStaffUserId);
 }
 
 /** The exact-reversal counterpart to decrementStockForOrderItems — one `return` row per item,
@@ -110,9 +126,12 @@ export async function decrementStockForOrderItems(
  * concurrent writer to race against — the inserted row is a pure function of the order_item and
  * its own original sale movement. If the item is later found damaged, staff record that
  * separately via "Sesuaikan stok -> rusak" (adjustStock) — a return never assumes damage. */
-async function restoreStockForOrderItems(tx: Tx, orderId: string, actorStaffUserId: string | null): Promise<void> {
+async function restoreStockForOrderItems(tx: Tx, order: { id: string; orderNo: string }, actorStaffUserId: string | null): Promise<void> {
+  const orderId = order.id;
   const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, orderId));
-  for (const item of items) {
+  // D31: defect lines go back to defect stock (exact reversals of their sale rows), never to stock_movements.
+  await restoreDefectUnitsForOrder(tx, orderId, actorStaffUserId, order.orderNo);
+  for (const item of items.filter((line) => line.stockSource !== "defect")) {
     const [saleMovement] = await tx
       .select({ valueAmount: stockMovements.valueAmount })
       .from(stockMovements)
@@ -159,14 +178,27 @@ async function manualListUnitPrices(
   return result;
 }
 
-function validateOrderItemsInput(items: readonly CreateOrderItemInput[]): void {
+export const DEFECT_LINE_MARKETPLACE_MESSAGE = "Barang cacat hanya bisa dijual lewat pesanan manual (WhatsApp, Instagram, offline), tidak lewat Shopee atau TikTok.";
+export const DEFECT_LINE_NO_RETURN_MESSAGE = "Pesanan ini berisi barang cacat yang dijual apa adanya, jadi tidak bisa diretur atau ditukar.";
+export const DEFECT_LINE_NO_EDIT_MESSAGE = "Item pesanan dengan barang cacat tidak bisa diubah. Batalkan dan buat pesanan baru.";
+
+function validateOrderItemsInput(items: readonly CreateOrderItemInput[], channelId: ChannelId | null): void {
   if (items.length === 0) throw new ActionError("Pesanan harus punya minimal 1 item.");
   const seen = new Set<string>();
   for (const item of items) {
-    if (item.qty <= 0) throw new FieldError(item.sku, `Jumlah untuk SKU ${item.sku} harus lebih dari 0.`);
+    if (!Number.isInteger(item.qty) || item.qty <= 0) throw new FieldError(item.sku, `Jumlah untuk SKU ${item.sku} harus lebih dari 0.`);
     if (item.unitPrice < 0) throw new FieldError(item.sku, `Harga untuk SKU ${item.sku} tidak boleh negatif.`);
+    // One line per SKU (order_items_order_id_sku_key): the same SKU from normal and defect stock in one
+    // order is two orders.
     if (seen.has(item.sku)) throw new FieldError(item.sku, `SKU ${item.sku} muncul lebih dari sekali dalam pesanan ini.`);
     seen.add(item.sku);
+    if (item.stockSource === "defect") {
+      if (channelId === null || MARKETPLACE_CHANNEL_IDS.includes(channelId)) throw new FieldError(item.sku, DEFECT_LINE_MARKETPLACE_MESSAGE);
+      const problem = conditionNoteProblem(item.conditionNote);
+      if (problem) throw new FieldError(`conditionNote.${item.sku}`, problem);
+    } else if (item.conditionNote != null && item.conditionNote.trim() !== "") {
+      throw new FieldError(item.sku, `Catatan kondisi hanya untuk barang dari stok cacat (SKU ${item.sku}).`);
+    }
   }
 }
 
@@ -182,7 +214,7 @@ export function normalizeChannelOrderNo(channelId: ChannelId, value: string | nu
 }
 
 export async function createOrder(input: CreateOrderInput, actorStaffUserId: string, db: Database = defaultDb, now: Date = new Date()) {
-  validateOrderItemsInput(input.items);
+  validateOrderItemsInput(input.items, input.channelId);
   if (MARKETPLACE_CHANNEL_IDS.includes(input.channelId) && !input.channelOrderNo?.trim()) {
     throw new FieldError("channelOrderNo", "Nomor pesanan marketplace wajib diisi untuk kanal ini.");
   }
@@ -217,7 +249,8 @@ export async function createOrder(input: CreateOrderInput, actorStaffUserId: str
         .returning();
       if (!order) throw new Error("failed to insert order");
 
-      const listUnitPrices = await manualListUnitPrices(tx, input.channelId, input.items, now);
+      // A defect line's price is typed by staff (D31): never a reduction of our list price.
+      const listUnitPrices = await manualListUnitPrices(tx, input.channelId, input.items.filter((item) => item.stockSource !== "defect"), now);
       const insertedItems = await tx
         .insert(orderItems)
         .values(
@@ -226,7 +259,9 @@ export async function createOrder(input: CreateOrderInput, actorStaffUserId: str
             sku: item.sku,
             qty: item.qty,
             unitPrice: item.unitPrice,
-            listUnitPrice: listUnitPrices.get(item.sku) ?? null,
+            listUnitPrice: item.stockSource === "defect" ? null : (listUnitPrices.get(item.sku) ?? null),
+            stockSource: item.stockSource ?? ("sellable" as const),
+            conditionNote: item.stockSource === "defect" ? (item.conditionNote?.trim() ?? null) : null,
             // Placeholder — overwritten by decrementStockForOrderItems below whenever this
             // order's starting status already requires stock to leave. Stays 0 for an
             // awaiting_payment order, where stock hasn't left yet (set for real on its later
@@ -283,10 +318,13 @@ export async function updateOrderItems(
   db: Database = defaultDb,
   now: Date = new Date(),
 ) {
-  validateOrderItemsInput(items);
+  validateOrderItemsInput(items, null);
   return db.transaction(async (tx) => {
     const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for("update").limit(1);
     if (!order) throw new ActionError("Pesanan tidak ditemukan.");
+    // D31: the line set is replaced below as sellable lines; a defect line (its source and note) is never
+    // edited in place.
+    if (await orderHasDefectLines(tx, orderId)) throw new ActionError(DEFECT_LINE_NO_EDIT_MESSAGE);
     if (order.status !== "awaiting_payment") {
       throw new ActionError("Item pesanan hanya bisa diubah selama status masih menunggu bayar. Batalkan dan buat pesanan baru.");
     }
@@ -522,6 +560,8 @@ export async function transitionOrderStatus(
       throw new ActionError(`Pesanan dengan status ini tidak bisa diubah ke status tersebut.`);
     }
     assertStaffMayMoveCheckoutOrder(order, toStatus, actorStaffUserId, options);
+    // D31: defect lines are sold as they are: no return (and no exchange, which would be a return).
+    if (toStatus === "returned" && (await orderHasDefectLines(tx, orderId))) throw new ActionError(DEFECT_LINE_NO_RETURN_MESSAGE);
     const shipment = toStatus === "shipped" ? shipmentDetailsOrThrow(options, order.paymentStatus !== null) : null;
     if (toStatus === "shipped" && actorStaffUserId !== null && order.channelId === "tiktok") await assertTikTokPackable(tx, orderId, options.now ?? new Date());
     // "Proses" of a checkout order paid while stock was short (plan §6.2): once the sale is
@@ -539,7 +579,7 @@ export async function transitionOrderStatus(
       await consumeReservationsForOrder(tx, orderId);
     } else if (endsOrder) {
       if (!STOCK_NOT_YET_DECREMENTED_STATUSES.includes(fromStatus)) {
-        await restoreStockForOrderItems(tx, orderId, actorStaffUserId);
+        await restoreStockForOrderItems(tx, order, actorStaffUserId);
       } else {
         // Unpaid: nothing left the ledger, only the hold (if any) is given back.
         await releaseReservationsForOrder(tx, orderId);

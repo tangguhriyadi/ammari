@@ -12,6 +12,12 @@ over planned pcs, frozen), D27's "short-close" meaning and §4.3's "Nilai belum 
 apply to production batches costed this way (`costing_method = 'delivered'`, migration 0077);
 purchases are unchanged. Design: §4.4.
 
+**2026-12-15, D31 (owner, accounting-decisions.md Keputusan 31):** defective finished goods can be
+**sold**, but only by staff through a manual order (a "Stok cacat" line), never on the storefront, cart,
+TikTok/Shopee or any stock sync. Lelang is gone for new releases. Migration 0078; design: §4.5. This
+supersedes the "never sellable, never ordered" wording of D14 for that one path, and D24's Lelang for new
+releases.
+
 Three linked changes:
 
 1. A **supplier master** (`/suppliers`), mandatory on every purchase, and attached to cost
@@ -122,6 +128,7 @@ them. Everything here is settled; nothing is open.
 | D27 | **A posted batch's planned quantity is not editable [owner N4]** — short-close instead, which is what it is for, and the existing freeze trigger already guarantees it. "Sisa" on a short-closed batch stays non-zero forever; the `closed` badge is what resolves that visually. |
 | D28 | **No per-supplier payable or amount-owed view now [owner N5]**, but the schema must stay able to support one: `purchases.supplier_id` plus `production_batch_costs.supplier_id` (D9) are together sufficient, and neither may be "simplified" away. |
 | D30 | **Production batches are costed on delivered pcs [owner, 2026-12-09, accounting-decisions.md Keputusan 30]**, superseding, for production batches with `costing_method = 'delivered'` only, D17 (over-receipt is allowed, shown as info), D20 (HPP/pcs is provisional until "Tutup batch" fixes the final HPP over delivered pcs) and the short-close loss of accounting D-15. The tailor's per-pcs fee follows delivered pcs (defects included), and 2-1102 follows it per receipt. Batches already received/closed on 2026-12-09 keep `planned` and every rule above. Design: §4.4. |
+| D31 | **Defective finished goods are sold through manual orders only [owner, 2026-12-15, accounting-decisions.md Keputusan 31]**. A manual order line has a stock source, `sellable` or `defect` (`order_items.stock_source`, migration 0078); a defect line draws from the SKU's defect stock (a `sale` defect movement per source line, FIFO, valued at the line's carried value, naming the order line), never from sellable stock, refuses more than is held, takes a typed price (no list price) and a required "Catatan kondisi" (3-200 chars), and is never returned or exchanged. Never on the storefront, cart/checkout, TikTok/Shopee or any stock sync (they read `stock_movements` only). A cancel before shipping writes the sale's exact reversal. A sale is not a settlement: qtySettled (and so the tailor's fee base) is unchanged. At "Tutup batch" (D30) sold defects count as already sold (5-1101). New releases are Hibah or Dibuang only; earlier Lelang rows stay readable and reversible. Design: §4.5. |
 | D29 | **A third disposal type, "Dibuang/Dimusnahkan" (`discarded`), proceeds fixed at Rp 0 [owner, answering N-new-1, 2026-10-19]**, alongside Lelang and Hibah. Hibah and Dibuang are both Rp 0 but mean different things — a donation is a deliberate giveaway worth showing (zakat/CSR), discarding is pure waste — so **wherever S6 shows disposal figures, discarded is reported separately from donation**, never folded into it. Because `defect_movements` and its disposal columns ship in migration 0026 (S5), the 0026 CHECKs already allow all three types (`DEFECT_DISPOSAL_TYPES = ['auction','donation','discarded']`, with `donation` and `discarded` sharing the `proceeds_amount = 0` CHECK); S6 adds the radio option and the reporting, with no CHECK migration. |
 
 ---
@@ -557,6 +564,49 @@ other type) and `stock_movements.ref_type = 'production_batch_closing'`. The pre
 writes or reads the new values beyond `SUM`s, which a qty-0 row does not disturb.
 
 ---
+
+### 4.5 Selling defect stock through a manual order (D31, 2026-12-15)
+
+**Schema (migration 0078, expand-only):** `order_items.stock_source` (`sellable` default, `defect`) and
+`condition_note` (set exactly on a defect line, 3-200 chars; a defect line has no `list_unit_price`);
+`defect_movements.order_item_id` (FK, restrict) and the movement type `sale` (qty < 0, a SKU, naming its
+order line; only a sale or its reversal names one; the reversal trigger also compares the order line);
+`production_batch_closing_lines.defect_sold_qty` (default 0, part of the delivered identity); the
+`order_manual_payments_guard` counts a defect sale as "stock left"; the locked account 4-1106 *Penjualan
+barang cacat* (`system_key revenue.defect_goods`) and the mapping `revenue.defect_goods` (a revenue
+account, enforced by the mapping guard).
+
+**Write path (`@ammari/commerce` stock/defect-sale.ts, called by decrementStockForOrderItems /
+restoreStockForOrderItems):** lock order (the order row, by the caller) → the batches whose lines hold the
+SKU's defects (sorted by id) → every variant of the order (sorted) → per defect line, allocate FIFO over
+the locked lines (oldest first) and write one `sale` row per line at `lineOutflowValue` (the same rule as a
+return or a release; it now lives in `@ammari/commerce/defect-valuation`), then `order_items.unit_cost`.
+A cancel locks the batches and writes each live sale's exact `reversal`. `qtySettled` filters
+`order_item_id IS NULL` as it filters `disposal_type IS NULL`, so a sale never changes outstanding or the
+fee base. A receipt reversal is refused while its line has a live sale (as for a return or release);
+"Batalkan" on a sale row is refused (cancel the order).
+
+**Accounting (sales rule v3, only for orders with a defect line; others keep v2):** D1 (defect_movement,
+id, sale), occurred_at: Dr 1-1505 / Cr 1-1506 at the carried value, its cancel the reversal row's own
+values; S3 credits the defect lines' subtotal to `revenue.defect_goods` and the rest to the channel's
+account, with HPP including the defect units. D-30 close: `soldAmount` = (accepted − in stock + defect
+sold) × (final − provisional); the reopen sends every defect pc sold at the close or since back through
+5-1101 and the remaining defect rest through 6-4103, still negating the close per line.
+
+**UI:** the order form's "Stok cacat" section (SKU with defect pcs on hand, qty, typed price, condition
+note); `/orders/new?defectSku=` from "Jual sebagai barang cacat" on `/stock/defects`; the order page, the
+packing pick list and the printed thank-you card show the condition and "Dijual apa adanya — tidak bisa
+ditukar atau dikembalikan"; no "Retur" on such an order; the batch output shows "Terjual cacat" and its
+defect history lists each sale with its order number; the release dialog offers Hibah and Dibuang only;
+Beranda's channel breakdown adds a "Penjualan barang cacat" line, and Laba rugi lists 4-1106 on its own.
+
+**Rollback:** 0078 itself is expand-only, but once a defect `sale` row exists, a release from before
+D31 would read it as a settling row (its qtySettled filters `disposal_type IS NULL` only), could reverse
+a reject receipt whose units were already sold, and its batch close would refuse that batch's line.
+Rolling back past this release is therefore safe only until the first defect sale is recorded.
+
+Purchase defects are fabric/accessories, never a SKU, so they cannot be sold this way; with Lelang gone
+they are returned, donated or discarded.
 
 ## 5. Transaction shapes (CLAUDE.md atomicity)
 

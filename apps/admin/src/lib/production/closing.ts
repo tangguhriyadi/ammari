@@ -90,13 +90,14 @@ async function closeInputs(db: Database, batchId: string) {
       held: disposition?.held ?? 0,
       heldValue: disposition?.heldValue ?? 0,
       released: disposition?.released ?? 0,
+      defectSold: disposition?.sold ?? 0,
     };
   });
-  // delivered = accepted + held + released must be the ledger's settled pcs (accepted + rejected −
-  // returned): a new defect disposition kind would otherwise break the fee base silently.
+  // delivered = accepted + held + released + defect sold must be the ledger's settled pcs (accepted +
+  // rejected − returned): a new defect disposition kind would otherwise break the fee base silently.
   for (const input of inputs) {
     const settled = quantities.get(input.lineId)?.settled ?? 0;
-    if (input.accepted + input.held + input.released !== settled) throw new Error(`batch line ${input.lineId}: delivered pcs disagree with settled (${settled})`);
+    if (input.accepted + input.held + input.released + input.defectSold !== settled) throw new Error(`batch line ${input.lineId}: delivered pcs disagree with settled (${settled})`);
   }
   const computation = computeClose({ materialCost: snapshot.fabricConsumed + snapshot.accessoryConsumed, costLines, lines: inputs, onHandBySku: onHand });
   return { lines, computation, snapshot };
@@ -168,6 +169,7 @@ async function writeClosingRows(
               inStockQty: line.inStockQty,
               heldQty: line.heldQty,
               releasedQty: line.releasedQty,
+              defectSoldQty: line.defectSoldQty,
               stockAmount: line.stockAmount,
               soldAmount: line.soldAmount,
               defectAmount: line.defectAmount,
@@ -270,7 +272,12 @@ export async function reopenDeliveredBatchInTx(tx: Tx, before: BatchRow, reason:
   const lines = computeReopen({
     close: closeLines.map((line) => ({ ...line, lineId: line.productionBatchItemId })),
     onHandBySku: onHand,
-    heldNowByLine: new Map(closeLines.map((line) => [line.productionBatchItemId, { held: dispositions.get(line.productionBatchItemId)?.held ?? 0, heldValue: dispositions.get(line.productionBatchItemId)?.heldValue ?? 0 }])),
+    heldNowByLine: new Map(
+      closeLines.map((line) => {
+        const now = dispositions.get(line.productionBatchItemId);
+        return [line.productionBatchItemId, { held: now?.held ?? 0, heldValue: now?.heldValue ?? 0, sold: now?.sold ?? 0 }];
+      }),
+    ),
   });
   if (sumAmounts(lines) !== -sumAmounts(closeLines)) throw new Error("reopen does not reverse its close");
   const written = await writeClosingRows(tx, { batch: before, kind: "reopen", seq: close.seq, reversesClosingId: close.id, reason, lines, actorStaffUserId });

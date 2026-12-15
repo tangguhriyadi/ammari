@@ -8,6 +8,8 @@ import {
   fabrics,
   goodsReceiptItems,
   goodsReceipts,
+  orderItems,
+  orders,
   productionBatches,
   productionBatchItems,
   products,
@@ -28,8 +30,10 @@ import type { LineDefectTotals } from "./valuation";
 // The defect ledger (docs/plans/suppliers-goods-receipt.md §3.5, D14/D23, session S5): balances,
 // the per-line settled reader the receipt paths use, the reject write and its reversal, and the
 // read models for the stock and document pages. Nothing outside this module, the receipt code and
-// the pages that deliberately show defect stock reads defect_movements — sellable stock, orders,
-// packing and the storefront never see it (D14), by construction rather than by a WHERE clause.
+// the pages that deliberately show defect stock reads defect_movements — sellable stock, packing and
+// the storefront never see it (D14), by construction rather than by a WHERE clause. The one way out to
+// a customer is a manual order's "Stok cacat" line (D31), written by @ammari/commerce's defect-sale.ts
+// as a 'sale' row naming its order line.
 
 export type DefectItemRef = { kind: "sku"; sku: string } | { kind: "fabric"; fabricId: string } | { kind: "accessory"; accessoryId: string };
 
@@ -106,10 +110,11 @@ export async function getDefectBalance(item: DefectItemRef, db: Database = defau
 }
 
 /** The part of each source line's qtySettled (§4.2, D16) that lives in the defect ledger, and the
- * value booked with it: SUM over the line's rows with disposal_type NULL — rejects, returns to the
- * supplier, and their reversals (rejected − returned_out, net of reversals). Releases and their
- * reversals always carry a disposal_type (§3.5: copied onto the reversal), and never change
- * qtySettled. Keyed by the source line id. */
+ * value booked with it: SUM over the line's rows with disposal_type NULL and order_item_id NULL —
+ * rejects, returns to the supplier, and their reversals (rejected − returned_out, net of reversals).
+ * Releases and their reversals always carry a disposal_type (§3.5: copied onto the reversal), and sales
+ * to a customer (D31) and their reversals always carry an order_item_id; neither changes qtySettled.
+ * Keyed by the source line id. */
 async function defectSettledByLine(
   column: typeof defectMovements.purchaseItemId | typeof defectMovements.productionBatchItemId,
   lineIds: readonly string[],
@@ -123,7 +128,7 @@ async function defectSettledByLine(
       valueAmount: sql<string>`sum(${defectMovements.valueAmount})::bigint`,
     })
     .from(defectMovements)
-    .where(and(inArray(column, [...lineIds]), isNull(defectMovements.disposalType)))
+    .where(and(inArray(column, [...lineIds]), isNull(defectMovements.disposalType), isNull(defectMovements.orderItemId)))
     .groupBy(column);
   return new Map(rows.map((row) => [row.lineId!, { qty: Number(row.qty), valueAmount: Number(row.valueAmount) }]));
 }
@@ -136,6 +141,8 @@ export interface LineDefectDispositions {
   returned: number;
   /** Net released by lelang/hibah/dibuang ("Dilepas"). */
   released: number;
+  /** Net sold to customers through manual orders ("Terjual", D31): sale rows less their cancels. */
+  sold: number;
   /** Value still held from this line (Σ value of its rows). Cost data: never shown without
    * finance.view_profit; read by the D-30 batch close. */
   heldValue: number;
@@ -157,6 +164,7 @@ async function dispositionsByLine(
       held: sql<string>`sum(${defectMovements.qty})`,
       returned: sql<string>`coalesce(sum(-${defectMovements.qty}) filter (where ${category} = 'return_out'), 0)`,
       released: sql<string>`coalesce(sum(-${defectMovements.qty}) filter (where ${category} = 'dispose'), 0)`,
+      sold: sql<string>`coalesce(sum(-${defectMovements.qty}) filter (where ${category} = 'sale'), 0)`,
       heldValue: sql<string>`sum(${defectMovements.valueAmount})::bigint`,
     })
     .from(defectMovements)
@@ -164,7 +172,10 @@ async function dispositionsByLine(
     .where(inArray(column, [...lineIds]))
     .groupBy(column);
   return new Map(
-    rows.map((row) => [row.lineId!, { held: Number(row.held), returned: Number(row.returned), released: Number(row.released), heldValue: Number(row.heldValue) }]),
+    rows.map((row) => [
+      row.lineId!,
+      { held: Number(row.held), returned: Number(row.returned), released: Number(row.released), sold: Number(row.sold), heldValue: Number(row.heldValue) },
+    ]),
   );
 }
 
@@ -268,11 +279,11 @@ export async function reverseRejectsInTx(
     const [disposition] = await tx
       .select({ id: defectMovements.id })
       .from(defectMovements)
-      .where(and(sourceCondition, inArray(defectMovements.type, ["return_out", "dispose"]), isNull(defectMovements.reversedAt)))
+      .where(and(sourceCondition, inArray(defectMovements.type, ["return_out", "dispose", "sale"]), isNull(defectMovements.reversedAt)))
       .limit(1);
     if (disposition) {
       throw new ActionError(
-        "Penerimaan ini tidak bisa dibatalkan karena barang cacatnya sudah dikembalikan atau dilepas. Batalkan pengembalian atau pelepasan dulu.",
+        "Penerimaan ini tidak bisa dibatalkan karena barang cacatnya sudah dikembalikan, dilepas, atau dijual. Batalkan pengembalian, pelepasan, atau pesanannya dulu.",
       );
     }
   }
@@ -375,6 +386,8 @@ export interface ItemDefectMovementRow {
   colorHex: string | null;
   /** The source document, for the link back: a purchase (fabric/accessory) or a batch (SKU). */
   source: { kind: "purchase"; id: string; number: string } | { kind: "batch"; id: string; number: string };
+  /** A sale to a customer (D31) or its cancel: the manual order it went to. */
+  order: { id: string; orderNo: string } | null;
 }
 
 export const ITEM_DEFECT_LEDGER_LIMIT = 100;
@@ -404,9 +417,13 @@ export async function listItemDefectMovements(item: DefectItemRef, db: Database 
       purchaseNo: purchases.purchaseNo,
       batchId: productionBatches.id,
       batchNo: productionBatches.batchNo,
+      orderId: orders.id,
+      orderNo: orders.orderNo,
     })
     .from(defectMovements)
     .leftJoin(reversed, eq(reversed.id, defectMovements.reversesMovementId))
+    .leftJoin(orderItems, eq(orderItems.id, defectMovements.orderItemId))
+    .leftJoin(orders, eq(orders.id, orderItems.orderId))
     .leftJoin(purchaseItems, eq(purchaseItems.id, defectMovements.purchaseItemId))
     .leftJoin(purchases, eq(purchases.id, purchaseItems.purchaseId))
     .leftJoin(lineColor, eq(lineColor.id, purchaseItems.fabricColorId))
@@ -415,9 +432,10 @@ export async function listItemDefectMovements(item: DefectItemRef, db: Database 
     .where(itemCondition(item))
     .orderBy(desc(defectMovements.createdAt), desc(defectMovements.id))
     .limit(ITEM_DEFECT_LEDGER_LIMIT);
-  return rows.map(({ purchaseId, purchaseNo, batchId, batchNo, ...row }) => ({
+  return rows.map(({ purchaseId, purchaseNo, batchId, batchNo, orderId, orderNo, ...row }) => ({
     ...row,
     source: purchaseId ? { kind: "purchase" as const, id: purchaseId, number: purchaseNo! } : { kind: "batch" as const, id: batchId!, number: batchNo! },
+    order: orderId ? { id: orderId, orderNo: orderNo! } : null,
   }));
 }
 
@@ -581,6 +599,9 @@ export interface DocumentDefectMovementRow {
   createdAt: Date;
   createdByName: string | null;
   reversedAt: Date | null;
+  /** A sale to a customer (D31) or its cancel: the manual order it went to. */
+  orderId: string | null;
+  orderNo: string | null;
 }
 
 function sizeLabel(size: string): string {
@@ -620,8 +641,12 @@ async function listDefectMovementsForLines(
       createdAt: defectMovements.createdAt,
       createdByName: staffUsers.name,
       reversedAt: defectMovements.reversedAt,
+      orderId: orders.id,
+      orderNo: orders.orderNo,
     })
     .from(defectMovements)
+    .leftJoin(orderItems, eq(orderItems.id, defectMovements.orderItemId))
+    .leftJoin(orders, eq(orders.id, orderItems.orderId))
     .leftJoin(fabrics, eq(fabrics.id, defectMovements.fabricId))
     .leftJoin(accessories, eq(accessories.id, defectMovements.accessoryId))
     .leftJoin(productVariants, eq(productVariants.sku, defectMovements.sku))
@@ -672,3 +697,37 @@ export function heldDefectValue(rows: readonly DocumentDefectMovementRow[]): num
   return rows.reduce((sum, row) => sum + (row.valueAmount ?? 0), 0);
 }
 
+
+export interface SellableDefectSkuRow {
+  sku: string;
+  productName: string;
+  colorName: string;
+  colorHex: string | null;
+  size: Size;
+  /** Defect pcs on hand (pooled across batch lines). Quantity only, never a value. */
+  qty: number;
+}
+
+/** The order form's "Stok cacat" picker (D31): every finished-goods SKU with defect pcs on hand, quantity
+ * only (no cost data, so orders.manage alone may read it). Pooled per SKU; the sale itself takes units
+ * FIFO from the batch lines under their locks (@ammari/commerce defect-sale.ts). */
+export async function listSellableDefectSkus(db: Database = defaultDb): Promise<SellableDefectSkuRow[]> {
+  const rows = await db
+    .select({
+      sku: defectMovements.sku,
+      productName: products.name,
+      colorName: fabricColors.name,
+      colorHex: fabricColors.hex,
+      size: productVariants.size,
+      qty: sql<string>`sum(${defectMovements.qty})`,
+    })
+    .from(defectMovements)
+    .innerJoin(productVariants, eq(productVariants.sku, defectMovements.sku))
+    .innerJoin(products, eq(products.id, productVariants.productId))
+    .innerJoin(fabricColors, eq(fabricColors.id, productVariants.fabricColorId))
+    .where(eq(defectMovements.itemKind, "sku"))
+    .groupBy(defectMovements.sku, products.name, fabricColors.name, fabricColors.hex, productVariants.size)
+    .having(sql`sum(${defectMovements.qty}) > 0`)
+    .orderBy(products.name, fabricColors.name, productVariants.size);
+  return rows.map((row) => ({ ...row, sku: row.sku!, qty: Math.floor(Number(row.qty)) })).filter((row) => row.qty > 0);
+}

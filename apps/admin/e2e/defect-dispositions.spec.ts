@@ -8,7 +8,7 @@ import { E2E_DISPOSITIONS_EMAIL } from "./global-setup";
 import { addVariants, createProductDraft } from "./helpers/product";
 
 // docs/plans/suppliers-goods-receipt.md session S6: returning defects for a replacement (and the
-// re-open of a closed document it causes, D18), releases by Lelang / Hibah / Dibuang (D24/D29), a
+// re-open of a closed document it causes, D18), releases by Hibah / Dibuang (D24/D29; no new Lelang since D31), a
 // release reversal, and the read-only variance panel. The document line tables and the stock lists
 // render two independent layouts (CardList for phones, TableContainer for desktop), so each is
 // asserted at 390px AND at the project's default 1280px (CLAUDE.md).
@@ -187,7 +187,7 @@ test.describe("Barang cacat: tukar dan pelepasan", () => {
     await expect(page.getByTestId("item-defect-row")).toHaveCount(2);
   });
 
-  test("one release of each type (Lelang, Hibah, Dibuang), a reversal, and the variance panel", async ({ page }) => {
+  test("releases by Hibah and Dibuang (no new Lelang, D31), a reversal, and the variance panel", async ({ page }) => {
     test.setTimeout(180_000);
     await page.setViewportSize(MOBILE);
     await loginAs(page, E2E_DISPOSITIONS_EMAIL);
@@ -200,36 +200,23 @@ test.describe("Barang cacat: tukar dan pelepasan", () => {
     await createPurchase(page, supplierName, [{ type: "Kain", itemName: fabricName, qty: "9", amount: "900.000" }]);
     await receivePurchaseLine(page, fabricName, "6", "3");
 
-    async function release(type: "Lelang" | "Hibah" | "Dibuang/Dimusnahkan", note: string, proceeds?: string) {
+    async function release(type: "Hibah" | "Dibuang/Dimusnahkan", note: string) {
       await page.getByRole("button", { name: `Pelepasan barang cacat: ${fabricName}` }).click();
       const dialog = page.getByRole("dialog", { name: `Pelepasan ${fabricName}` });
       await dialog.getByLabel(/Jumlah/).fill("1");
+      // D31 (2026-12-15): Lelang is no longer offered; selling goes through a manual order.
+      await expect(dialog.getByRole("radio", { name: /^Lelang/ })).toHaveCount(0);
       await dialog.getByRole("radio", { name: new RegExp(`^${type.replace("/", "\\/")}`) }).check();
-      if (proceeds !== undefined) {
-        await dialog.getByLabel("Hasil lelang").fill(proceeds);
-        // The consequence shows before saving: Rp 100.000 released minus the proceeds.
-        await expect(dialog.getByTestId("dispose-preview")).toContainText("Kerugian bersih≈ Rp 70.000");
-      } else {
-        // Hibah and Dibuang have no proceeds: the field is hidden (forced to Rp 0).
-        await expect(dialog.getByLabel("Hasil lelang")).toHaveCount(0);
-        await expect(dialog.getByTestId("dispose-preview")).toContainText("Kerugian bersih≈ Rp 100.000");
-      }
+      // Hibah and Dibuang have no proceeds: the whole released value is the loss.
+      await expect(dialog.getByLabel("Hasil lelang")).toHaveCount(0);
+      await expect(dialog.getByTestId("dispose-preview")).toContainText("Kerugian bersih≈ Rp 100.000");
       await dialog.getByLabel("Catatan").fill(note);
       await dialog.getByRole("button", { name: "Lepas barang" }).click();
       await expect(page.getByRole("status")).toContainText(`Barang cacat dilepas (${type})`);
       await expect(dialog).toBeHidden();
     }
 
-    // Lelang needs proceeds > 0, blocked before the server.
-    await page.getByRole("button", { name: `Pelepasan barang cacat: ${fabricName}` }).click();
-    const firstDialog = page.getByRole("dialog", { name: `Pelepasan ${fabricName}` });
-    await firstDialog.getByLabel(/Jumlah/).fill("1");
-    await firstDialog.getByLabel("Catatan").fill("Lelang");
-    await firstDialog.getByRole("button", { name: "Lepas barang" }).click();
-    await expect(firstDialog.getByRole("alert")).toHaveText("Hasil lelang wajib diisi dan lebih dari Rp 0.");
-    await firstDialog.getByRole("button", { name: "Batal" }).click();
-
-    await release("Lelang", "Dilelang ke tetangga", "30.000");
+    await release("Hibah", "Zakat ke masjid");
     await release("Hibah", "Disedekahkan ke panti");
     await release("Dibuang/Dimusnahkan", "Robek parah, dibuang");
 
@@ -240,14 +227,11 @@ test.describe("Barang cacat: tukar dan pelepasan", () => {
     const panel = page.getByTestId("variance-panel");
     await expect(panel).toContainText("Total pesananRp 900.000");
     await expect(panel).toContainText("Nilai diterimaMasuk stok yang bisa dipakaiRp 600.000");
-    await expect(panel).toContainText("Nilai cacat dilepas: LelangRp 100.000");
-    await expect(panel).toContainText("Nilai cacat dilepas: HibahRp 100.000");
+    await expect(panel).toContainText("Nilai cacat dilepas: HibahRp 200.000");
     await expect(panel).toContainText("Nilai cacat dilepas: Dibuang/DimusnahkanRp 100.000");
-    await expect(panel).toContainText(/Hasil pelepasan.*Rp 30\.000/);
-    await expect(panel).toContainText("Kerugian bersih barang cacatRp 270.000");
-    const lelangRow = page.getByTestId("defect-row").filter({ hasText: "Lelang" });
-    await expect(lelangRow).toContainText("Hasil Rp 30.000");
-    await expect(lelangRow).toContainText("Dilelang ke tetangga");
+    await expect(panel).toContainText("Kerugian bersih barang cacatRp 300.000");
+    const zakatRow = page.getByTestId("defect-row").filter({ hasText: "Zakat ke masjid" });
+    await expect(zakatRow).toContainText("Hibah");
 
     // Close: everything that arrived is accounted for, nothing unabsorbed.
     await page.getByRole("button", { name: "Tutup pesanan" }).click();
@@ -257,12 +241,12 @@ test.describe("Barang cacat: tukar dan pelepasan", () => {
     await expect(page.getByText("Ditutup", { exact: true }).first()).toBeVisible({ timeout: 15_000 });
     await expect(panel).toContainText("Nilai belum terserapSudah dibayar tapi tidak pernah datangRp 0");
 
-    // Reverse the auction: its value AND proceeds come back out of the figures, the yard is
-    // defect stock again, and a release never re-opens the closed document.
-    await lelangRow.getByRole("button", { name: "Batalkan" }).click();
+    // Reverse one Hibah: its value comes back out of the figures, the yard is defect stock again, and a
+    // release never re-opens the closed document.
+    await zakatRow.getByRole("button", { name: "Batalkan" }).click();
     await page.getByRole("dialog", { name: "Batalkan catatan ini?" }).getByRole("button", { name: "Batalkan catatan" }).click();
     await expect(page.getByRole("status")).toContainText("Catatan barang cacat dibatalkan");
-    await expect(panel).not.toContainText("Nilai cacat dilepas: Lelang");
+    await expect(panel).toContainText("Nilai cacat dilepas: HibahRp 100.000");
     await expect(panel).toContainText("Kerugian bersih barang cacatRp 200.000");
     await expect(page.getByText("Dibuka kembali", { exact: true })).toHaveCount(0);
     await expectPurchaseLine(page, fabricName, { cacat: "1.00 yard", ditukar: "0.00 yard", dilepas: "2.00 yard", sisa: "0.00 yard" });
@@ -281,6 +265,6 @@ test.describe("Barang cacat: tukar dan pelepasan", () => {
     await expect(page.getByTestId("item-defect-qty")).toHaveText("1.00 yard");
     const ledger = page.getByTestId("item-defect-row");
     await expect(ledger.filter({ hasText: "Dibuang/Dimusnahkan" })).toContainText("Robek parah, dibuang");
-    await expect(ledger.filter({ hasText: "Hibah" }).getByRole("link", { name: /^PO-/ })).toBeVisible();
+    await expect(ledger.filter({ hasText: "Disedekahkan ke panti" }).getByRole("link", { name: /^PO-/ })).toBeVisible();
   });
 });

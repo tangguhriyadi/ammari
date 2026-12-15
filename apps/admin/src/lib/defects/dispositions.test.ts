@@ -180,7 +180,7 @@ describe("return to supplier (D15/D16)", () => {
       await expect(returnDefectsToSupplier({ source: fabricSource(fabricLine.id), qty: 1, reason: "  ", occurredAt: OCCURRED }, staff.id, tx)).rejects.toThrow("Alasan wajib diisi");
       await expect(returnDefectsToSupplier({ source: fabricSource(fabricLine.id), qty: 1, reason: "x", occurredAt: "2999-01-01" }, staff.id, tx)).rejects.toThrow("masa depan");
       // A release uses up held stock too: after releasing 1, only 1 can go back.
-      await disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "discarded", proceedsAmount: 0, note: "Robek", occurredAt: OCCURRED }, staff.id, tx);
+      await disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "discarded", proceedsAmount: 0, note: "Robek", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
       await expect(returnDefectsToSupplier({ source: fabricSource(fabricLine.id), qty: 2, reason: "x", occurredAt: OCCURRED }, staff.id, tx)).rejects.toThrow("1.00 yard");
     });
   });
@@ -239,14 +239,16 @@ describe("return to supplier (D15/D16)", () => {
 
 describe("release (Pelepasan, D24/D29)", () => {
   test("validateDisposal: Lelang needs proceeds > 0; Hibah and Dibuang are exactly Rp 0", () => {
-    expect(validateDisposal("auction", 50_000)).toBeNull();
-    expect(validateDisposal("auction", 0)).toContain("Hasil lelang wajib");
+    // D31: a new release is never Lelang; the pre-D31 rule still applies to the rows written before it.
+    expect(validateDisposal("auction", 50_000)).toContain("Lelang tidak lagi tersedia");
+    expect(validateDisposal("auction", 50_000, { allowRetiredAuction: true })).toBeNull();
+    expect(validateDisposal("auction", 0, { allowRetiredAuction: true })).toContain("Hasil lelang wajib");
     expect(validateDisposal("donation", 0)).toBeNull();
     expect(validateDisposal("discarded", 0)).toBeNull();
     expect(validateDisposal("donation", 1)).toContain("Rp 0");
     expect(validateDisposal("discarded", 1)).toContain("Rp 0");
-    expect(validateDisposal("auction", 1.5)).toContain("tidak valid");
-    expect(validateDisposal("auction", -1)).toContain("tidak valid");
+    expect(validateDisposal("auction", 1.5, { allowRetiredAuction: true })).toContain("tidak valid");
+    expect(validateDisposal("auction", -1, { allowRetiredAuction: true })).toContain("tidak valid");
   });
 
   test("each type is stored with its proceeds; none creates outstanding or changes the status; notes are required", async () => {
@@ -256,13 +258,13 @@ describe("release (Pelepasan, D24/D29)", () => {
       const statusBefore = (await purchaseRow(tx, purchase.id)).status;
 
       await expect(
-        disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "auction", proceedsAmount: 0, note: "Lelang", occurredAt: OCCURRED }, staff.id, tx),
+        disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "auction", proceedsAmount: 0, note: "Lelang", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true }),
       ).rejects.toBeInstanceOf(FieldError);
       await expect(
-        disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "donation", proceedsAmount: 10_000, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx),
+        disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "donation", proceedsAmount: 10_000, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true }),
       ).rejects.toThrow("Rp 0");
       await expect(
-        disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "discarded", proceedsAmount: 0, note: "   ", occurredAt: OCCURRED }, staff.id, tx),
+        disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "discarded", proceedsAmount: 0, note: "   ", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true }),
       ).rejects.toThrow("Catatan wajib diisi");
 
       for (const [disposalType, proceedsAmount] of [
@@ -270,7 +272,7 @@ describe("release (Pelepasan, D24/D29)", () => {
         ["donation", 0],
         ["discarded", 0],
       ] as const) {
-        await disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType, proceedsAmount, note: `Pelepasan ${disposalType}`, occurredAt: OCCURRED }, staff.id, tx);
+        await disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType, proceedsAmount, note: `Pelepasan ${disposalType}`, occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
         // Never outstanding: the line stays fully settled and the status unchanged.
         expect((await line(tx, purchase.id, fabricLine.id)).outstanding).toBe(0);
         expect((await purchaseRow(tx, purchase.id)).status).toBe(statusBefore);
@@ -289,7 +291,7 @@ describe("release (Pelepasan, D24/D29)", () => {
       expect(await getFabricBalance(fabric.id, tx)).toEqual({ qty: 7, valueAmount: 700_000 });
       // Nothing more to release.
       await expect(
-        disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "discarded", proceedsAmount: 0, note: "x", occurredAt: OCCURRED }, staff.id, tx),
+        disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "discarded", proceedsAmount: 0, note: "x", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true }),
       ).rejects.toThrow("Tidak ada stok cacat");
       // A release never re-opens a closed document either.
       await closePurchase(purchase.id, "Selesai", staff.id, tx);
@@ -307,9 +309,9 @@ describe("release (Pelepasan, D24/D29)", () => {
       await receive(tx, second.purchase.id, first.staff.id, [{ purchaseItemId: second.fabricLine.id, qtyAccepted: 9.32, qtyRejected: 0.67 }]);
       const pool = { kind: "fabric" as const, fabricId: first.fabric.id };
       expect((await getDefectBalance(pool, tx)).qty).toBe(1);
-      await disposeDefects({ source: fabricSource(second.fabricLine.id), qty: 0.29, disposalType: "auction", proceedsAmount: 7_000, note: "Lelang", occurredAt: OCCURRED }, first.staff.id, tx);
+      await disposeDefects({ source: fabricSource(second.fabricLine.id), qty: 0.29, disposalType: "auction", proceedsAmount: 7_000, note: "Lelang", occurredAt: OCCURRED }, first.staff.id, tx, { legacyAuction: true });
       await returnDefectsToSupplier({ source: fabricSource(first.fabricLine.id), qty: 0.33, reason: "Tukar", occurredAt: OCCURRED }, first.staff.id, tx);
-      await disposeDefects({ source: fabricSource(second.fabricLine.id), qty: 0.38, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, first.staff.id, tx);
+      await disposeDefects({ source: fabricSource(second.fabricLine.id), qty: 0.38, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, first.staff.id, tx, { legacyAuction: true });
       expect(await getDefectBalance(pool, tx)).toEqual({ qty: 0, valueAmount: 0 });
     });
   });
@@ -345,12 +347,12 @@ describe("reversals (D8, copy-and-negate)", () => {
     await withRollback(async (tx) => {
       const { staff, purchase, fabricLine } = await purchaseFixture(tx);
       await receive(tx, purchase.id, staff.id, [{ purchaseItemId: fabricLine.id, qtyAccepted: 8, qtyRejected: 2 }]);
-      await disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx);
+      await disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
       const before = summarizeDefectValues(await listDefectMovementsForPurchase(purchase.id, tx))!;
       const { movement } = await disposeDefects(
         { source: fabricSource(fabricLine.id), qty: 1, disposalType: "auction", proceedsAmount: 130_000, note: "Lelang", occurredAt: OCCURRED },
         staff.id,
-        tx,
+        tx, { legacyAuction: true },
       );
       const during = summarizeDefectValues(await listDefectMovementsForPurchase(purchase.id, tx))!;
       expect(during.proceeds.auction).toBe(130_000);
@@ -380,11 +382,11 @@ describe("reversals (D8, copy-and-negate)", () => {
       const { movement: released } = await disposeDefects(
         { source: fabricSource(fabricLine.id), qty: 1, disposalType: "discarded", proceedsAmount: 0, note: "Dibuang", occurredAt: OCCURRED },
         staff.id,
-        tx,
+        tx, { legacyAuction: true },
       );
-      await expect(reverseGoodsReceipt(receipt.id, staff.id, tx)).rejects.toThrow("Batalkan pengembalian atau pelepasan dulu");
+      await expect(reverseGoodsReceipt(receipt.id, staff.id, tx)).rejects.toThrow("Batalkan pengembalian, pelepasan, atau pesanannya dulu");
       await reverseDefectMovement(returned.id, staff.id, tx);
-      await expect(reverseGoodsReceipt(receipt.id, staff.id, tx)).rejects.toThrow("Batalkan pengembalian atau pelepasan dulu");
+      await expect(reverseGoodsReceipt(receipt.id, staff.id, tx)).rejects.toThrow("Batalkan pengembalian, pelepasan, atau pesanannya dulu");
       await reverseDefectMovement(released.id, staff.id, tx);
       const { status } = await reverseGoodsReceipt(receipt.id, staff.id, tx);
       expect(status).toBe("ordered");
@@ -425,7 +427,7 @@ describe("§4.3 variance figures (hand-computed)", () => {
       { productionBatchItemId: lineA.id, qtyAccepted: 2, qtyRejected: 1 },
       { productionBatchItemId: lineB.id, qtyAccepted: 2 },
     ]);
-    await disposeDefects({ source: batchSource(lineA.id), qty: 1, disposalType, proceedsAmount, note: "Pelepasan", occurredAt: OCCURRED }, staff.id, tx);
+    await disposeDefects({ source: batchSource(lineA.id), qty: 1, disposalType, proceedsAmount, note: "Pelepasan", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
     await closeBatchShort(batch.id, "Selesai", staff.id, tx);
     const summary = (await getBatchReceiptSummary(batch.id, tx))!;
     const unitCost = new Map([[lineA.id, lineA.unitCostAmount], [lineB.id, lineB.unitCostAmount]]);
@@ -483,7 +485,7 @@ describe("§4.3 variance figures (hand-computed)", () => {
       expect(open.defects.held).toBe(200_000);
 
       // Line B (2 pcs) never arrives; the defect is donated; batch closed.
-      await disposeDefects({ source: batchSource(lineA.id), qty: 1, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx);
+      await disposeDefects({ source: batchSource(lineA.id), qty: 1, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
       await closeBatchShort(batch.id, "Penjahit berhenti", staff.id, tx);
       const closed = variance(true, (await getBatchReceiptSummary(batch.id, tx))!, await listDefectMovementsForBatch(batch.id, tx));
       // (2 × 200.000 sellable + 200.000 loss + 400.000 never arrived) / 2 = 500.000 = C / 2.
@@ -497,9 +499,9 @@ describe("§4.3 variance figures (hand-computed)", () => {
       const { staff, purchase, fabricLine } = await purchaseFixture(tx);
       await receive(tx, purchase.id, staff.id, [{ purchaseItemId: fabricLine.id, qtyAccepted: 6, qtyRejected: 4 }]);
       await returnDefectsToSupplier({ source: fabricSource(fabricLine.id), qty: 1, reason: "Tukar", occurredAt: OCCURRED }, staff.id, tx);
-      await disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "auction", proceedsAmount: 60_000, note: "Lelang", occurredAt: OCCURRED }, staff.id, tx);
-      await disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx);
-      await disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "discarded", proceedsAmount: 0, note: "Dibuang", occurredAt: OCCURRED }, staff.id, tx);
+      await disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "auction", proceedsAmount: 60_000, note: "Lelang", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
+      await disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
+      await disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "discarded", proceedsAmount: 0, note: "Dibuang", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
       await closePurchase(purchase.id, "Selesai", staff.id, tx);
 
       const defects = summarizeDefectValues(await listDefectMovementsForPurchase(purchase.id, tx))!;
@@ -538,8 +540,8 @@ describe("S5b item reads: the Cacat column and the item defect ledger", () => {
       expect(await getDefectQtyByAccessory([accessory.id], tx)).toEqual(new Map([[accessory.id, 1]]));
 
       await returnDefectsToSupplier({ source: fabricSource(fabricLine.id), qty: 0.5, reason: "Tukar", occurredAt: OCCURRED }, staff.id, tx);
-      await disposeDefects({ source: fabricSource(fabricLine.id), qty: 0.5, disposalType: "auction", proceedsAmount: 20_000, note: "Lelang", occurredAt: OCCURRED }, staff.id, tx);
-      await disposeDefects({ source: fabricSource(accessoryLine.id), qty: 1, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx);
+      await disposeDefects({ source: fabricSource(fabricLine.id), qty: 0.5, disposalType: "auction", proceedsAmount: 20_000, note: "Lelang", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
+      await disposeDefects({ source: fabricSource(accessoryLine.id), qty: 1, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
       expect(await getDefectQtyByFabric([fabric.id], tx)).toEqual(new Map([[fabric.id, 1]]));
       // Zero balances are absent (the column shows a dash).
       expect(await getDefectQtyByAccessory([accessory.id], tx)).toEqual(new Map());
@@ -572,7 +574,7 @@ describe("guards (review follow-up)", () => {
       await receive(tx, purchase.id, staff.id, [{ purchaseItemId: fabricLine.id, qtyAccepted: 8, qtyRejected: 2 }]);
       await expect(returnDefectsToSupplier({ source: fabricSource(fabricLine.id), qty: 1, reason: "x", occurredAt: "2026-02-30" }, staff.id, tx)).rejects.toBeInstanceOf(FieldError);
       await expect(
-        disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "discarded", proceedsAmount: 0, note: "x".repeat(1001), occurredAt: OCCURRED }, staff.id, tx),
+        disposeDefects({ source: fabricSource(fabricLine.id), qty: 1, disposalType: "discarded", proceedsAmount: 0, note: "x".repeat(1001), occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true }),
       ).rejects.toThrow("terlalu panjang");
       await expect(reverseDefectMovement(randomUUID(), staff.id, tx)).rejects.toBeInstanceOf(ActionError);
     });
@@ -597,11 +599,11 @@ describe("guards (review follow-up)", () => {
       const { movement } = await disposeDefects(
         { source: batchSource(lineA.id), qty: 2, disposalType: "auction", proceedsAmount: 90_000, note: "Lelang", occurredAt: OCCURRED },
         staff.id,
-        tx,
+        tx, { legacyAuction: true },
       );
       expect(movement).toMatchObject({ sku: variantA.sku, qty: -2, valueAmount: -400_000, proceedsAmount: 90_000 });
       expect(await getDefectBalance({ kind: "sku", sku: variantA.sku }, tx)).toEqual({ qty: 0, valueAmount: 0 });
-      await expect(disposeDefects({ source: batchSource(lineA.id), qty: 0.5, disposalType: "discarded", proceedsAmount: 0, note: "x", occurredAt: OCCURRED }, staff.id, tx)).rejects.toThrow();
+      await expect(disposeDefects({ source: batchSource(lineA.id), qty: 0.5, disposalType: "discarded", proceedsAmount: 0, note: "x", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true })).rejects.toThrow();
       await reverseDefectMovement(movement.id, staff.id, tx);
       expect(await getDefectBalance({ kind: "sku", sku: variantA.sku }, tx)).toEqual({ qty: 2, valueAmount: 400_000 });
       expect((await getBatchReceiptSummary(batch.id, tx))!.lines.find((row) => row.id === lineA.id)).toMatchObject({ defectHeld: 2, released: 0, outstanding: 0 });
@@ -658,7 +660,7 @@ describe("per-source-line valuation (§10 R1): a disposition is valued at its ow
       expect(await getFabricBalance(fabric.id, tx)).toEqual({ qty: 15, valueAmount: 500 + 100 + 500 });
 
       // B's 5 yd still carry B's Rp 100, and releasing them takes exactly that.
-      const released = await disposeDefects({ source: fabricSource(b.line.id), qty: 5, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx);
+      const released = await disposeDefects({ source: fabricSource(b.line.id), qty: 5, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
       expect(released.movement.valueAmount).toBe(-100);
       expect(await getDefectBalance(pool, tx)).toEqual({ qty: 0, valueAmount: 0 });
       expect(summarizeDefectValues(await listDefectMovementsForPurchase(b.purchase.id, tx))).toMatchObject({ held: 0, releasedTotal: 100, netLoss: 100 });
@@ -704,7 +706,7 @@ describe("per-source-line valuation (§10 R1): a disposition is valued at its ow
       await receive(tx, a.purchase.id, staff.id, [{ purchaseItemId: a.line.id, qtyAccepted: 5, qtyRejected: 5 }]);
       await receive(tx, b.purchase.id, staff.id, [{ purchaseItemId: b.line.id, qtyAccepted: 5, qtyRejected: 5 }]);
       await returnDefectsToSupplier({ source: fabricSource(a.line.id), qty: 2, reason: "Tukar", occurredAt: OCCURRED }, staff.id, tx);
-      const { movement } = await disposeDefects({ source: fabricSource(a.line.id), qty: 3, disposalType: "auction", proceedsAmount: 50_000, note: "Lelang", occurredAt: OCCURRED }, staff.id, tx);
+      const { movement } = await disposeDefects({ source: fabricSource(a.line.id), qty: 3, disposalType: "auction", proceedsAmount: 50_000, note: "Lelang", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
       expect(movement.valueAmount).toBe(-300_000);
       await closePurchase(a.purchase.id, "Selesai", staff.id, tx);
 
@@ -728,7 +730,7 @@ describe("per-source-line valuation (§10 R1): a disposition is valued at its ow
       await receive(tx, b.purchase.id, staff.id, [{ purchaseItemId: b.line.id, qtyAccepted: 5, qtyRejected: 5 }]);
       const first = await returnDefectsToSupplier({ source: fabricSource(a.line.id), qty: 3, reason: "Tukar", occurredAt: OCCURRED }, staff.id, tx);
       expect(first.movement.valueAmount).toBe(-300);
-      const second = await disposeDefects({ source: fabricSource(a.line.id), qty: 1, disposalType: "discarded", proceedsAmount: 0, note: "Dibuang", occurredAt: OCCURRED }, staff.id, tx);
+      const second = await disposeDefects({ source: fabricSource(a.line.id), qty: 1, disposalType: "discarded", proceedsAmount: 0, note: "Dibuang", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
       expect(second.movement.valueAmount).toBe(-100);
 
       const { reversal } = await reverseDefectMovement(first.movement.id, staff.id, tx);
@@ -754,7 +756,7 @@ describe("per-source-line valuation (§10 R1): a disposition is valued at its ow
       expect(movement.valueAmount).toBe(-20_000);
       await receive(tx, a.purchase.id, staff.id, [{ purchaseItemId: a.line.id, qtyAccepted: 2 }]);
       expect(await getSellableReceiptValueForPurchase(a.purchase.id, tx)).toBe(60_000);
-      const release = await disposeDefects({ source: fabricSource(b.line.id), qty: 1, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx);
+      const release = await disposeDefects({ source: fabricSource(b.line.id), qty: 1, disposalType: "donation", proceedsAmount: 0, note: "Hibah", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
       expect(release.movement.valueAmount).toBe(-1_000);
       expect(await getDefectBalance({ kind: "accessory", accessoryId: accessory.id }, tx)).toEqual({ qty: 1, valueAmount: 1_000 });
     });
@@ -782,7 +784,7 @@ describe("per-source-line valuation (§10 R1): a disposition is valued at its ow
       await receiveBatch(tx, cheap.batch.id, staff.id, [{ productionBatchItemId: cheap.line.id, qtyAccepted: 1 }]);
       expect(await currentBalanceForSkuLocked(tx, variant.sku)).toEqual({ qty: 3, valueAmount: 2 * cheap.line.unitCostAmount + dear.line.unitCostAmount });
       expect(await lineHeldValue(tx, batchSource(dear.line.id))).toEqual({ qty: 1, value: dear.line.unitCostAmount });
-      const release = await disposeDefects({ source: batchSource(dear.line.id), qty: 1, disposalType: "auction", proceedsAmount: 10_000, note: "Lelang", occurredAt: OCCURRED }, staff.id, tx);
+      const release = await disposeDefects({ source: batchSource(dear.line.id), qty: 1, disposalType: "auction", proceedsAmount: 10_000, note: "Lelang", occurredAt: OCCURRED }, staff.id, tx, { legacyAuction: true });
       expect(release.movement.valueAmount).toBe(-dear.line.unitCostAmount);
       expect(await getDefectBalance({ kind: "sku", sku: variant.sku }, tx)).toEqual({ qty: 0, valueAmount: 0 });
     });

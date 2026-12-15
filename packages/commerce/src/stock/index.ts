@@ -8,3 +8,4 @@ export {
   type StockReservation,
 } from "./reservations";
 export { adjustStock, currentBalanceForSkuLocked, saveStockCount, type AdjustStockInput, type StockCountLine } from "./ledger";
+export { conditionNoteProblem, orderHasDefectLines } from "./defect-sale";

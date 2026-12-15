@@ -15,6 +15,8 @@ export default async function DefectStockPage() {
   const canViewFinishedGoods = session.permissionKeys.includes("stock.view");
   const canViewRawMaterials = session.permissionKeys.includes("inventory.view");
   const canViewProfit = session.permissionKeys.includes("finance.view_profit");
+  // D31: barang jadi cacat are sold through a manual order (orders.manage, checked again on /orders/new).
+  const canSell = session.permissionKeys.includes("orders.manage");
 
   const [skuRows, materialRows] = await Promise.all([
     canViewFinishedGoods ? listDefectStockSkus() : Promise.resolve([]),
@@ -24,7 +26,7 @@ export default async function DefectStockPage() {
   return (
     <>
       <Breadcrumb items={[...rootCrumbs("/stock"), { label: "Cacat" }]} />
-      <PageHeader title="Stok barang cacat" description="Barang yang diterima dalam keadaan cacat. Tidak bisa dijual dan tidak dihitung sebagai stok." />
+      <PageHeader title="Stok barang cacat" description="Barang yang diterima dalam keadaan cacat. Tidak dihitung sebagai stok dan tidak dijual di website atau marketplace; barang jadi cacat hanya bisa dijual apa adanya lewat pesanan manual." />
       <div className="flex flex-col gap-3">
         <StockTypeTabs active="Cacat" canViewFinishedGoods={canViewFinishedGoods} canViewRawMaterials={canViewRawMaterials} />
         {canViewFinishedGoods && (
@@ -32,7 +34,7 @@ export default async function DefectStockPage() {
             <h2 id="defect-sku-heading" className="text-lg font-semibold text-neutral-900">
               Barang jadi
             </h2>
-            <DefectSkuList rows={skuRows.map((row) => ({ ...row, valueAmount: canViewProfit ? row.valueAmount : null }))} />
+            <DefectSkuList rows={skuRows.map((row) => ({ ...row, valueAmount: canViewProfit ? row.valueAmount : null }))} canSell={canSell} />
           </section>
         )}
         {canViewRawMaterials && (

@@ -270,12 +270,17 @@ export async function getManualPaymentState(
       .innerJoin(accounts, eq(accounts.code, orderManualPayments.cashAccountCode))
       .leftJoin(staffUsers, eq(staffUsers.id, orderManualPayments.recordedByStaffUserId))
       .where(eq(orderManualPayments.orderId, order.id)),
-    // Same rule as the 0053 trigger: money came in once the order's stock left.
+    // Same rule as the 0053 trigger (0078: or its defect units left, D31): money came in once the order's stock left.
     db
       .select({ one: sql<number>`1` })
       .from(orderItems)
-      .innerJoin(stockMovements, and(eq(stockMovements.refType, "order_item"), eq(stockMovements.refId, sql`${orderItems.id}::text`), eq(stockMovements.type, "sale")))
-      .where(eq(orderItems.orderId, order.id))
+      .where(
+        and(
+          eq(orderItems.orderId, order.id),
+          sql`(exists (select 1 from ${stockMovements} sm where sm.ref_type = 'order_item' and sm.ref_id = ${orderItems.id}::text and sm.type = 'sale')
+            or exists (select 1 from defect_movements dm where dm.order_item_id = ${orderItems.id} and dm.type = 'sale'))`,
+        ),
+      )
       .limit(1),
   ]);
   return { required: stockLeft !== undefined, awaitingPayment: order.status === "awaiting_payment", payment: payment ?? null };

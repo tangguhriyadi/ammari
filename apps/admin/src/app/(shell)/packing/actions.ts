@@ -7,7 +7,7 @@ import { runAction, type ActionResult } from "@/lib/action-result";
 import { ActionError } from "@/lib/errors";
 import { defaultDb } from "@/lib/db";
 import { transitionOrderStatus } from "@ammari/commerce/orders";
-import { getCardPrintStatus, getCheckoutOrderNos, getOrdersMissingCard, getTikTokNotPackableOrderNos, mintThankYouCardsForOrders } from "@/lib/packing/queries";
+import { getCardPrintStatus, getCheckoutOrderNos, getDefectLinesForOrders, getOrdersMissingCard, getTikTokNotPackableOrderNos, mintThankYouCardsForOrders, type PrintedDefectLine } from "@/lib/packing/queries";
 import { claimUrl, claimUrlHost, formatClaimTokenForDisplay } from "@/lib/packing/token";
 import { buildStickerSheetPdf, stickerPdfFilename, type StickerPdfCard } from "@/lib/packing/sticker-pdf";
 import { revalidateAdmin } from "@/lib/admin-revalidate";
@@ -41,6 +41,8 @@ export interface PrintableCard {
    * line, below `claimUrlHost`. */
   claimTokenDisplay: string;
   qrSvg: string;
+  /** D31: lines sold from defect stock, printed with their condition note and "Dijual apa adanya". */
+  defectLines: PrintedDefectLine[];
 }
 
 export async function printThankYouCardsAction(orderIds: string[]): Promise<ActionResult<PrintableCard[]>> {
@@ -56,6 +58,7 @@ export async function printThankYouCardsAction(orderIds: string[]): Promise<Acti
     // batch succeed or fail together.
     defaultDb.transaction(async (tx) => {
       const minted = await mintThankYouCardsForOrders(parsed.data, session.staffUser.id, tx);
+      const defectLines = await getDefectLinesForOrders(minted.map((card) => card.orderId), tx);
       const results: PrintableCard[] = [];
       for (const card of minted) {
         const url = claimUrl(card.token);
@@ -67,6 +70,7 @@ export async function printThankYouCardsAction(orderIds: string[]): Promise<Acti
           claimUrlHost: claimUrlHost(),
           claimTokenDisplay: formatClaimTokenForDisplay(card.token),
           qrSvg,
+          defectLines: defectLines.get(card.orderId) ?? [],
         });
       }
       return results;

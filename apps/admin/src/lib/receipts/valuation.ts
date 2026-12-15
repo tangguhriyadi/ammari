@@ -4,27 +4,14 @@
 // that total, so partial receipts sum to EXACTLY the amount paid, with no stranded rupiah and
 // without anything needing to know which receipt is the last one.
 
-/** Quantities are numeric(10,2): convert to integer hundredths ("centi-units") before any
- * arithmetic. `Math.round(q * 100)` is exact for every value the column can hold (at most two
- * decimals, well inside float precision), unlike multiplying money by a fractional quantity. */
-export function toCentiQty(qty: number): bigint {
-  if (!Number.isFinite(qty)) throw new Error(`invalid quantity: ${qty}`);
-  return BigInt(Math.round(qty * 100));
-}
+import { cumulativeValue, toCentiQty } from "@ammari/commerce/defect-valuation";
+
+// toCentiQty / cumulativeValue live in @ammari/commerce (shared with the defect sale of D31): one rule.
+export { cumulativeValue, toCentiQty };
 
 /** round(numerator / denominator), half up, for numerator >= 0 and denominator > 0. */
 function divideRoundHalfUp(numerator: bigint, denominator: bigint): bigint {
   return (2n * numerator + denominator) / (2n * denominator);
-}
-
-/** The cumulative value owed for `settledCenti` of `qtyOrderedCenti` units of a line that cost
- * `totalAmount`: roundHalfUp(total × settled / ordered). At settled = ordered it is exactly
- * `totalAmount`. */
-export function cumulativeValue(totalAmount: number, qtyOrderedCenti: bigint, settledCenti: bigint): number {
-  if (!Number.isSafeInteger(totalAmount) || totalAmount < 0) throw new Error(`invalid total amount: ${totalAmount}`);
-  if (qtyOrderedCenti <= 0n) throw new Error("qty ordered must be positive");
-  if (settledCenti < 0n || settledCenti > qtyOrderedCenti) throw new Error("settled quantity out of range");
-  return Number(divideRoundHalfUp(BigInt(totalAmount) * settledCenti, qtyOrderedCenti));
 }
 
 export interface SliceInput {

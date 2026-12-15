@@ -192,6 +192,8 @@ function OutputLines({
     { label: "Cacat", value: (line) => line.defectHeld },
     { label: "Ditukar", value: (line) => line.returned },
     { label: "Dilepas", value: (line) => line.released },
+    // D31: defect pcs sold through manual orders (order numbers in the defect history below).
+    ...(lines.some((line) => line.defectSold !== 0) ? [{ label: "Terjual cacat", value: (line: BatchReceiptLine) => line.defectSold }] : []),
     deliveredCosting ? { label: "Datang", value: (line) => line.delivered } : { label: "Sisa", value: (line) => line.outstanding },
   ];
   return (
@@ -277,7 +279,7 @@ function OutputLines({
       <p className="text-sm text-neutral-600">Jumlah dalam pcs.</p>
       {hasDefects && (
         <p className="text-sm text-neutral-600">
-          Cacat: stok cacat yang masih disimpan. Ditukar: dikembalikan ke penjahit untuk diperbaiki atau diganti. Dilepas: dilelang, dihibahkan, atau dibuang.
+          Cacat: stok cacat yang masih disimpan. Ditukar: dikembalikan ke penjahit untuk diperbaiki atau diganti. Dilepas: dihibahkan atau dibuang (dulu juga dilelang). Terjual cacat: dijual apa adanya lewat pesanan manual.
         </p>
       )}
     </>
