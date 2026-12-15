@@ -26,6 +26,7 @@ import {
   IMPORT_BATCH_STATUSES,
   ORDER_ATTENTION_FLAGS,
   ORDER_CANCEL_REASONS,
+  ORDER_ITEM_STOCK_SOURCES,
   ORDER_PAYMENT_STATUSES,
   ORDER_STATUSES,
   type BusinessExpenseCategory,
@@ -34,6 +35,7 @@ import {
   type ImportBatchOrderAction,
   type OrderAttentionFlag,
   type OrderCancelReason,
+  type OrderItemStockSource,
   type OrderPaymentStatus,
   type OrderStatus,
 } from "./constants";
@@ -339,6 +341,12 @@ export const orderItems = pgTable(
     // when the line was charged below the SKU's normal price, else NULL. NULL on rows from before
     // 0036 and marketplace orders.
     listUnitPrice: bigint("list_unit_price", { mode: "number" }),
+    // Migration 0078 (D31): `defect` lines draw from defect stock (defect_movements 'sale'), never from
+    // stock_movements; manual orders only. DEFAULT 'sellable', so every writer that never names it
+    // (checkout, marketplace import, the TikTok sync, the previous release) keeps writing sellable lines.
+    stockSource: text("stock_source").$type<OrderItemStockSource>().notNull().default("sellable"),
+    // "Catatan kondisi": set exactly on a defect line (3-200 chars), printed with "Dijual apa adanya".
+    conditionNote: text("condition_note"),
     ...createdAtOnly(),
   },
   (table) => [
@@ -356,6 +364,13 @@ export const orderItems = pgTable(
     check("order_items_unit_price_check", sql`${table.unitPrice} >= 0`),
     check("order_items_unit_cost_check", sql`${table.unitCost} >= 0`),
     check("order_items_list_unit_price_check", sql`${table.listUnitPrice} is null or ${table.listUnitPrice} >= ${table.unitPrice}`),
+    check("order_items_stock_source_check", checkIn(table.stockSource, ORDER_ITEM_STOCK_SOURCES)),
+    check(
+      "order_items_condition_note_check",
+      sql`(${table.stockSource} = 'defect') = (${table.conditionNote} is not null) and (${table.conditionNote} is null or char_length(btrim(${table.conditionNote})) between 3 and 200)`,
+    ),
+    // A defect line has no list price: its price is typed by staff, never a reduction of ours.
+    check("order_items_defect_list_price_check", sql`${table.stockSource} <> 'defect' or ${table.listUnitPrice} is null`),
   ],
 );
 

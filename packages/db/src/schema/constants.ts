@@ -111,7 +111,10 @@ export type DefectItemKind = (typeof DEFECT_ITEM_KINDS)[number];
 /** `revaluation` (migration 0077, docs/plans/suppliers-goods-receipt.md §4.4, D30): a value-only
  * row (qty 0) on a production batch line, written by "Tutup batch" (to the final HPP) and by its
  * reopen (back to the provisional HPP). */
-export const DEFECT_MOVEMENT_TYPES = ["reject", "return_out", "dispose", "reversal", "revaluation"] as const;
+/** `sale` (migration 0078, D31, accounting Keputusan 31): defect units sold to a customer through a
+ * manual order ("Stok cacat" line). qty negative, valued at the source line's carried defect value,
+ * naming the order_item it left for (order_item_id). A cancel before shipping is its `reversal`. */
+export const DEFECT_MOVEMENT_TYPES = ["reject", "return_out", "dispose", "reversal", "revaluation", "sale"] as const;
 export type DefectMovementType = (typeof DEFECT_MOVEMENT_TYPES)[number];
 
 /** How a defect is released (D24 + the owner's answer to N-new-1, recorded as D29): `auction`
@@ -120,6 +123,21 @@ export type DefectMovementType = (typeof DEFECT_MOVEMENT_TYPES)[number];
  * always reported separately. Indonesian labels live in apps/admin, never in the DB. */
 export const DEFECT_DISPOSAL_TYPES = ["auction", "donation", "discarded"] as const;
 export type DefectDisposalType = (typeof DEFECT_DISPOSAL_TYPES)[number];
+
+/** The disposal types a NEW release may use (D31, 2026-12-15): Lelang is gone, selling defects now goes
+ * through a manual order (a `sale` movement). `auction` stays in DEFECT_DISPOSAL_TYPES and in the CHECKs
+ * so earlier lelang releases stay readable and reversible. */
+export const NEW_DEFECT_DISPOSAL_TYPES = ["donation", "discarded"] as const satisfies readonly DefectDisposalType[];
+
+/** Where an order line's units come from (migration 0078, D31): `sellable` (stock_movements, every
+ * channel) or `defect` (defect_movements, manual orders only, typed price, a required condition note,
+ * no return or exchange). */
+export const ORDER_ITEM_STOCK_SOURCES = ["sellable", "defect"] as const;
+export type OrderItemStockSource = (typeof ORDER_ITEM_STOCK_SOURCES)[number];
+
+/** "Catatan kondisi" of a defect line: required, 3 to 200 characters after trimming. */
+export const ORDER_ITEM_CONDITION_NOTE_MIN = 3;
+export const ORDER_ITEM_CONDITION_NOTE_MAX = 200;
 
 /** `revaluation` (migration 0077, D30): a value-only row (qty 0) that moves a SKU's moving average,
  * written by a production batch close (to the final HPP) or its reopen; ref_type

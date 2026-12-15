@@ -249,7 +249,7 @@ describe("Session 8 through the real production write paths", () => {
       const released = await disposeDefects(
         { source: { productionBatchItemId: lineL.id }, qty: 2, disposalType: "auction", proceedsAmount: 60_000, note: "Lelang ke pengepul", occurredAt: "2026-12-13" },
         staff.id,
-        tx,
+        tx, { legacyAuction: true },
       );
       const disposeId = released.movement.id;
       await postAll(tx);

@@ -426,9 +426,9 @@ describe("manual order (S6) [D-3]", () => {
     expectAllPostable(events);
   });
 
-  test("sales rule version is 2", () => {
-    expect(salesRule.ruleVersion).toBe(2);
-    expect(SALES_RULE_VERSION).toBe(2);
+  test("sales rule version is 3 (D-31); an order without a defect line keeps version 2 on every event", () => {
+    expect(salesRule.ruleVersion).toBe(3);
+    expect(SALES_RULE_VERSION).toBe(3);
   });
 
   test("no payment record → manual_payment_missing, never a default account", () => {

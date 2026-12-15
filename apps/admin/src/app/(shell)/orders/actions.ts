@@ -1,7 +1,7 @@
 "use server";
 
 import { z } from "zod";
-import { CHANNEL_IDS, ORDER_ATTENTION_FLAGS, ORDER_STATUSES } from "@ammari/db/schema";
+import { CHANNEL_IDS, ORDER_ATTENTION_FLAGS, ORDER_ITEM_CONDITION_NOTE_MAX, ORDER_ITEM_STOCK_SOURCES, ORDER_STATUSES } from "@ammari/db/schema";
 import type { OrderStatus } from "@ammari/db/schema";
 import { requirePermission } from "@/lib/auth/require-permission";
 import { moneyString, optionalMoneyString } from "@/lib/products/money-schema";
@@ -17,13 +17,18 @@ import { manualPaymentSchema } from "@/lib/orders/manual-payment-input";
 import { receiveMarketplaceReturn } from "@ammari/commerce/tiktok";
 import { assertPlainTransitionAllowed, confirmManualOrderPayment, createOrderWithManualPayment, recordManualOrderPayment } from "@/lib/orders/manual-payment";
 
-// An order and its status show on the orders pages, the packing queue, and SKU stock.
-const ORDER_SECTIONS = ["/orders", "/packing", "/stock"] as const;
+// An order and its status show on the orders pages, the packing queue, and SKU stock; a defect line
+// (D31) also moves defect stock, shown on its batch page.
+const ORDER_SECTIONS = ["/orders", "/packing", "/stock", "/production"] as const;
 
 const orderItemSchema = z.object({
   sku: z.string().min(1),
   qty: z.coerce.number().int("Jumlah harus bilangan bulat.").positive("Jumlah harus lebih dari 0."),
   unitPrice: moneyString,
+  // D31: "Stok cacat" lines (manual channels only, price typed, condition note required); the rules are
+  // re-checked by @ammari/commerce createOrder and the order_items CHECKs.
+  stockSource: z.enum(ORDER_ITEM_STOCK_SOURCES).default("sellable"),
+  conditionNote: z.string().trim().max(ORDER_ITEM_CONDITION_NOTE_MAX, `Catatan kondisi maksimal ${ORDER_ITEM_CONDITION_NOTE_MAX} karakter.`).optional(),
 });
 
 const createOrderSchema = z.object({
@@ -57,7 +62,7 @@ export async function createOrderAction(input: z.input<typeof createOrderSchema>
         buyerUsername: parsed.data.buyerUsername || null,
         shippingAddress: parsed.data.shippingAddress || null,
         notes: parsed.data.notes || null,
-        items: parsed.data.items,
+        items: parsed.data.items.map((item) => ({ ...item, conditionNote: item.stockSource === "defect" ? (item.conditionNote ?? "") : null })),
         discountAmount: parsed.data.discountAmount ?? 0,
         shippingAmount: parsed.data.shippingAmount ?? 0,
         status: parsed.data.status,
@@ -67,8 +72,9 @@ export async function createOrderAction(input: z.input<typeof createOrderSchema>
     );
     revalidateAdmin(...ORDER_SECTIONS);
     // Only an order created already past awaiting_payment deducts stock.
-    const storefront =
-      parsed.data.status === "awaiting_payment" ? { ok: true } : await revalidateStorefrontForSkus(parsed.data.items.map((item) => item.sku));
+    // A defect line never touches sellable stock, so it never changes what the storefront shows.
+    const sellableSkus = parsed.data.items.filter((item) => item.stockSource !== "defect").map((item) => item.sku);
+    const storefront = parsed.data.status === "awaiting_payment" || sellableSkus.length === 0 ? { ok: true } : await revalidateStorefrontForSkus(sellableSkus);
     return { id: order.id, storefrontOk: storefront.ok };
   });
 }

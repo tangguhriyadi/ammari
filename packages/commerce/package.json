@@ -10,6 +10,7 @@
     "./checkout": "./src/checkout/index.ts",
     "./checkout-messages": "./src/checkout/messages.ts",
     "./db": "./src/db.ts",
+    "./defect-valuation": "./src/inventory/defect-valuation.ts",
     "./emails": "./src/emails/index.ts",
     "./errors": "./src/errors.ts",
     "./jakarta-day": "./src/jakarta-day.ts",

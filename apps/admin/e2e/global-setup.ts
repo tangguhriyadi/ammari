@@ -98,6 +98,9 @@ export const E2E_SCOPED_COSTS_EMAIL = "scoped-costs@e2e.ammari.test";
 // §4.4), same "fresh email, clean OTP throttle" reasoning. Owner role: receives above and below plan,
 // closes the batch (final HPP) and reopens it.
 export const E2E_DELIVERED_COSTING_EMAIL = "delivered-costing@e2e.ammari.test";
+// Dedicated email for defect-sale.spec.ts (D31, accounting Keputusan 31): "Jual sebagai barang cacat" →
+// manual order → payment. Owner role (stock, production, orders and finance).
+export const E2E_DEFECT_SALE_EMAIL = "defect-sale@e2e.ammari.test";
 // Dedicated emails for expenses.spec.ts (docs/plans/growth.md session S2; the "Biaya" menu since
 // expense-master-data.md S5), same "fresh email, clean OTP throttle" reasoning. The first sits on
 // the predefined Keuangan role (`finance`: ads_expenses.manage + finance.view_profit, as shipped
@@ -726,6 +729,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   await ensureStaffFixture(E2E_FABRIC_COLOUR_EMAIL, "E2E Fabric Colour", OWNER_ROLE_KEY);
   await ensureStaffFixture(E2E_SCOPED_COSTS_EMAIL, "E2E Scoped Costs", OWNER_ROLE_KEY);
   await ensureStaffFixture(E2E_DELIVERED_COSTING_EMAIL, "E2E Delivered Costing", OWNER_ROLE_KEY);
+  await ensureStaffFixture(E2E_DEFECT_SALE_EMAIL, "E2E Defect Sale", OWNER_ROLE_KEY);
   await ensureLimitedRole(E2E_PRODUCTION_NO_FINANCE_ROLE_KEY, ["production.manage"]);
   await ensureStaffFixture(E2E_PRODUCTION_PAYMENTS_NO_FINANCE_EMAIL, "E2E Production Payments (no finance)", E2E_PRODUCTION_NO_FINANCE_ROLE_KEY);
   await ensureStaffFixture(E2E_EXPENSES_EMAIL, "E2E Keuangan", "finance");
@@ -2029,6 +2033,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
         E2E_RECEIPTS_EMAIL,
         E2E_DEFECTS_EMAIL,
         E2E_DISPOSITIONS_EMAIL,
+        E2E_DEFECT_SALE_EMAIL,
         E2E_VARIANT_PHOTOS_EMAIL,
         E2E_FRESH_AFTER_SAVE_EMAIL,
         E2E_PRODUCT_DISCOUNT_EMAIL,

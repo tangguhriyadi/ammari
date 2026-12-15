@@ -23,6 +23,7 @@ import {
   type AccountType,
   type ChannelId,
 } from "@ammari/db/schema";
+import { DEFECT_SALES_MAPPING_KEY } from "@ammari/db/accounting";
 import { ActionError, FieldError, isPostgresErrorCode } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { FUNDING_MAPPING_LABELS, PAYMENT_METHOD_MAPPING_LABELS } from "./labels";
@@ -184,11 +185,15 @@ export async function getMappingPage(db: Database = defaultDb): Promise<MappingP
     })),
     paymentMethods: PAYMENT_METHOD_MAPPING_KEYS.map((key) => ({ mappingKey: key, label: PAYMENT_METHOD_MAPPING_LABELS[key] ?? key, accountCode: mapped.get(key) ?? null })),
     funding: FUNDING_MAPPING_KEYS.map((key) => ({ mappingKey: key, label: FUNDING_MAPPING_LABELS[key] ?? key, accountCode: mapped.get(key) ?? null })),
-    channels: channelRows.map((channel) => ({
-      mappingKey: `revenue.channel.${channel.id}`,
-      label: channel.name,
-      accountCode: mapped.get(`revenue.channel.${channel.id}`) ?? null,
-    })),
+    channels: [
+      ...channelRows.map((channel) => ({
+        mappingKey: `revenue.channel.${channel.id}`,
+        label: channel.name,
+        accountCode: mapped.get(`revenue.channel.${channel.id}`) ?? null,
+      })),
+      // D-31: defect goods sold through manual orders (rule S3), whatever the channel.
+      { mappingKey: DEFECT_SALES_MAPPING_KEY, label: "Penjualan barang cacat (pesanan manual)", accountCode: mapped.get(DEFECT_SALES_MAPPING_KEY) ?? null },
+    ],
     tiktokAdjustments,
     tiktokAdjustmentIssueCount: adjustmentIssues?.count ?? 0,
     accounts: accountRows,
@@ -226,6 +231,8 @@ async function assertKnownKey(db: Database, mappingKey: string): Promise<void> {
       tiktokAdjustmentMappingKey(type) === mappingKey &&
       ((await db.select({ id: tiktokStatementTransactions.transactionId }).from(tiktokStatementTransactions).where(and(eq(tiktokStatementTransactions.type, type), eq(tiktokStatementTransactions.kind, "adjustment"))).limit(1)).length > 0 ||
         (await db.select({ key: accountMappings.mappingKey }).from(accountMappings).where(eq(accountMappings.mappingKey, mappingKey)).limit(1)).length > 0);
+  } else if (family === "revenue_defect") {
+    exists = mappingKey === DEFECT_SALES_MAPPING_KEY;
   } else if (family === "revenue_channel") {
     const id = mappingKey.slice("revenue.channel.".length) as ChannelId;
     exists = (await db.select({ id: channels.id }).from(channels).where(eq(channels.id, id)).limit(1)).length > 0;

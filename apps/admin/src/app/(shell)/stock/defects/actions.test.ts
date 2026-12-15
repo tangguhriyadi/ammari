@@ -61,9 +61,10 @@ describe("input validation (before any query)", () => {
     expect(await returnDefectsAction({ ...RETURN_INPUT, qty: "1,5" })).toEqual({ ok: false, error: "Jumlah tidak valid." });
   });
 
-  test("Lelang needs proceeds > 0", async () => {
+  test("a new Lelang is refused (D31: defects are sold through a manual order)", async () => {
     getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions(["inventory.manage"]));
-    expect(await disposeDefectsAction({ ...DISPOSE_INPUT, proceeds: "" })).toEqual({ ok: false, error: "Hasil lelang wajib diisi dan lebih dari Rp 0." });
+    const result = await disposeDefectsAction({ ...DISPOSE_INPUT, disposalType: "auction", proceeds: "50.000" });
+    expect(result).toEqual({ ok: false, error: expect.stringContaining("Lelang tidak lagi tersedia") });
   });
 
   test("Hibah and Dibuang refuse any proceeds", async () => {

@@ -13,7 +13,7 @@ import {
   thankYouCards,
   tiktokOrders,
 } from "@ammari/db/schema";
-import type { ChannelId, ShipmentStatus, Size } from "@ammari/db/schema";
+import type { ChannelId, OrderItemStockSource, ShipmentStatus, Size } from "@ammari/db/schema";
 import { orderBuyerNameSql } from "@/lib/orders/buyer-name";
 import { tiktokPackingState, type TikTokPackingState } from "@ammari/commerce/tiktok";
 import { resolvePagination, type Pagination } from "@ammari/ui/lib";
@@ -105,7 +105,12 @@ export interface PackingQueueRow {
 
 export interface PackingPickListItem {
   orderId: string;
+  /** order_items.id (a SKU is one line per order, but the id is the stable key). */
+  id: string;
   sku: string;
+  /** D31: a defect line is packed as is, with its condition note shown to the packer. */
+  stockSource: OrderItemStockSource;
+  conditionNote: string | null;
   productName: string;
   colorName: string;
   size: Size;
@@ -303,7 +308,10 @@ async function listPickListItems(orderIds: string[], db: Database): Promise<Map<
   const rows = await db
     .select({
       orderId: orderItems.orderId,
+      id: orderItems.id,
       sku: orderItems.sku,
+      stockSource: orderItems.stockSource,
+      conditionNote: orderItems.conditionNote,
       productName: products.name,
       colorName: fabricColors.name,
       size: productVariants.size,
@@ -532,4 +540,42 @@ export async function mintThankYouCardsForOrders(orderIds: string[], staffUserId
     });
   }
   return results;
+}
+
+// ---------- Defect lines on the printed card (D31) ----------
+
+export interface PrintedDefectLine {
+  /** "Cyra · Sage · XL". */
+  label: string;
+  qty: number;
+  conditionNote: string;
+}
+
+/** Per order, the defect lines (sold from defect stock, as is) the printed card lists with their
+ * condition note and "Dijual apa adanya — tidak bisa ditukar atau dikembalikan". Orders without one are
+ * absent. */
+export async function getDefectLinesForOrders(orderIds: readonly string[], db: Database = defaultDb): Promise<Map<string, PrintedDefectLine[]>> {
+  if (orderIds.length === 0) return new Map();
+  const rows = await db
+    .select({
+      orderId: orderItems.orderId,
+      productName: products.name,
+      colorName: fabricColors.name,
+      size: productVariants.size,
+      qty: orderItems.qty,
+      conditionNote: orderItems.conditionNote,
+    })
+    .from(orderItems)
+    .innerJoin(productVariants, eq(productVariants.sku, orderItems.sku))
+    .innerJoin(products, eq(products.id, productVariants.productId))
+    .innerJoin(fabricColors, eq(fabricColors.id, productVariants.fabricColorId))
+    .where(and(inArray(orderItems.orderId, [...orderIds]), eq(orderItems.stockSource, "defect")))
+    .orderBy(asc(orderItems.createdAt));
+  const map = new Map<string, PrintedDefectLine[]>();
+  for (const row of rows) {
+    const list = map.get(row.orderId) ?? [];
+    list.push({ label: `${row.productName} · ${row.colorName} · ${row.size === "ALLSIZE" ? "All Size" : row.size}`, qty: row.qty, conditionNote: row.conditionNote ?? "" });
+    map.set(row.orderId, list);
+  }
+  return map;
 }

@@ -388,6 +388,28 @@ export async function getChannelBreakdown(range: TimeRange, { canViewProfit }: P
   }));
 }
 
+/** D31: the counted orders' lines sold from defect stock (accounting Keputusan 31), shown as their own
+ * "Penjualan barang cacat" line under the channel breakdown. Gross line amounts (qty × unit price), part
+ * of the channel omzet above; the amount only with finance.view_profit. Null when nothing was sold. */
+export interface DefectSalesSummary {
+  orders: number;
+  pcs: number;
+  amount: number | null;
+}
+
+export async function getDefectSalesSummary(range: TimeRange, { canViewProfit }: ProfitOption, db: Database = defaultDb): Promise<DefectSalesSummary | null> {
+  const [row] = await db.execute<{ orders: number; pcs: string; amount: string }>(sql`
+    with counted as (${countedOrdersCte(range, false)})
+    select count(distinct oi.order_id)::int as orders, coalesce(sum(oi.qty), 0)::bigint::text as pcs,
+           coalesce(sum(oi.qty::bigint * oi.unit_price), 0)::bigint::text as amount
+    from ${orderItems} oi
+    join counted c on c.id = oi.order_id
+    where oi.stock_source = 'defect'
+  `);
+  if (!row || row.orders === 0) return null;
+  return { orders: row.orders, pcs: toAmount(row.pcs), amount: canViewProfit ? toAmount(row.amount) : null };
+}
+
 export interface ProductTypeBreakdownRow {
   productTypeCode: string;
   productTypeName: string;

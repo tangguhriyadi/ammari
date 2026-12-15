@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Badge, Card } from "@ammari/ui";
 import { formatDate, formatDateTime, formatRupiah } from "@ammari/ui/lib";
 import type { DefectItemKind } from "@ammari/db/schema";
@@ -51,6 +52,15 @@ export function DefectHistory({ rows, emptyText, canReverse = false }: { rows: D
               )}
             </p>
             {row.note && row.type !== "reject" && <p className="text-sm text-neutral-800">{row.note}</p>}
+            {/* D31: units sold through a manual order (or that order's cancel), with its order number. */}
+            {row.orderId && row.orderNo && (
+              <p className="text-sm text-neutral-800" data-testid="defect-row-order">
+                {row.type === "sale" ? "Terjual lewat pesanan " : "Pesanan dibatalkan: "}
+                <Link href={`/orders/${row.orderId}`} className="font-medium text-brand hover:underline">
+                  {row.orderNo}
+                </Link>
+              </p>
+            )}
             <p className="text-sm text-neutral-600">
               {formatDate(new Date(row.occurredAt))}
               {row.receiptNo ? ` · ${row.receiptNo}` : ""}

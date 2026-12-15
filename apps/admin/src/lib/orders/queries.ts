@@ -21,7 +21,7 @@ import {
   tiktokOrders,
   vouchers,
 } from "@ammari/db/schema";
-import type { ChannelFeeComponent, ChannelId, OrderAttentionFlag, OrderNotificationKind, OrderPaymentStatus, OrderStatus, PaymentStatus, ShipmentEventSource, ShipmentStatus } from "@ammari/db/schema";
+import type { ChannelFeeComponent, ChannelId, OrderAttentionFlag, OrderItemStockSource, OrderNotificationKind, OrderPaymentStatus, OrderStatus, PaymentStatus, ShipmentEventSource, ShipmentStatus } from "@ammari/db/schema";
 import { resolvePagination, type Pagination } from "@ammari/ui/lib";
 import { resolveUnitPrice } from "@ammari/db/pricing";
 import { productPricingColumns } from "@ammari/db/pricing-columns";
@@ -205,6 +205,9 @@ export interface OrderItemRow {
   /** `null` when stripped for a viewer without finance.view_profit (see stripOrderItemCost) —
    * never `null` because the value is genuinely unknown. */
   unitCost: number | null;
+  /** D31: `defect` = sold from defect stock, as is (no return or exchange), with its condition note. */
+  stockSource: OrderItemStockSource;
+  conditionNote: string | null;
 }
 
 export interface OrderDetail {
@@ -599,6 +602,8 @@ export async function getOrderDetail(id: string, db: Database = defaultDb): Prom
         unitPrice: orderItems.unitPrice,
         listUnitPrice: orderItems.listUnitPrice,
         unitCost: orderItems.unitCost,
+        stockSource: orderItems.stockSource,
+        conditionNote: orderItems.conditionNote,
       })
       .from(orderItems)
       .innerJoin(productVariants, eq(productVariants.sku, orderItems.sku))

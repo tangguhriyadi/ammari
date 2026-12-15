@@ -86,7 +86,10 @@ export function OrderItemPicker({ variants, lines, onLineChange }: OrderItemPick
 
   return (
     <div className="flex flex-col gap-6">
-      <h2 className="text-lg font-semibold text-neutral-900">Item pesanan</h2>
+      <div className="flex flex-col gap-1">
+        <h2 className="text-lg font-semibold text-neutral-900">Item pesanan · Stok normal</h2>
+        <p className="text-sm text-neutral-600">Diambil dari stok normal. Barang cacat ditambahkan di bagian Stok cacat.</p>
+      </div>
       {groups.map((product) => (
         <div key={product.productId} className="flex flex-col gap-3">
           <h3 className="text-base font-semibold text-neutral-900">{product.productName}</h3>

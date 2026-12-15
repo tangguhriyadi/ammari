@@ -254,3 +254,24 @@ describe("Arus kas (direct method)", () => {
     expect(statement.rows.some((row) => row.key === "none")).toBe(false);
   });
 });
+
+describe("Laba rugi: Penjualan barang cacat (D-31)", () => {
+  test("4-1106 is its own line under Penjualan, beside the channel accounts, and counts in penjualan bersih", () => {
+    const chart: StatementAccount[] = [
+      a("4-1100", "Penjualan", "revenue", { header: true }),
+      a("4-1105", "Penjualan WhatsApp/Instagram/Offline", "revenue", { parent: "4-1100" }),
+      a("4-1106", "Penjualan barang cacat", "revenue", { parent: "4-1100" }),
+      a("5-1101", "HPP barang jadi", "cogs"),
+    ];
+    const movements = new Map([
+      ["4-1105", [-250_000]],
+      ["4-1106", [-200_000]],
+      ["5-1101", [367_917]],
+    ]);
+    const statement = buildIncomeStatement(chart, movements, [{ key: "total", label: "Jumlah" }]);
+    const row = statement.rows.find((candidate) => candidate.accountCode === "4-1106");
+    expect(row).toMatchObject({ label: expect.stringContaining("Penjualan barang cacat"), amounts: [200_000] });
+    expect(statement.figures.grossSales).toEqual([450_000]);
+    expect(statement.checks.every((check) => check.ok)).toBe(true);
+  });
+});

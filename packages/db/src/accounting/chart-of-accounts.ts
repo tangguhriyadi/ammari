@@ -297,6 +297,26 @@ export const DEFAULT_ACCUMULATED_DEPRECIATION_ACCOUNT: Readonly<Record<string, s
   "1-2104": "1-2194",
 };
 
+/** The revenue account of defect goods sold through a manual order (migration 0078, D31). A mapping key,
+ * never a code in the rule, so the accountant can re-point it. Separate from DEFAULT_ACCOUNT_MAPPINGS
+ * (which migration-0049.test.ts pins to 0049's rows). */
+export const DEFECT_SALES_MAPPING_KEY = "revenue.defect_goods";
+/** 4-1106 "Penjualan barang cacat" (migration 0078, D31): the next free code after the sales group's
+ * highest (4-1105), locked (is_system, system_key `revenue.defect_goods`), listed right after 4-1105.
+ * Not in CHART_OF_ACCOUNTS, which stays what migration 0049 seeded (migration-0049.test.ts pins it). */
+export const DEFECT_SALES_ACCOUNT: AccountSeed = {
+  code: "4-1106",
+  name: "Penjualan barang cacat",
+  type: "revenue",
+  normalBalance: "credit",
+  parentCode: "4-1100",
+  isHeader: false,
+  systemKey: "revenue.defect_goods",
+  cashFlowGroup: "operating",
+  sortOrder: 535,
+};
+export const DEFECT_SALES_ACCOUNT_MAPPINGS: readonly AccountMappingSeed[] = [{ mappingKey: DEFECT_SALES_MAPPING_KEY, accountCode: "4-1106" }];
+
 /** "Dibayar dari" and money received into a personal account (migration 0067,
  * docs/plans/books-from-october.md §3.2): Bank Ammari and Kas tunai for the business's own money,
  * 3-1001 Modal pemilik for what the owner paid from a personal account (a capital contribution, not a

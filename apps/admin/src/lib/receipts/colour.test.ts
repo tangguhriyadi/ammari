@@ -339,7 +339,7 @@ describe("defects, exchange and release per colour", () => {
       const { movement } = await disposeDefects(
         { source: { purchaseItemId: moccaLine.id }, qty: 2, disposalType: "auction", proceedsAmount: 10_000, note: "Lelang", occurredAt: OCCURRED },
         staff.id,
-        tx,
+        tx, { legacyAuction: true },
       );
       expect(await listFabricColorBalances(fabric.id, tx)).toEqual(before);
       expect(await getFabricDefectQtyByColor(fabric.id, tx)).toEqual([{ fabricColorId: tosca.id, name: "Tosca", hex: "#40B5AD", qty: 0.5 }]);
