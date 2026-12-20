@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { E2E_DEACTIVATE_PUBLISHED_PRODUCT_NAMES } from "./global-setup";
 import { loginAs } from "./helpers/login";
 import {
   E2E_OWNER_EMAIL,
@@ -242,3 +243,31 @@ test("product list pagination: page 2 shows different products than page 1", asy
   await expect(page.getByText(`${E2E_PAGINATION_PRODUCT_PREFIX} 20`, { exact: true }).first()).toBeVisible();
   await expect(page.getByText(`${E2E_PAGINATION_PRODUCT_PREFIX} 00`, { exact: true })).toHaveCount(0);
 });
+
+for (const viewport of [
+  { name: "390px" as const, width: 390, height: 844 },
+  { name: "1280px" as const, width: 1280, height: 800 },
+]) {
+  test(`deactivating a product published on the storefront saves and unpublishes it instead of crashing, at ${viewport.name}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    // Each viewport deactivates its own seeded product.
+    const productName = E2E_DEACTIVATE_PUBLISHED_PRODUCT_NAMES[viewport.name];
+    await loginAs(page, E2E_OWNER_EMAIL);
+    await page.goto(`/products?q=${encodeURIComponent(productName)}`);
+    await page.locator("li:visible, tr:visible").filter({ hasText: productName }).first().getByText(productName, { exact: true }).click();
+    await expect(page).toHaveURL(/\/products\/[0-9a-f-]+$/);
+    const productUrl = page.url();
+
+    await page.getByRole("switch", { name: "Aktif", exact: true }).click();
+    await expect(page.getByText("Produk nonaktif juga disembunyikan dari toko online.")).toBeVisible();
+    await page.getByRole("button", { name: "Simpan", exact: true }).click();
+    // A crash or a form error keeps the page on the product; a save returns to the list.
+    await expect(page).toHaveURL(/\/products(\?.*)?$/, { timeout: 15_000 });
+
+    await page.goto(`${productUrl}?step=toko`);
+    const section = page.getByTestId("storefront-section");
+    await expect(section.getByRole("switch", { name: "Tayang di toko online" })).toHaveAttribute("aria-checked", "false");
+  });
+}
