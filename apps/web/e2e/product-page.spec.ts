@@ -48,6 +48,34 @@ test.describe("/products/[slug]", () => {
     await expect(page).toHaveURL(/\/$/);
   });
 
+  for (const viewport of [
+    { name: "390px", width: 390, height: 844 },
+    { name: "1280px", width: 1280, height: 900 },
+  ]) {
+    test(`a size is preselected, kept across colours when in stock, else switched (${viewport.name})`, async ({ page }) => {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      const response = await page.goto(`/products/${E2E_PRODUCT_SLUG}`);
+      // Already in the server-rendered HTML: no flash from an empty selection.
+      expect(await response?.text()).toMatch(/Ukuran(<!-- -->)?: (<!-- -->)?S/);
+
+      // Beige: S is in stock, so it is the first in-stock size.
+      await expect(page.getByRole("button", { name: "S", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByRole("button", { name: "M", exact: true })).toHaveAttribute("aria-pressed", "false");
+      const whatsapp = page.getByRole("link", { name: /Tanya via WhatsApp/ });
+      expect(decodeURIComponent((await whatsapp.getAttribute("href")) ?? "")).toContain("Ukuran S");
+
+      // Navy only has M: S is not offered there, so the size switches to M.
+      await page.getByRole("button", { name: "Navy E2E" }).click();
+      await expect(page.getByRole("button", { name: "M", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByText("Ukuran: M")).toBeVisible();
+
+      // A size the buyer picked stays when the new colour has it in stock.
+      await page.getByRole("button", { name: "Beige E2E" }).click();
+      await expect(page.getByRole("button", { name: "M", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByText("Ukuran: M")).toBeVisible();
+    });
+  }
+
   test("size selection: an in-stock size is selectable, an out-of-stock size is aria-disabled and labelled 'habis'", async ({ page }) => {
     await page.goto(`/products/${E2E_PRODUCT_SLUG}`);
 

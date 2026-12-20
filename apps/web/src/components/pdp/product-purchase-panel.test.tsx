@@ -2,7 +2,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { StorefrontProduct } from "@ammari/db/storefront";
-import { buildProductGallery, buildProductView, initialGalleryIndex, type ProductView } from "@/lib/content/product-view";
+import { buildProductGallery, buildProductView, initialGalleryIndex, resolveInitialSelection, type ProductView } from "@/lib/content/product-view";
 import { ProductPurchasePanel } from "./product-purchase-panel";
 import { OPEN_ACCORDION_EVENT, type OpenAccordionDetail } from "./size-guide";
 
@@ -50,6 +50,7 @@ function renderPanel(
     <ProductPurchasePanel
       view={view}
       initialColorId="sage"
+      initialSize={resolveInitialSelection(view, "sage").size}
       initialGalleryIndex={initialGalleryIndex(view, buildProductGallery(view), "sage")}
       cartEnabled={cartEnabled}
       whatsappNumber="6281234567890"
@@ -112,12 +113,11 @@ describe("PDP size buttons", () => {
     const s = screen.getByRole("button", { name: "Ukuran S habis" });
     expect(s).toHaveAttribute("aria-disabled", "true");
     expect(s).toHaveClass("line-through", "bg-surface", "text-ink-muted");
+    // M is the only in-stock size, so it is preselected; tapping the habis S changes nothing.
     fireEvent.click(s);
-    expect(screen.getByText("Ukuran", { selector: "p" })).toHaveTextContent(/^Ukuran$/);
-
     const m = screen.getByRole("button", { name: "M" });
     expect(m).toHaveAttribute("aria-disabled", "false");
-    fireEvent.click(m);
+    expect(m).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("Ukuran: M")).toBeInTheDocument();
   });
 
@@ -161,7 +161,7 @@ describe("PDP main CTA when nothing is in stock", () => {
 
   test("cart on with stock: the normal cart CTA is shown, no SOLD OUT", () => {
     renderPanel(mixed, { cartEnabled: true });
-    expect(screen.getByRole("button", { name: "Pilih ukuran" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Beli sekarang" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "SOLD OUT" })).toBeNull();
   });
 
@@ -318,8 +318,7 @@ describe("Tambah ke keranjang (cart on)", () => {
 describe("Beli sekarang (cart on, owner request 2026-10-21)", () => {
   test("button order: Beli sekarang (primary), Tambah ke keranjang (outlined), then a small WhatsApp text link", () => {
     renderPanel(mixed, { cartEnabled: true });
-    expect(screen.getByRole("button", { name: "Pilih ukuran" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "M" }));
+    expect(screen.getByRole("button", { name: "M" })).toHaveAttribute("aria-pressed", "true");
     const buy = screen.getByRole("button", { name: "Beli sekarang" });
     const add = screen.getByRole("button", { name: "Tambah ke keranjang" });
     const whatsapp = screen.getByRole("link", { name: "Tanya via WhatsApp" });
@@ -399,12 +398,13 @@ describe("PDP gallery and colour (docs/plans/pdp-gallery.md §3.1)", () => {
     expect(mainAlt()).toBe("Haura sage 1");
   });
 
-  test("a colour click sets ?color= (replace), resets the size AND jumps the gallery; a re-tap jumps back", () => {
+  test("a colour click sets ?color= (replace), re-resolves the size AND jumps the gallery; a re-tap jumps back", () => {
     renderPanel(mixed, { images });
     fireEvent.click(screen.getByRole("button", { name: "M" }));
     fireEvent.click(screen.getByRole("button", { name: "Mocca" }));
     expect(mainAlt()).toBe("Haura mocca 1");
     expect(routerReplace).toHaveBeenCalledWith("/products/haura?color=mocca", { scroll: false });
+    // Mocca's only size is habis: nothing selected.
     expect(screen.getByText("Ukuran", { selector: "p" })).toHaveTextContent(/^Ukuran$/);
 
     fireEvent.click(screen.getByRole("button", { name: "Foto berikutnya" }));

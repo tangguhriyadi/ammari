@@ -6,6 +6,9 @@ import {
   getPrimaryImage,
   initialGalleryIndex,
   resolveSelectedColorId,
+  firstInStockSize,
+  sizeForColor,
+  resolveInitialSelection,
 } from "./product-view";
 
 const PRICE = { listPrice: 269_000, unitPrice: 269_000, discounted: false, percentOff: null };
@@ -301,5 +304,46 @@ describe("resolveSelectedColorId", () => {
 
   test("falls back to the default colour when no colour was requested", () => {
     expect(resolveSelectedColorId(view, null)).toBe("beige");
+  });
+});
+
+describe("size preselection", () => {
+  const variant = (fabricColorId: string, size: "S" | "M" | "L", available: boolean) => ({ sku: `${fabricColorId}-${size}`, fabricColorId, size, available });
+  const colors = [{ id: "beige", name: "Beige", hex: null }, { id: "navy", name: "Navy", hex: null }];
+  const viewOf = (variants: StorefrontProduct["variants"]) => buildProductView(baseProduct({ colors, variants }));
+
+  test("picks the first in-stock size in size order, skipping a sold-out S", () => {
+    const view = viewOf([variant("beige", "S", false), variant("beige", "M", true), variant("beige", "L", true)]);
+    expect(firstInStockSize(view, "beige")).toBe("M");
+    expect(resolveInitialSelection(view, null)).toEqual({ colorId: "beige", size: "M" });
+  });
+
+  test("without ?color= the first colour that has any in-stock size is preselected", () => {
+    const view = viewOf([variant("beige", "S", false), variant("beige", "M", false), variant("navy", "L", true)]);
+    expect(resolveInitialSelection(view, null)).toEqual({ colorId: "navy", size: "L" });
+  });
+
+  test("an explicit ?color= wins over the default, even when that colour is sold out", () => {
+    const view = viewOf([variant("beige", "S", true), variant("navy", "M", false)]);
+    expect(resolveInitialSelection(view, "navy")).toEqual({ colorId: "navy", size: null });
+    expect(resolveInitialSelection(view, "stale-id")).toEqual({ colorId: "beige", size: "S" });
+  });
+
+  test("a colour switch keeps the buyer's size when in stock there, else the new colour's first in-stock size", () => {
+    const view = viewOf([variant("beige", "S", true), variant("beige", "M", true), variant("navy", "S", false), variant("navy", "M", true), variant("navy", "L", true)]);
+    expect(sizeForColor(view, "navy", "M")).toBe("M");
+    expect(sizeForColor(view, "navy", "S")).toBe("M");
+    expect(sizeForColor(view, "beige", "L")).toBe("S");
+  });
+
+  test("everything sold out: nothing is selected", () => {
+    const view = viewOf([variant("beige", "S", false), variant("navy", "M", false)]);
+    expect(resolveInitialSelection(view, null)).toEqual({ colorId: "beige", size: null });
+    expect(sizeForColor(view, "navy", "M")).toBeNull();
+  });
+
+  test("an all_size product never gets a size", () => {
+    const view = buildProductView(baseProduct({ colors, sizeMode: "all_size", variants: [{ sku: "A", fabricColorId: "beige", size: "ALLSIZE", available: true }] }));
+    expect(resolveInitialSelection(view, null).size).toBeNull();
   });
 });
