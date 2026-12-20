@@ -18,6 +18,7 @@ import * as storefrontQueries from "@/lib/products/storefront";
 import * as recipeQueries from "@/lib/inventory/recipes";
 import { isProductTypeCode } from "@/lib/product-types/codes";
 import { revalidateProductSlug } from "@/lib/revalidate";
+import { friendlyConstraintError } from "@/lib/products/constraint-errors";
 import { revalidateAdmin } from "@/lib/admin-revalidate";
 
 // ---------- Storefront revalidation (docs/plans/storefront-cms.md session 6) ----------
@@ -160,6 +161,12 @@ export async function updateProductAction(
     revalidateAdmin(...PRODUCT_SECTIONS);
     const revalidationOk = (await revalidateProductSlug(product.slug)).ok;
     return { id: product.id, revalidationOk };
+  }).catch((error: unknown) => {
+    // Next redacts a thrown error's message and shows the crash page; a DB constraint failure
+    // is returned as a form error instead. Anything else still throws.
+    const message = friendlyConstraintError(error);
+    if (message === null) throw error;
+    return { ok: false as const, error: message };
   });
 }
 

@@ -331,6 +331,8 @@ export const E2E_DISCOUNT_ORDER_NO = "ORD-E2E-WEB-DISKON";
 // published product): live, active, no weight. product-shipping-weight.spec.ts reads it; nothing
 // in the admin UI can create this state any more, so it is seeded here.
 export const E2E_UNWEIGHED_PUBLISHED_PRODUCT_NAME = "E2E Gamis Tanpa Berat";
+/** A published, active product the product-edit spec deactivates (one row per viewport: the spec mutates it). */
+export const E2E_DEACTIVATE_PUBLISHED_PRODUCT_NAMES = { "390px": "E2E Gamis Nonaktifkan 390", "1280px": "E2E Gamis Nonaktifkan 1280" } as const;
 
 // overview.spec.ts (docs/plans/dashboard-overview.md sessions 2 to 5): Ringkasan and the "Target
 // penjualan" settings. Four dedicated emails, same "fresh email, clean OTP throttle" reasoning as
@@ -881,6 +883,23 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       isPublishedOnStorefront: true,
     })
     .onConflictDoNothing({ target: products.slug });
+
+  for (const [viewport, name] of Object.entries(E2E_DEACTIVATE_PUBLISHED_PRODUCT_NAMES)) {
+    await db
+      .insert(products)
+      .values({
+        name,
+        code: `E2ENONAKTIFKAN${viewport.replace("px", "")}`,
+        slug: `e2e-gamis-nonaktifkan-${viewport.replace("px", "")}`,
+        fabricId: paginationFabricId,
+        closure: "front_zip",
+        sizeMode: "sized",
+        basePrice: 269_000,
+        shippingWeightGrams: 600,
+        isPublishedOnStorefront: true,
+      })
+      .onConflictDoNothing({ target: products.slug });
+  }
 
   // ammari_e2e is truncated at the start of every run (ensureE2eDatabase), so these are plain
   // inserts. Shaped like what web checkout writes (orders_checkout_fields_check): 5 physical pcs,

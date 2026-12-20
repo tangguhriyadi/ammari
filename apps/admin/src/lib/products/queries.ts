@@ -283,7 +283,14 @@ export async function updateProduct(
     }
 
     try {
-      const [after] = await tx.update(products).set(input).where(eq(products.id, id)).returning();
+      // products_is_published_on_storefront_active_check: an inactive product can never be live,
+      // so deactivating unpublishes in the SAME update. Re-activating never re-publishes.
+      const unpublish = !input.isActive && before.isPublishedOnStorefront;
+      const [after] = await tx
+        .update(products)
+        .set(unpublish ? { ...input, isPublishedOnStorefront: false } : input)
+        .where(eq(products.id, id))
+        .returning();
       if (!after) throw new Error("failed to update product");
       // Photos still carrying the default alt text follow the rename; hand-written ones don't.
       await syncAltTextsForProductRename(id, before.name, after.name, tx);

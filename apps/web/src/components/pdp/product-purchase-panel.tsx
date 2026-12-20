@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { MessageCircle } from "lucide-react";
 import { cn } from "@ammari/ui";
-import { buildProductGallery, type ProductView } from "@/lib/content/product-view";
+import { buildProductGallery, sizeForColor, type ProductView } from "@/lib/content/product-view";
 import { buildProductWhatsappMessage, buildWhatsappUrl } from "@/lib/whatsapp";
 import { addToCartAction, buyNowAction } from "@/lib/cart/actions";
 import { announceCartCount, CART_CALL_FAILED_MESSAGE, liveRegionText } from "@/lib/cart/count-event";
@@ -21,6 +21,9 @@ import { failedCallMessage } from "@/lib/stale-deployment";
 export interface ProductPurchasePanelProps {
   view: ProductView;
   initialColorId: string | null;
+  /** The size selected on first load (`resolveInitialSelection`), so the server render already
+   * shows it; `null` when the colour is sold out or the product is all_size. */
+  initialSize: string | null;
   /** `initialGalleryIndex(view, buildProductGallery(view), ?color=)`, computed by the page so the
    * first paint already shows the right photo (docs/plans/pdp-gallery.md §3.1). */
   initialGalleryIndex: number;
@@ -41,16 +44,16 @@ export interface ProductPurchasePanelProps {
 
 /** docs/design/storefront.md §6 items 1–6 — gallery, name/price, colour swatches, size grid, and
  * the primary action(s). One client component because all of it shares state: picking a colour
- * jumps the gallery to that colour's photos AND resets the size selection AND updates `?color=`
+ * jumps the gallery to that colour's photos AND re-resolves the size selection AND updates `?color=`
  * in the URL (replace, not push, per the spec). The gallery (product-gallery.tsx) owns which
  * photo shows and is sticky on desktop; the info column scrolls (docs/plans/pdp-gallery.md §3.1). */
-export function ProductPurchasePanel({ view, initialColorId, initialGalleryIndex, cartEnabled, whatsappNumber, pageUrl, storageBaseUrl, afterActions }: ProductPurchasePanelProps) {
+export function ProductPurchasePanel({ view, initialColorId, initialSize, initialGalleryIndex, cartEnabled, whatsappNumber, pageUrl, storageBaseUrl, afterActions }: ProductPurchasePanelProps) {
   const router = useRouter();
   const pathname = usePathname();
   const galleryRef = useRef<ProductGalleryHandle>(null);
 
   const [colorId, setColorId] = useState(initialColorId);
-  const [size, setSize] = useState<string | null>(null);
+  const [size, setSize] = useState<string | null>(initialSize);
   // Cart (flag on only). `addedLabel` outlives `showAdded` so the "Masuk keranjang" box keeps its
   // text while the curtain rolls it back up.
   const [showAdded, setShowAdded] = useState(false);
@@ -97,7 +100,9 @@ export function ProductPurchasePanel({ view, initialColorId, initialGalleryIndex
     galleryRef.current?.showColor(id);
     if (id === colorId) return;
     setColorId(id);
-    setSize(null);
+    // Keep the buyer's size when the new colour still has it in stock, else that colour's first
+    // in-stock size (nothing when it is sold out).
+    setSize((current) => sizeForColor(view, id, current));
     resetCartFeedback();
     const params = new URLSearchParams(window.location.search);
     params.set("color", id);

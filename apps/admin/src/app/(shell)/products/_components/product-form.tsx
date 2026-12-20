@@ -385,6 +385,9 @@ export function ProductForm({
       <HighlightsEditor selected={values.highlights} onChange={(highlights) => set("highlights", highlights)} />
 
       <Switch label="Aktif" checked={values.isActive} onCheckedChange={(checked) => set("isActive", checked)} />
+      {!values.isActive && (
+        <p className="text-sm text-neutral-600">Produk nonaktif juga disembunyikan dari toko online.</p>
+      )}
 
       {formError && (
         <p role="alert" className="text-sm text-danger-700">

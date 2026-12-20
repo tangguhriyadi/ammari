@@ -357,6 +357,29 @@ describe("createProduct", () => {
 });
 
 describe("updateProduct", () => {
+  test("deactivating a product published on the storefront unpublishes it in the same update", async () => {
+    await withRollback(async (tx) => {
+      const fabric = await createFabricFixture(tx);
+      const product = await createProductFixture(tx, fabric.id);
+      await tx.update(products).set({ isPublishedOnStorefront: true }).where(eq(products.id, product.id));
+      const input = {
+        name: product.name,
+        slug: product.slug,
+        fabricId: product.fabricId,
+        closure: product.closure,
+        basePrice: product.basePrice,
+        highlights: [],
+      };
+      const deactivated = await updateProduct(product.id, { ...input, isActive: false }, ACTOR_ID, tx);
+      expect(deactivated.isActive).toBe(false);
+      expect(deactivated.isPublishedOnStorefront).toBe(false);
+      // Re-activating does NOT auto-publish.
+      const reactivated = await updateProduct(product.id, { ...input, isActive: true }, ACTOR_ID, tx);
+      expect(reactivated.isActive).toBe(true);
+      expect(reactivated.isPublishedOnStorefront).toBe(false);
+    });
+  });
+
   test("does not accept sizeMode — immutable after creation by construction, not by a runtime check", async () => {
     await withRollback(async (tx) => {
       const fabric = await createFabricFixture(tx);

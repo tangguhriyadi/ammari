@@ -244,3 +244,31 @@ export function resolveSelectedColorId(view: ProductView, requestedColorId: stri
   if (requestedColorId && view.colors.some((color) => color.id === requestedColorId)) return requestedColorId;
   return view.defaultColorId;
 }
+
+/** The first in-stock size of a colour in the product's size order (`sizeOptionsByColor` is
+ * already in that order), or `null` for an all_size product, an unknown colour, or a colour with
+ * every size habis. */
+export function firstInStockSize(view: ProductView, colorId: string | null): string | null {
+  if (!colorId || view.sizeMode !== "sized") return null;
+  return view.sizeOptionsByColor?.[colorId]?.find((option) => option.available)?.size ?? null;
+}
+
+/** The size to show after the colour changes to `colorId`: the buyer's `currentSize` when it is
+ * still in stock in that colour (never overridden otherwise), else the colour's first in-stock
+ * size, else `null` (nothing selected: the colour is sold out). */
+export function sizeForColor(view: ProductView, colorId: string | null, currentSize: string | null): string | null {
+  if (!colorId || view.sizeMode !== "sized") return null;
+  const options = view.sizeOptionsByColor?.[colorId] ?? [];
+  if (currentSize && options.some((option) => option.size === currentSize && option.available)) return currentSize;
+  return firstInStockSize(view, colorId);
+}
+
+/** The colour and size selected on first load. A valid `?color=` is explicit and always wins
+ * (even when that colour is sold out: the page then shows it sold out, nothing selected). With no
+ * usable `?color=` the first colour with any in-stock size is chosen, falling back to the first
+ * colour when nothing is in stock. The URL carries no size. */
+export function resolveInitialSelection(view: ProductView, requestedColorId: string | null): { colorId: string | null; size: string | null } {
+  const requested = requestedColorId && view.colors.some((color) => color.id === requestedColorId) ? requestedColorId : null;
+  const colorId = requested ?? view.colors.find((color) => firstInStockSize(view, color.id) !== null)?.id ?? view.defaultColorId;
+  return { colorId, size: firstInStockSize(view, colorId) };
+}

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { sanitizeStorefrontDescriptionHtml } from "@ammari/content-sanitize";
-import { buildProductGallery, buildProductView, getPrimaryImage, initialGalleryIndex, resolveSelectedColorId } from "@/lib/content/product-view";
+import { buildProductGallery, buildProductView, getPrimaryImage, initialGalleryIndex, resolveInitialSelection } from "@/lib/content/product-view";
 import { getCachedRelatedProducts, getCachedStorefrontProduct } from "@/lib/content/product-data";
 import { priceTiles, priceValidUntil, resolveStorefrontPrice, toStorefrontPrice } from "@/lib/content/storefront-price";
 import { PRODUCT_PLACEHOLDER_OG_PATH } from "@/lib/content/product-placeholder";
@@ -137,7 +137,7 @@ export default async function ProductPage({
   const now = new Date();
   const price = resolveStorefrontPrice(product.pricing, now);
   const view = buildProductView(product, toStorefrontPrice(price));
-  const selectedColorId = resolveSelectedColorId(view, requestedColor);
+  const { colorId: selectedColorId, size: selectedSize } = resolveInitialSelection(view, requestedColor);
   const [related, whatsappNumber, storeContact] = await Promise.all([
     getCachedRelatedProducts(slug, 2).then((tiles) => priceTiles(tiles, now)),
     getWhatsappNumber(),
@@ -238,6 +238,7 @@ export default async function ProductPage({
         <ProductPurchasePanel
           view={view}
           initialColorId={selectedColorId}
+          initialSize={selectedSize}
           initialGalleryIndex={initialGalleryIndex(view, buildProductGallery(view), requestedColor)}
           cartEnabled={isCartEnabled()}
           storageBaseUrl={getStoragePublicBaseUrl()}
