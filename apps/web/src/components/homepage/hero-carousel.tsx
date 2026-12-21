@@ -16,6 +16,7 @@ import {
   slidesToMount,
 } from "@/lib/carousel/carousel-state";
 import { mayAutoplayVideo, pickVideoSources } from "@/lib/video/video-sources";
+import { VIDEO_CONTROL_FACE } from "@/components/video-control";
 import { Eyebrow } from "@/components/eyebrow";
 import { HeroCtaLink } from "@/components/buttons";
 import { HERO_DESKTOP_MEDIA, HeroPicture, HeroPosterPicture } from "./hero-media";
@@ -27,6 +28,13 @@ const POSITION_CLASSES: Record<ResolvedHeroSlide["textPosition"], string> = {
   left: "items-start text-left",
   center: "items-center text-center",
   right: "items-end text-right",
+};
+
+/** Per-slide colour of the eyebrow and headline only ("default" keeps the tone's own classes). */
+const TEXT_COLOR_CLASSES: Record<ResolvedHeroSlide["textColor"], string | undefined> = {
+  default: undefined,
+  black: "text-[#1A1A1A]",
+  white: "text-white [text-shadow:0_1px_2px_rgb(0_0_0/0.25)]",
 };
 
 /** A video slide: the poster always underneath (the LCP image when it is slide 1), the muted,
@@ -181,8 +189,8 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
               data-testid="hero-pause"
               className="flex size-11 items-center justify-center text-ink disabled:hidden"
             >
-              <span className="flex size-7 items-center justify-center bg-bg/85">
-                {isPlayIntended(state) ? <Pause className="size-3.5" strokeWidth={1.6} aria-hidden="true" /> : <Play className="size-3.5" strokeWidth={1.6} aria-hidden="true" />}
+              <span className={cn(VIDEO_CONTROL_FACE, "size-8")}>
+                {isPlayIntended(state) ? <Pause className="size-3.5" strokeWidth={1.2} fill="currentColor" aria-hidden="true" /> : <Play className="ml-0.5 size-3.5" strokeWidth={1.2} fill="currentColor" aria-hidden="true" />}
               </span>
             </button>
             {slides.map((slide, index) => (
@@ -253,8 +261,8 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
               )}
               <div className={cn("absolute inset-0 flex flex-col justify-end gap-3 px-4 pt-6 md:px-10", multiple ? "pb-16 md:pb-20" : "pb-6 md:pb-10", POSITION_CLASSES[slide.textPosition])}>
                 <div className={cn("flex max-w-xl flex-col gap-2", POSITION_CLASSES[slide.textPosition])}>
-                  {slide.eyebrow && <Eyebrow className={light ? "text-white" : undefined}>{slide.eyebrow}</Eyebrow>}
-                  <Heading className={cn("font-serif text-[40px] leading-[1.05] font-light whitespace-pre-line md:text-[56px]", light ? "text-white" : "text-ink")}>
+                  {slide.eyebrow && <Eyebrow className={cn(light && "text-white", TEXT_COLOR_CLASSES[slide.textColor])}>{slide.eyebrow}</Eyebrow>}
+                  <Heading className={cn("font-serif text-[40px] leading-[1.05] font-light whitespace-pre-line md:text-[56px]", light ? "text-white" : "text-ink", TEXT_COLOR_CLASSES[slide.textColor])}>
                     {slide.title}
                   </Heading>
                   {slide.subtitle && <p className={cn("text-[15px] leading-relaxed", light ? "text-white/90" : "text-ink-soft")}>{slide.subtitle}</p>}

@@ -105,8 +105,6 @@ export function ProductGallery({ productName, gallery, initialIndex, storageBase
   const warmedRef = useRef(new Set<string>());
   // Tap on a video's poster plays it (never the viewer); the player listens for the bump.
   const [playSignal, setPlaySignal] = useState(0);
-  // Only the item the page landed on may start by itself, and only while the shopper hasn't moved.
-  const [landedIndex] = useState(index);
 
   // Landing on a colour's photo (`?color=`): bring its thumbnail into view once, after mount.
   // Only the strip's own scroll position changes, never the page's or any layout.
@@ -371,7 +369,7 @@ export function ProductGallery({ productName, gallery, initialIndex, storageBase
               key={current.id}
               item={{ ...current, video: current.video }}
               storageBaseUrl={storageBaseUrl}
-              autoplayWhenVisible={index === landedIndex && index === 0}
+              firstSlide={index === 0}
               playSignal={playSignal}
             />
           );

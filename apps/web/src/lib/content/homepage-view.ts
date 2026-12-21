@@ -46,6 +46,8 @@ export interface HeroSlideView {
   /** A video slide: rendered only once the video is ready (resolved in homepage-resolve.ts). */
   video: { videoId: string; altText: string } | null;
   textTone: "light" | "dark";
+  /** Eyebrow and headline colour only; absent/unknown = "default". */
+  textColor: "default" | "black" | "white";
   textPosition: "left" | "center" | "right";
 }
 
@@ -175,6 +177,7 @@ function readSlide(value: unknown, index: number): HeroSlideView | null {
     image,
     video,
     textTone: row.textTone === "light" ? "light" : "dark",
+    textColor: row.textColor === "black" || row.textColor === "white" ? row.textColor : "default",
     textPosition: row.textPosition === "center" || row.textPosition === "right" ? row.textPosition : "left",
   };
 }
@@ -204,6 +207,7 @@ function buildHero(content: unknown): HeroView | null {
         image: readContentImage(row.image),
         video: null,
         textTone: "dark",
+        textColor: "default",
         textPosition: "left",
       },
     ],

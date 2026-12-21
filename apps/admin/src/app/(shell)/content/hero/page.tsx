@@ -54,6 +54,7 @@ function toSlideFormValue(slide: HeroSlide): HeroSlideFormValue {
     ctaProduct: slide.ctaTarget.type === "product" ? { productId: slide.ctaTarget.productId, fabricColorId: slide.ctaTarget.fabricColorId } : null,
     ctaPath: slide.ctaTarget.type === "path" ? slide.ctaTarget.path : "",
     textTone: slide.textTone,
+    textColor: slide.textColor ?? "default",
     textPosition: slide.textPosition,
   };
 }

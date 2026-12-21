@@ -52,6 +52,8 @@ export async function publishHeroSlides(request: APIRequestContext): Promise<str
     ctaLabel: `LIHAT ${index + 1}`,
     ctaTarget: index === 2 ? { type: "path", path: "/about-e2e" } : { type: "anchor" },
     textTone: index === 1 ? "light" : "dark",
+    // Slide 3: dark tone, but its headline colour is set to white per slide.
+    textColor: index === 2 ? "white" : "default",
     textPosition: (["left", "center", "right"] as const)[index],
   }));
   const previous = await withSql(async (sql) => {
@@ -93,5 +95,11 @@ export async function addReadyProductVideo(request: APIRequestContext, slug: str
 
 export async function removeProductVideo(request: APIRequestContext, slug: string, id: string): Promise<void> {
   await withSql((sql) => sql`delete from media_videos where id = ${id}`);
+  await revalidate(request, { paths: [`/products/${slug}`], tags: [`storefront:product:${slug}`] });
+}
+
+/** Moves a product video to `position` general photos in (0 = first), like the admin's "Posisi". */
+export async function setVideoPosition(request: APIRequestContext, slug: string, id: string, position: number): Promise<void> {
+  await withSql((sql) => sql`update media_videos set sort_order = ${position} where id = ${id}`);
   await revalidate(request, { paths: [`/products/${slug}`], tags: [`storefront:product:${slug}`] });
 }

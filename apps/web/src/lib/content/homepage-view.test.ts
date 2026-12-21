@@ -108,6 +108,12 @@ describe("hero carousel slides", () => {
     expect(view.hero?.slides[0]).toMatchObject({ textTone: "light", textPosition: "center", subtitle: "Sub" });
   });
 
+  test("text colour maps black/white, and anything else (or nothing) is default", () => {
+    const colors = (values: unknown[]) =>
+      buildHomepageView(sections({ hero: { content: { slides: values.map((textColor, n) => slide({ id: `c${n}`, ...(textColor === undefined ? {} : { textColor }) })) } } })).hero?.slides.map((item) => item.textColor);
+    expect(colors(["white", "black", "default", "red", undefined])).toEqual(["white", "black", "default", "default", "default"]);
+  });
+
   test("an unsafe path target falls back to the page anchor", () => {
     for (const path of ["//evil.example", "/\\evil.example", "https://evil.example", "javascript:alert(1)"]) {
       const view = buildHomepageView(sections({ hero: { content: { slides: [slide({ ctaTarget: { type: "path", path } })] } } }));

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { largestMp4, mayAutoplayVideo, pickVideoSources } from "./video-sources";
+import { largestMp4, mayAutoplayVideo, pickVideoSources, shouldPlayGalleryVideo, videoToggleLabel } from "./video-sources";
 
 const RENDITIONS = [
   { file: "720.mp4", mime: "video/mp4", width: 720, height: 1280 },
@@ -34,4 +34,30 @@ describe("pickVideoSources", () => {
     expect(mayAutoplayVideo({ reducedMotion: true, saveData: false })).toBe(false);
     expect(mayAutoplayVideo({ reducedMotion: false, saveData: true })).toBe(false);
   });
+});
+
+describe("shouldPlayGalleryVideo", () => {
+  const base = { active: true, visible: true, documentHidden: false, idle: true, reducedMotion: false, saveData: false, userRequested: false, userPaused: false, autoplayRefused: false };
+  test("plays when active and visible", () => expect(shouldPlayGalleryVideo(base)).toBe(true));
+  test("not when off screen, inactive or the tab is hidden", () => {
+    expect(shouldPlayGalleryVideo({ ...base, visible: false })).toBe(false);
+    expect(shouldPlayGalleryVideo({ ...base, active: false })).toBe(false);
+    expect(shouldPlayGalleryVideo({ ...base, documentHidden: true })).toBe(false);
+  });
+  test("first slide waits for idle", () => expect(shouldPlayGalleryVideo({ ...base, idle: false })).toBe(false));
+  test("reduced motion and Save-Data block autoplay, a tap on play still plays", () => {
+    expect(shouldPlayGalleryVideo({ ...base, reducedMotion: true })).toBe(false);
+    expect(shouldPlayGalleryVideo({ ...base, saveData: true })).toBe(false);
+    expect(shouldPlayGalleryVideo({ ...base, reducedMotion: true, userRequested: true })).toBe(true);
+  });
+  test("a manual pause holds until play is pressed again; a refused autoplay stays on the poster", () => {
+    expect(shouldPlayGalleryVideo({ ...base, userPaused: true })).toBe(false);
+    expect(shouldPlayGalleryVideo({ ...base, userRequested: true, userPaused: true })).toBe(false);
+    expect(shouldPlayGalleryVideo({ ...base, autoplayRefused: true })).toBe(false);
+  });
+});
+
+test("videoToggleLabel", () => {
+  expect(videoToggleLabel(true)).toBe("Jeda video");
+  expect(videoToggleLabel(false)).toBe("Putar video");
 });

@@ -294,6 +294,12 @@ describe("hero carousel slides (docs/plans/hero-carousel-and-product-video.md §
     expect(heroContentSchema.safeParse({ slides: [slide(), slide()] }).success).toBe(false);
   });
 
+  test("text colour: optional (absent = default), accepts default/black/white, refuses anything else", () => {
+    expect(heroSlideSchema.parse(slide()).textColor).toBeUndefined(); // absent reads as "default"
+    for (const textColor of ["default", "black", "white"]) expect(heroSlideSchema.parse(slide({ textColor })).textColor).toBe(textColor);
+    expect(heroSlideSchema.safeParse(slide({ textColor: "red" })).success).toBe(false);
+  });
+
   test("text tone, position and media kinds are closed sets; a video needs a description", () => {
     expect(heroSlideSchema.safeParse(slide({ textTone: "red" })).success).toBe(false);
     expect(heroSlideSchema.safeParse(slide({ textPosition: "top" })).success).toBe(false);

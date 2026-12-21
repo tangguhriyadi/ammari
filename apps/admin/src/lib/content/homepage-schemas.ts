@@ -81,6 +81,8 @@ export type LegacyHeroContent = z.infer<typeof legacyHeroContentSchema>;
 
 export const HERO_MAX_SLIDES = 6;
 export const HERO_TEXT_TONES = ["light", "dark"] as const;
+/** Colour of a slide's eyebrow and headline only: "default" keeps what the tone gives. */
+export const HERO_TEXT_COLORS = ["default", "black", "white"] as const;
 export const HERO_TEXT_POSITIONS = ["left", "center", "right"] as const;
 
 /** A storefront path the button may link to: same-site only. Starts with exactly one "/", no
@@ -125,6 +127,8 @@ export const heroSlideSchema = z.object({
   ctaLabel: z.string().trim().max(40, "Label tombol maksimal 40 karakter."),
   ctaTarget: slideCtaTargetSchema,
   textTone: z.enum(HERO_TEXT_TONES),
+  /** Optional in stored JSON (older slides have none): absent = "default" (no migration). */
+  textColor: z.enum(HERO_TEXT_COLORS).optional(),
   textPosition: z.enum(HERO_TEXT_POSITIONS),
 });
 export type HeroSlide = z.infer<typeof heroSlideSchema>;

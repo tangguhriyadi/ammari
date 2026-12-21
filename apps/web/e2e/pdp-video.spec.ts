@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { E2E_PRODUCT_NAME, E2E_PRODUCT_SLUG } from "./storefront-fixtures";
-import { addReadyProductVideo, removeProductVideo } from "./helpers/media-db";
+import { addReadyProductVideo, removeProductVideo, setVideoPosition } from "./helpers/media-db";
 
 // Product page video (docs/plans/hero-carousel-and-product-video.md §5), at 390px and 1280px: the
 // video is the first gallery item and shows its poster first; a tap plays it muted, looped and
@@ -38,11 +38,11 @@ for (const viewport of [
       await page.getByTestId("gallery-video-play").click();
       const player = page.getByTestId("gallery-video-player");
       await expect(player).toBeVisible();
-      expect(await player.evaluate((video: HTMLVideoElement) => ({ muted: video.muted, loop: video.loop, inline: video.playsInline, controls: video.controls }))).toEqual({
+      expect(await player.evaluate((video: HTMLVideoElement) => ({ muted: video.muted, loop: video.loop, inline: video.playsInline, preload: video.preload }))).toEqual({
         muted: true,
         loop: true,
         inline: true,
-        controls: true,
+        preload: "none",
       });
       const sources = await player.locator("source").evaluateAll((nodes) => nodes.map((node) => [node.getAttribute("type"), node.getAttribute("src")]));
       const size = viewport.width >= 768 ? "1080" : "720";
@@ -52,13 +52,57 @@ for (const viewport of [
       await expect(page.getByRole("dialog")).toHaveCount(0);
     });
 
-    test("without reduced motion the first-item video starts by itself (muted) once in view", async ({ page }) => {
+    test("without reduced motion the first-item video starts by itself (muted) once in view; the toggle pauses it", async ({ page }) => {
       await page.goto(PDP);
-      await expect(page.getByTestId("gallery-video-player")).toBeVisible();
-      expect(await page.getByTestId("gallery-video-player").evaluate((video: HTMLVideoElement) => video.muted)).toBe(true);
+      const player = page.getByTestId("gallery-video-player");
+      await expect(player).toBeAttached();
+      await expect.poll(() => player.evaluate((video: HTMLVideoElement) => video.paused)).toBe(false);
+      expect(await player.evaluate((video: HTMLVideoElement) => video.muted)).toBe(true);
+      await expect(page.getByTestId("gallery-video-play")).toHaveCount(0);
+
+      const toggle = page.getByTestId("gallery-video-toggle");
+      await toggle.focus(); // visible on hover/focus on desktop, always on touch
+      await expect(toggle).toHaveAttribute("aria-label", "Jeda video");
+      await toggle.click();
+      await expect.poll(() => player.evaluate((video: HTMLVideoElement) => video.paused)).toBe(true);
+      await expect(page.getByTestId("gallery-video-play")).toBeVisible(); // user-paused: big play button again
     });
   });
 }
+
+test.describe("video as a later slide, at 390px", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("no sources before the slide is active; swiping to it plays it muted", async ({ page }) => {
+    // The video is the first item by default (Posisi 0): move it behind the first photo.
+    await setVideoPosition(page.request, E2E_PRODUCT_SLUG, videoId, 1);
+    try {
+      await page.goto(PDP);
+      await expect(page.getByTestId("gallery-current")).toBeVisible();
+      await expect(page.locator("video")).toHaveCount(0);
+      await expect(page.locator("source")).toHaveCount(0);
+
+      await page.getByRole("button", { name: /^Lihat video 2 dari/ }).click();
+      const player = page.getByTestId("gallery-video-player");
+      await expect(player).toBeAttached();
+      await expect.poll(() => player.evaluate((video: HTMLVideoElement) => video.paused)).toBe(false);
+      expect(await player.evaluate((video: HTMLVideoElement) => video.muted)).toBe(true);
+    } finally {
+      await setVideoPosition(page.request, E2E_PRODUCT_SLUG, videoId, 0);
+    }
+  });
+});
+
+test("reduced motion: the big play button shows and nothing plays until tapped", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(PDP);
+  await expect(page.getByTestId("gallery-video-play")).toBeVisible();
+  await expect(page.locator("video")).toHaveCount(0);
+  await page.getByTestId("gallery-video-play").click();
+  const player = page.getByTestId("gallery-video-player");
+  await expect.poll(() => player.evaluate((video: HTMLVideoElement) => video.paused)).toBe(false);
+});
 
 test("VideoObject JSON-LD sits next to the ProductGroup", async ({ page }) => {
   await page.goto(PDP);

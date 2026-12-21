@@ -109,6 +109,14 @@ for (const viewport of VIEWPORTS) {
       await expect(activeSlide(page).getByRole("heading", { level: 2, name: E2E_SLIDE_TITLES[1] })).toHaveCSS("color", "rgb(255, 255, 255)");
     });
 
+    test("a slide's own text colour (white on a dark-tone slide) overrides the tone for its headline", async ({ page }) => {
+      await page.goto("/");
+      await page.getByRole("button", { name: "Tampilkan slide 3 dari 3" }).click();
+      await expect(activeSlide(page).getByRole("heading", { level: 2, name: E2E_SLIDE_TITLES[2] })).toHaveCSS("color", "rgb(255, 255, 255)");
+      await page.getByRole("button", { name: "Tampilkan slide 1 dari 3" }).click();
+      await expect(activeSlide(page).getByRole("heading", { level: 1, name: E2E_SLIDE_TITLES[0] })).not.toHaveCSS("color", "rgb(255, 255, 255)");
+    });
+
     test("prefers-reduced-motion: no autoplay and no pause control, manual navigation still works", async ({ page }) => {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.goto("/");

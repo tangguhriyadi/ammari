@@ -14,6 +14,7 @@ function slideOf(overrides: Partial<HeroSlideView> = {}): HeroSlideView {
     image: null,
     video: null,
     textTone: "dark",
+    textColor: "default",
     textPosition: "left",
     ...overrides,
   };

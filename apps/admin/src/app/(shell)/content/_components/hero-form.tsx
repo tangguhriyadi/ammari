@@ -31,6 +31,7 @@ export interface HeroSlideFormValue {
   ctaProduct: ProductColorValue | null;
   ctaPath: string;
   textTone: "light" | "dark";
+  textColor: "default" | "black" | "white";
   textPosition: "left" | "center" | "right";
 }
 
@@ -38,6 +39,12 @@ export interface HeroFormValues {
   isVisible: boolean;
   slides: HeroSlideFormValue[];
 }
+
+const TEXT_COLOR_OPTIONS = [
+  { value: "default", label: "Bawaan", swatch: "linear-gradient(135deg, #1e1a1a 50%, #ffffff 50%)" },
+  { value: "black", label: "Hitam", swatch: "#1A1A1A" },
+  { value: "white", label: "Putih", swatch: "#FFFFFF" },
+] as const satisfies readonly { value: HeroSlideFormValue["textColor"]; label: string; swatch: string }[];
 
 export function emptyHeroSlide(id: string): HeroSlideFormValue {
   return {
@@ -55,6 +62,7 @@ export function emptyHeroSlide(id: string): HeroSlideFormValue {
     ctaProduct: null,
     ctaPath: "",
     textTone: "dark",
+    textColor: "default",
     textPosition: "left",
   };
 }
@@ -100,6 +108,7 @@ function toSlidePayload(slide: HeroSlideFormValue) {
     ctaLabel: slide.ctaLabel,
     ctaTarget,
     textTone: slide.textTone,
+    textColor: slide.textColor,
     textPosition: slide.textPosition,
   };
 }
@@ -330,11 +339,29 @@ export function HeroForm({
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor={`${prefix}-tone`}>Warna teks</Label>
+                  <Label htmlFor={`${prefix}-tone`}>Kontras teks</Label>
                   <Select id={`${prefix}-tone`} value={slide.textTone} onChange={(event) => updateSlide(index, { textTone: event.target.value as HeroSlideFormValue["textTone"] })}>
                     <option value="dark">Gelap (untuk gambar terang)</option>
                     <option value="light">Terang (untuk gambar gelap)</option>
                   </Select>
+                </div>
+                <div className="flex flex-col gap-1.5" role="radiogroup" aria-labelledby={`${prefix}-color-label`}>
+                  <Label id={`${prefix}-color-label`}>Warna teks (eyebrow &amp; headline)</Label>
+                  <div className="inline-flex w-fit overflow-hidden border border-neutral-300">
+                    {TEXT_COLOR_OPTIONS.map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={slide.textColor === option.value}
+                        onClick={() => updateSlide(index, { textColor: option.value })}
+                        className={`flex min-h-11 items-center gap-2 px-3 text-sm ${slide.textColor === option.value ? "bg-neutral-900 text-white" : "bg-white text-neutral-900"}`}
+                      >
+                        <span aria-hidden="true" className="size-3.5 border border-neutral-400" style={{ background: option.swatch }} />
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor={`${prefix}-position`}>Posisi teks</Label>

@@ -46,3 +46,29 @@ export function largestMp4(renditions: readonly VideoRendition[]): VideoRenditio
 export function mayAutoplayVideo(env: { reducedMotion: boolean; saveData: boolean }): boolean {
   return !env.reducedMotion && !env.saveData;
 }
+
+/** PDP gallery autoplay decision (docs: PDP video autoplay). Plays only while the slide is the
+ * active one, at least 60% in view, the tab is visible and (for the first slide) the page is
+ * idle; never by itself under reduced motion / Save-Data (a tap on play is then the shopper's
+ * own request); never again after the shopper paused until they press play. */
+export function shouldPlayGalleryVideo(state: {
+  active: boolean;
+  visible: boolean;
+  documentHidden: boolean;
+  idle: boolean;
+  reducedMotion: boolean;
+  saveData: boolean;
+  /** The shopper pressed play (or tapped the poster): motion preferences no longer block. */
+  userRequested: boolean;
+  userPaused: boolean;
+  autoplayRefused: boolean;
+}): boolean {
+  if (!state.active || !state.visible || state.documentHidden || state.userPaused) return false;
+  if (state.userRequested) return true;
+  return state.idle && !state.autoplayRefused && mayAutoplayVideo(state);
+}
+
+/** Label of the small pause/play toggle (WCAG 2.2.2). */
+export function videoToggleLabel(playing: boolean): "Jeda video" | "Putar video" {
+  return playing ? "Jeda video" : "Putar video";
+}
