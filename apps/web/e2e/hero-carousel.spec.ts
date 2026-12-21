@@ -117,6 +117,28 @@ for (const viewport of VIEWPORTS) {
       await expect(activeSlide(page).getByRole("heading", { level: 1, name: E2E_SLIDE_TITLES[0] })).not.toHaveCSS("color", "rgb(255, 255, 255)");
     });
 
+    test("entrance: the active slide's media settles to identity transform and brightness, with no layout shift from the media", async ({ page }) => {
+      // Only shifts whose source is inside the hero media count: the pause/dot controls
+      // re-flow once when hydration reveals the pause button (the server assumes reduced motion),
+      // which is unrelated to the entrance animation.
+      await page.addInitScript(() => {
+        const win = window as unknown as { __mediaCls: number };
+        win.__mediaCls = 0;
+        if (!PerformanceObserver.supportedEntryTypes?.includes("layout-shift")) return;
+        new PerformanceObserver((list) => {
+          for (const entry of list.getEntries() as unknown as { value: number; hadRecentInput: boolean; sources?: { node: Node | null }[] }[]) {
+            const inMedia = (entry.sources ?? []).some((source) => source.node instanceof Element && source.node.closest('[data-testid="hero-media"]'));
+            if (!entry.hadRecentInput && inMedia) win.__mediaCls += entry.value;
+          }
+        }).observe({ type: "layout-shift", buffered: true });
+      });
+      await page.goto("/");
+      const media = activeSlide(page).getByTestId("hero-media");
+      await expect(media).toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, 0)", { timeout: 4000 });
+      await expect(media).toHaveCSS("filter", /^(none|brightness\(1\))$/);
+      expect(await page.evaluate(() => (window as unknown as { __mediaCls: number }).__mediaCls)).toBe(0);
+    });
+
     test("prefers-reduced-motion: no autoplay and no pause control, manual navigation still works", async ({ page }) => {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.goto("/");

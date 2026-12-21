@@ -15,7 +15,7 @@ export function AnnouncementBar({ text }: { text: string }) {
       data-testid="announcement-bar"
       className="flex h-9 items-center justify-center bg-brand px-4 text-white lg:h-10 lg:px-10"
     >
-      <p className="truncate text-[13px] font-normal tracking-[0.12em] uppercase ">{text}</p>
+      <p className="truncate text-[11px] font-normal tracking-[0.12em] uppercase">{text}</p>
     </div>
   );
 }

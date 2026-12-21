@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { E2E_GALLERY_SLUG } from "./gallery-fixtures";
 import { E2E_FEATURE_BLOCK_TITLE, E2E_HOMEPAGE_TITLE, E2E_WHY_AMMARI_HEADING } from "./storefront-fixtures";
 import { addFeatureBlockMobileImage, E2E_FEATURE_MOBILE, removeFeatureBlockMobileImage } from "./helpers/feature-block-db";
 
@@ -174,4 +175,66 @@ test.describe("feature block phone image (art direction)", () => {
       expect(after?.width).toBe(before?.width);
     });
   }
+});
+
+// Transparent-over-hero header: homepage only; solid white everywhere else and once scrolled.
+test.describe("header over the hero", () => {
+  for (const viewport of [
+    { name: "390", width: 390, height: 844 },
+    { name: "1280", width: 1280, height: 900 },
+  ]) {
+    test(`transparent with white content at the top, solid white after scrolling, at ${viewport.name}px`, async ({ page }) => {
+      await page.addInitScript(() => {
+        const win = window as unknown as { __shifts: { value: number; nodes: string }[] };
+        win.__shifts = [];
+        if (!PerformanceObserver.supportedEntryTypes?.includes("layout-shift")) return;
+        new PerformanceObserver((list) => {
+          for (const entry of list.getEntries() as unknown as { value: number; hadRecentInput: boolean; sources?: { node: Node | null }[] }[]) {
+            if (entry.hadRecentInput) continue;
+            const nodes = (entry.sources ?? []).map((source) => (source.node instanceof Element ? `${source.node.nodeName}.${source.node.closest("header") ? "header" : source.node.closest("[data-hero-under-header]") ? "hero" : "page"}` : "?")).join(",");
+            win.__shifts.push({ value: entry.value, nodes });
+          }
+        }).observe({ type: "layout-shift", buffered: true });
+      });
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto("/");
+      const header = page.locator("header[data-site-header]");
+      const account = page.getByRole("link", { name: "Akun saya" });
+      await expect(header).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await expect(account).toHaveCSS("color", "rgb(255, 255, 255)");
+      // The hero starts at the header's own top: no gap above the media.
+      const headerBox = (await header.boundingBox())!;
+      const heroBox = (await page.getByTestId("hero-carousel").boundingBox())!;
+      expect(heroBox.y).toBeCloseTo(headerBox.y, 0);
+
+      await page.mouse.wheel(0, 400);
+      await expect(header).toHaveAttribute("data-scrolled", "true");
+      await expect(header).toHaveCSS("background-color", "rgb(255, 255, 255)");
+      await expect(account).toHaveCSS("color", "rgb(30, 26, 26)");
+      await expect(header).toHaveCSS("border-bottom-color", "rgb(236, 231, 228)");
+      expect(Math.round((await header.boundingBox())!.y)).toBe(0);
+
+      // Total CLS over load and the scroll above: nothing shifted, header, hero controls included.
+      await page.waitForLoadState("load");
+      const shifts = await page.evaluate(() => (window as unknown as { __shifts: { value: number; nodes: string }[] }).__shifts);
+      expect(shifts).toEqual([]);
+    });
+  }
+
+  test("a product page keeps the solid white header at the top", async ({ page }) => {
+    await page.goto(`/products/${E2E_GALLERY_SLUG}`);
+    const header = page.locator("header[data-site-header]");
+    await expect(header).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await expect(page.getByRole("link", { name: "Akun saya" })).toHaveCSS("color", "rgb(30, 26, 26)");
+  });
+
+  test("the open mobile menu turns the header solid white", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    const header = page.locator("header[data-site-header]");
+    await expect(header).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await page.getByRole("button", { name: "Buka menu" }).click();
+    await expect(header).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await expect(page.getByRole("button", { name: "Tutup menu" })).toHaveCSS("color", "rgb(30, 26, 26)");
+  });
 });

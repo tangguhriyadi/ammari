@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { MobileNav } from "./mobile-nav";
+import { HeaderShell } from "./header-shell";
 import { endTransition } from "../../test/transition-end";
 
 let pathname = "/";
@@ -98,5 +99,24 @@ describe("MobileNav", () => {
     expect(panel()).toHaveAttribute("data-state", "open");
     await user.click(screen.getByRole("button", { name: "Tutup menu" }));
     expect(panel()).toBeNull();
+  });
+
+  test("the header stays solid from the first open frame until the close animation has finished", async () => {
+    render(
+      <HeaderShell>
+        <MobileNav />
+      </HeaderShell>,
+    );
+    const header = document.querySelector("header[data-site-header]")!;
+    expect(header).toHaveAttribute("data-menu-open", "false");
+    const user = await openMenu();
+    expect(header).toHaveAttribute("data-menu-open", "true");
+    await user.click(screen.getByRole("button", { name: "Tutup menu" }));
+    // Rolling up: the panel is still on screen, so the header must still be solid.
+    expect(panel()).toHaveAttribute("data-state", "closing");
+    expect(header).toHaveAttribute("data-menu-open", "true");
+    endTransition(panel()!);
+    expect(panel()).toBeNull();
+    expect(header).toHaveAttribute("data-menu-open", "false");
   });
 });

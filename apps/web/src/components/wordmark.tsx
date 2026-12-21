@@ -54,13 +54,25 @@ export function Wordmark({ className, size = "header", tone }: WordmarkProps) {
         alt=""
         width={LOGO_INTRINSIC_SIZE.width}
         height={LOGO_INTRINSIC_SIZE.height}
-        className="shrink-0"
+        className={cn("shrink-0", size === "header" && "wordmark-mark-solid")}
         style={{ height: displayHeight, width: "auto" }}
       />
+      {/* The header over the homepage hero swaps to the white mark (globals.css `.site-header`);
+          hidden otherwise, so a lazy <img> that is display:none is never fetched. */}
+      {size === "header" && resolvedTone === "primary" && (
+        <Image
+          src={LOGO_SRC.white}
+          alt=""
+          width={LOGO_INTRINSIC_SIZE.width}
+          height={LOGO_INTRINSIC_SIZE.height}
+          className="wordmark-mark-over-hero hidden shrink-0"
+          style={{ height: displayHeight, width: "auto" }}
+        />
+      )}
       <span
         className={cn(
           "font-serif font-bold tracking-[0.34em]",
-          size === "header" ? "text-[22px] text-brand" : "text-[26px] text-footer-text",
+          size === "header" ? "wordmark-text text-[22px] text-brand" : "text-[26px] text-footer-text",
         )}
       >
         AMMARI

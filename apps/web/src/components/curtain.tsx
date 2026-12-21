@@ -31,12 +31,15 @@ interface CurtainProps extends Omit<ComponentPropsWithoutRef<"div">, "children" 
   /** Fires once the panel has reached full height (after the animation, or right away under
    * reduced motion), i.e. when its final layout can be measured or scrolled to. */
   onOpened?: () => void;
+  /** Tells the parent whether the panel is on screen at all: true from the first frame of opening
+   * until the close animation has finished (not just while `open` is true). */
+  onShownChange?: (shown: boolean) => void;
 }
 
 /** A disclosure panel that unrolls from its top edge like a blind (and rolls back up on close),
  * animating its real `auto` height via `grid-template-rows: 0fr -> 1fr`. Content is unmounted
  * only after the close animation finishes. Shared by the mobile menu and the PDP accordions. */
-export function Curtain({ open, children, className, contentClassName, onOpened, ...rest }: CurtainProps) {
+export function Curtain({ open, children, className, contentClassName, onOpened, onShownChange, ...rest }: CurtainProps) {
   const [phase, setPhase] = useState<CurtainPhase>(open ? "open" : "closed");
   const [prevOpen, setPrevOpen] = useState(open);
   const ref = useRef<HTMLDivElement>(null);
@@ -73,6 +76,15 @@ export function Curtain({ open, children, className, contentClassName, onOpened,
   useEffect(() => {
     if (phase === "open") onOpenedRef.current?.();
   }, [phase]);
+
+  const onShownChangeRef = useRef(onShownChange);
+  useLayoutEffect(() => {
+    onShownChangeRef.current = onShownChange;
+  });
+  const shown = phase !== "closed";
+  useEffect(() => {
+    onShownChangeRef.current?.(shown);
+  }, [shown]);
 
   function handleTransitionEnd(event: TransitionEvent<HTMLDivElement>) {
     // Only the curtain's own height transition: not ones bubbling up from the content, nor any

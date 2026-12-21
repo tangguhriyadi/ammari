@@ -151,9 +151,10 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
       aria-roledescription={multiple ? "carousel" : undefined}
       aria-label="Sorotan"
       data-testid="hero-carousel"
+      data-hero-under-header
       data-index={state.index}
       data-autoplay={autoplaying ? "on" : "off"}
-      className="relative h-[620px] w-full touch-pan-y overflow-hidden bg-surface md:h-[85vh]"
+      className="relative -mt-14 h-[620px] w-full touch-pan-y overflow-hidden bg-surface md:h-[85vh]"
       onKeyDown={handleKeyDown}
       onPointerEnter={(event) => {
         if (event.pointerType === "mouse") dispatch({ type: "hold", reason: "hover" });
@@ -187,7 +188,7 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
               aria-label={isPlayIntended(state) ? "Jeda slide otomatis" : "Putar slide otomatis"}
               disabled={state.reducedMotion}
               data-testid="hero-pause"
-              className="flex size-11 items-center justify-center text-ink disabled:hidden"
+              className="flex size-11 items-center justify-center text-ink disabled:invisible"
             >
               <span className={cn(VIDEO_CONTROL_FACE, "size-8")}>
                 {isPlayIntended(state) ? <Pause className="size-3.5" strokeWidth={1.2} fill="currentColor" aria-hidden="true" /> : <Play className="ml-0.5 size-3.5" strokeWidth={1.2} fill="currentColor" aria-hidden="true" />}
@@ -227,6 +228,9 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
           ))}
         </>
       )}
+      {/* Legibility scrim for the transparent header; above the media, under the header and the
+          controls, and never in the way of a click. */}
+      <div aria-hidden="true" data-testid="hero-header-scrim" className="pointer-events-none absolute inset-x-0 top-0 z-[15] h-[140px] bg-gradient-to-b from-black/[0.28] to-transparent" />
       <div className="absolute inset-0" aria-live={multiple && !autoplaying ? "polite" : "off"}>
         {slides.map((slide, index) => {
           const active = index === state.index;
@@ -247,19 +251,24 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
                 active ? "z-10 opacity-100" : "z-0 opacity-0",
               )}
             >
-              {visibleMounted.has(index) &&
-                (slide.video ? (
-                  <HeroSlideVideo slide={slide} base={base} active={active} paused={!isPlayIntended(state)} priority={index === 0} />
-                ) : slide.image ? (
-                  <HeroPicture image={slide.image} base={base} priority={index === 0} />
-                ) : null)}
+              {/* Clipped wrapper: the zoom never spills and the box never changes size. */}
+              <div className="absolute inset-0 overflow-hidden">
+                <div className={cn("absolute inset-0", active && "hero-enter-media")} data-testid="hero-media">
+                  {visibleMounted.has(index) &&
+                    (slide.video ? (
+                      <HeroSlideVideo slide={slide} base={base} active={active} paused={!isPlayIntended(state)} priority={index === 0} />
+                    ) : slide.image ? (
+                      <HeroPicture image={slide.image} base={base} priority={index === 0} />
+                    ) : null)}
+                </div>
+              </div>
               {(slide.image || slide.video) && (
                 <div
                   aria-hidden="true"
                   className={cn("absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t to-transparent", light ? "from-black/35" : "from-white/30")}
                 />
               )}
-              <div className={cn("absolute inset-0 flex flex-col justify-end gap-3 px-4 pt-6 md:px-10", multiple ? "pb-16 md:pb-20" : "pb-6 md:pb-10", POSITION_CLASSES[slide.textPosition])}>
+              <div className={cn("absolute inset-0 flex flex-col justify-end gap-3 px-4 pt-20 md:px-10", active && "hero-enter-text", multiple ? "pb-16 md:pb-20" : "pb-6 md:pb-10", POSITION_CLASSES[slide.textPosition])}>
                 <div className={cn("flex max-w-xl flex-col gap-2", POSITION_CLASSES[slide.textPosition])}>
                   {slide.eyebrow && <Eyebrow className={cn(light && "text-white", TEXT_COLOR_CLASSES[slide.textColor])}>{slide.eyebrow}</Eyebrow>}
                   <Heading className={cn("font-serif text-[40px] leading-[1.05] font-light whitespace-pre-line md:text-[56px]", light ? "text-white" : "text-ink", TEXT_COLOR_CLASSES[slide.textColor])}>
