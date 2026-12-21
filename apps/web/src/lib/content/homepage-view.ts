@@ -162,17 +162,22 @@ function readSlide(value: unknown, index: number): HeroSlideView | null {
   const row = record(value);
   if (row.isActive !== true) return null;
   const title = text(row.title);
-  if (title.length === 0) return null;
   const media = record(row.media);
   const image = media.kind === "image" ? readContentImage(media.image) : null;
   const video =
     media.kind === "video" && typeof media.videoId === "string" && media.videoId.length > 0 ? { videoId: media.videoId, altText: text(media.altText) } : null;
+  const eyebrow = text(row.eyebrow);
+  const subtitle = text(row.subtitle);
+  const ctaLabel = text(row.ctaLabel);
+  // Slides after the first may have no text at all, but a slide with nothing to show (no media, no
+  // text, no button) is skipped rather than rendered as an empty box.
+  if (!title && !eyebrow && !subtitle && !ctaLabel && !image && !video) return null;
   return {
     id: typeof row.id === "string" && row.id.length > 0 ? row.id : `slide-${index}`,
-    eyebrow: text(row.eyebrow),
+    eyebrow,
     title,
-    subtitle: text(row.subtitle),
-    ctaLabel: text(row.ctaLabel),
+    subtitle,
+    ctaLabel,
     ctaTarget: readCtaTarget(row.ctaTarget),
     image,
     video,
@@ -189,6 +194,9 @@ function buildHero(content: unknown): HeroView | null {
       .slice(0, 6)
       .map(readSlide)
       .filter((slide): slide is HeroSlideView => slide !== null);
+    // The first slide shown carries the page's h1, so it must have a headline (the editor enforces
+    // this on save; this guards stored JSON that predates or bypasses it).
+    while (slides.length > 0 && slides[0]!.title.length === 0) slides.shift();
     return slides.length > 0 ? { slides } : null;
   }
 

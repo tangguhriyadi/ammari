@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { carouselReducer, initialCarouselState, isAutoplaying, isPlayIntended, slideLabel, slidesToMount, type CarouselEvent, type CarouselState } from "./carousel-state";
+import { carouselReducer, initialCarouselState, isAutoplaying, slideLabel, slidesToMount, type CarouselEvent, type CarouselState } from "./carousel-state";
 
 function run(state: CarouselState, ...events: CarouselEvent[]): CarouselState {
   return events.reduce(carouselReducer, state);
@@ -30,14 +30,18 @@ describe("carousel state machine", () => {
     expect(isAutoplaying(run(halfReleased, { type: "release", reason: "focus" }))).toBe(true);
   });
 
-  test("the pause button stays paused through hover/focus changes and shows its own state", () => {
-    const paused = run(initialCarouselState(3), { type: "togglePlay" });
-    expect(isAutoplaying(paused)).toBe(false);
-    expect(isPlayIntended(paused)).toBe(false);
-    expect(isAutoplaying(run(paused, { type: "hold", reason: "hover" }, { type: "release", reason: "hover" }))).toBe(false);
-    const hovered = run(initialCarouselState(3), { type: "hold", reason: "hover" });
-    expect(isPlayIntended(hovered)).toBe(true);
-    expect(isAutoplaying(run(paused, { type: "togglePlay" }))).toBe(true);
+  test("any shopper navigation stops autoplay for good; an autoplay tick does not", () => {
+    const start = initialCarouselState(3);
+    expect(isAutoplaying(run(start, { type: "tick" }))).toBe(true);
+    for (const event of [{ type: "next" }, { type: "prev" }, { type: "goTo", index: 2 }] as const) {
+      const after = run(start, event);
+      expect(after.stopped).toBe(true);
+      expect(isAutoplaying(after)).toBe(false);
+      expect(run(after, { type: "tick" }).index).toBe(after.index);
+      expect(isAutoplaying(run(after, { type: "hold", reason: "hover" }, { type: "release", reason: "hover" }))).toBe(false);
+    }
+    // Clicking the dot of the slide already showing is not a navigation.
+    expect(isAutoplaying(run(start, { type: "goTo", index: 0 }))).toBe(true);
   });
 
   test("hidden tab and touch hold autoplay too", () => {
@@ -48,9 +52,7 @@ describe("carousel state machine", () => {
   test("prefers-reduced-motion stops autoplay entirely; manual navigation still works", () => {
     const reduced = run(initialCarouselState(3), { type: "setReducedMotion", value: true });
     expect(isAutoplaying(reduced)).toBe(false);
-    expect(isPlayIntended(reduced)).toBe(false);
     expect(run(reduced, { type: "tick" }).index).toBe(0);
-    expect(run(reduced, { type: "togglePlay" }, { type: "tick" }).index).toBe(0);
     expect(run(reduced, { type: "next" }).index).toBe(1);
   });
 

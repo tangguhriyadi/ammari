@@ -50,11 +50,16 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByTestId("hero-slide").nth(2).locator("img")).toHaveCount(0);
     });
 
-    test("autoplay advances, then pauses while hovered or focused and with the pause button", async ({ page }) => {
+    test("autoplay advances; holds while keyboard-focused or hovered; any dot click stops it for the visit", async ({ page }) => {
       await page.goto("/");
       const carousel = page.getByTestId("hero-carousel");
       await expect(carousel).toHaveAttribute("data-autoplay", "on");
       await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[1], { timeout: 9000 });
+
+      await page.getByTestId("hero-dot").nth(1).focus();
+      await expect(carousel).toHaveAttribute("data-autoplay", "off");
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await expect(carousel).toHaveAttribute("data-autoplay", "on");
 
       if (viewport.width >= 1280) {
         await carousel.hover();
@@ -63,23 +68,66 @@ for (const viewport of VIEWPORTS) {
         await expect(carousel).toHaveAttribute("data-autoplay", "on");
       }
 
-      await page.getByTestId("hero-pause").focus();
+      await page.getByRole("button", { name: "Slide 1 dari 3" }).click();
+      await expect(carousel).toHaveAttribute("data-index", "0");
       await expect(carousel).toHaveAttribute("data-autoplay", "off");
-      await page.getByTestId("hero-pause").click();
-      await expect(page.getByTestId("hero-pause")).toHaveAttribute("aria-label", "Putar slide otomatis");
-      await page.locator("body").focus();
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       if (viewport.width >= 1280) await page.mouse.move(0, viewport.height - 1);
-      const indexWhilePaused = await carousel.getAttribute("data-index");
       await page.waitForTimeout(6500);
-      await expect(carousel).toHaveAttribute("data-index", indexWhilePaused ?? "");
+      await expect(carousel).toHaveAttribute("data-index", "0");
       await expect(carousel).toHaveAttribute("data-autoplay", "off");
     });
 
-    test("manual navigation: swipe on phones, arrow buttons and keyboard on desktop, dots everywhere", async ({ page }) => {
+    test("no arrow buttons and no pause button; the dots are 8px circles 10px apart with a 24px hit area", async ({ page }) => {
+      await page.goto("/");
+      await expect(page.getByRole("button", { name: /Slide (sebelumnya|berikutnya)|Jeda|Putar slide/ })).toHaveCount(0);
+      await expect(page.getByTestId("hero-pause")).toHaveCount(0);
+      const dots = page.getByTestId("hero-dot");
+      await expect(dots).toHaveCount(3);
+      const geometry = await dots.evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const circle = node.querySelector("span")!;
+          const hit = node.getBoundingClientRect();
+          const rect = circle.getBoundingClientRect();
+          const style = getComputedStyle(circle);
+          return { w: rect.width, h: rect.height, cx: rect.x + rect.width / 2, hitW: hit.width, hitH: hit.height, radius: style.borderTopLeftRadius, bg: style.backgroundColor, border: style.borderTopColor, borderW: style.borderTopWidth };
+        }),
+      );
+      for (const dot of geometry) {
+        expect([dot.w, dot.h]).toEqual([8, 8]);
+        expect(dot.hitW).toBeGreaterThanOrEqual(24);
+        expect(dot.hitH).toBeGreaterThanOrEqual(24);
+        expect(parseFloat(dot.radius)).toBeGreaterThanOrEqual(4);
+      }
+      expect(geometry[1]!.cx - geometry[0]!.cx).toBeCloseTo(18, 0); // 8px circle + 10px gap
+      expect(geometry[0]!.bg).toBe("rgb(255, 255, 255)");
+      expect(geometry[1]!.bg).toBe("rgba(0, 0, 0, 0)");
+      // White at 70% alpha (Chromium may serialise it as oklab).
+      expect(geometry[1]!.border).toMatch(/^(rgba\(255, 255, 255, 0\.7\)|oklab\(0\.99\d* [^ ]+ [^ ]+ \/ 0\.7\))$/);
+      expect(geometry[1]!.borderW).toBe("1px");
+      const box = (await page.getByTestId("hero-carousel").boundingBox())!;
+      const middle = (geometry[0]!.cx + geometry[2]!.cx) / 2;
+      expect(middle).toBeCloseTo(box.x + box.width / 2, 0);
+    });
+
+    test("a slide with no text renders no text block or heading, only its button", async ({ page, request }) => {
+      await publishHeroSlides(request, { textlessLast: true });
+      try {
+        await page.goto("/");
+        await page.getByRole("button", { name: "Slide 4 dari 4" }).click();
+        const slide = activeSlide(page);
+        await expect(slide.getByRole("link", { name: "LIHAT 4" })).toBeVisible();
+        await expect(slide.getByTestId("hero-text-block")).toHaveCount(0);
+        await expect(slide.locator("h1, h2, p")).toHaveCount(0);
+        await expect(page.locator("h1")).toHaveCount(1);
+      } finally {
+        await publishHeroSlides(request);
+      }
+    });
+
+    test("manual navigation: swipe on phones, arrow keys on desktop, dots everywhere", async ({ page }) => {
       await page.goto("/");
       const carousel = page.getByTestId("hero-carousel");
-      await page.getByTestId("hero-pause").click(); // hold still while navigating
 
       if (viewport.width < 768) {
         const box = (await carousel.boundingBox())!;
@@ -87,9 +135,10 @@ for (const viewport of VIEWPORTS) {
         await carousel.dispatchEvent("touchstart", { touches: [{ identifier: 1, clientX: box.x + 300, clientY: y }], changedTouches: [{ identifier: 1, clientX: box.x + 300, clientY: y }] });
         await carousel.dispatchEvent("touchend", { touches: [], changedTouches: [{ identifier: 1, clientX: box.x + 80, clientY: y + 5 }] });
         await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[1]);
-        await expect(page.getByRole("button", { name: "Slide berikutnya" })).toBeHidden();
       } else {
-        await page.getByRole("button", { name: "Slide berikutnya" }).click();
+        // Keyboard: focus inside the carousel, then the arrow keys move it.
+        await page.getByTestId("hero-dot").first().focus();
+        await page.keyboard.press("ArrowRight");
         await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[1]);
         await page.keyboard.press("ArrowRight");
         await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[2]);
@@ -101,26 +150,25 @@ for (const viewport of VIEWPORTS) {
         await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[2]);
       }
 
-      await page.getByRole("button", { name: "Tampilkan slide 1 dari 3" }).click();
+      await page.getByRole("button", { name: "Slide 1 dari 3" }).click();
       await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[0]);
-      await expect(page.getByRole("button", { name: "Tampilkan slide 1 dari 3" })).toHaveAttribute("aria-current", "true");
+      await expect(page.getByRole("button", { name: "Slide 1 dari 3" })).toHaveAttribute("aria-current", "true");
       // Light text tone on slide 2.
-      await page.getByRole("button", { name: "Tampilkan slide 2 dari 3" }).click();
+      await page.getByRole("button", { name: "Slide 2 dari 3" }).click();
       await expect(activeSlide(page).getByRole("heading", { level: 2, name: E2E_SLIDE_TITLES[1] })).toHaveCSS("color", "rgb(255, 255, 255)");
     });
 
     test("a slide's own text colour (white on a dark-tone slide) overrides the tone for its headline", async ({ page }) => {
       await page.goto("/");
-      await page.getByRole("button", { name: "Tampilkan slide 3 dari 3" }).click();
+      await page.getByRole("button", { name: "Slide 3 dari 3" }).click();
       await expect(activeSlide(page).getByRole("heading", { level: 2, name: E2E_SLIDE_TITLES[2] })).toHaveCSS("color", "rgb(255, 255, 255)");
-      await page.getByRole("button", { name: "Tampilkan slide 1 dari 3" }).click();
+      await page.getByRole("button", { name: "Slide 1 dari 3" }).click();
       await expect(activeSlide(page).getByRole("heading", { level: 1, name: E2E_SLIDE_TITLES[0] })).not.toHaveCSS("color", "rgb(255, 255, 255)");
     });
 
     test("entrance: the active slide's media settles to identity transform and brightness, with no layout shift from the media", async ({ page }) => {
-      // Only shifts whose source is inside the hero media count: the pause/dot controls
-      // re-flow once when hydration reveals the pause button (the server assumes reduced motion),
-      // which is unrelated to the entrance animation.
+      // Only shifts whose source is inside the hero media count here; total page CLS is asserted
+      // in home.spec.ts.
       await page.addInitScript(() => {
         const win = window as unknown as { __mediaCls: number };
         win.__mediaCls = 0;
@@ -167,10 +215,10 @@ for (const viewport of VIEWPORTS) {
       await page.goto("/");
       const carousel = page.getByTestId("hero-carousel");
       await expect(carousel).toHaveAttribute("data-autoplay", "off");
-      await expect(page.getByTestId("hero-pause")).toBeHidden();
+      await expect(page.getByTestId("hero-pause")).toHaveCount(0);
       await page.waitForTimeout(6500);
       await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[0]);
-      await page.getByRole("button", { name: "Tampilkan slide 2 dari 3" }).click();
+      await page.getByRole("button", { name: "Slide 2 dari 3" }).click();
       await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[1]);
     });
   });

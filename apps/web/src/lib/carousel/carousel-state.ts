@@ -13,8 +13,9 @@ export interface CarouselState {
   count: number;
   /** Transient holds (hover, focus inside, a finger down, the tab hidden). */
   holds: readonly PauseReason[];
-  /** The pause button: stays paused until the shopper presses play again. */
-  userPaused: boolean;
+  /** Set by any shopper navigation (dot, swipe, keyboard): autoplay stays off for the rest of the
+   * visit (WCAG 2.2.2 without a pause button). */
+  stopped: boolean;
   /** prefers-reduced-motion: no autoplay at all. */
   reducedMotion: boolean;
   /** Every slide shown so far: its media stays mounted (already downloaded). */
@@ -28,11 +29,10 @@ export type CarouselEvent =
   | { type: "tick" }
   | { type: "hold"; reason: PauseReason }
   | { type: "release"; reason: PauseReason }
-  | { type: "togglePlay" }
   | { type: "setReducedMotion"; value: boolean };
 
 export function initialCarouselState(count: number, options: { reducedMotion?: boolean } = {}): CarouselState {
-  return { index: 0, count: Math.max(0, count), holds: [], userPaused: false, reducedMotion: options.reducedMotion ?? false, visited: [0] };
+  return { index: 0, count: Math.max(0, count), holds: [], stopped: false, reducedMotion: options.reducedMotion ?? false, visited: [0] };
 }
 
 function wrap(index: number, count: number): number {
@@ -41,18 +41,12 @@ function wrap(index: number, count: number): number {
 }
 
 export function isAutoplaying(state: CarouselState): boolean {
-  return state.count > 1 && !state.reducedMotion && !state.userPaused && state.holds.length === 0;
+  return state.count > 1 && !state.reducedMotion && !state.stopped && state.holds.length === 0;
 }
 
-/** Whether the pause button shows "playing" (what the shopper controls), independent of transient
- * holds: hovering does not flip the button. */
-export function isPlayIntended(state: CarouselState): boolean {
-  return state.count > 1 && !state.reducedMotion && !state.userPaused;
-}
-
-function moveTo(state: CarouselState, index: number): CarouselState {
+function moveTo(state: CarouselState, index: number, byUser = true): CarouselState {
   if (index === state.index) return state;
-  return { ...state, index, visited: state.visited.includes(index) ? state.visited : [...state.visited, index] };
+  return { ...state, index, stopped: state.stopped || byUser, visited: state.visited.includes(index) ? state.visited : [...state.visited, index] };
 }
 
 export function carouselReducer(state: CarouselState, event: CarouselEvent): CarouselState {
@@ -66,13 +60,11 @@ export function carouselReducer(state: CarouselState, event: CarouselEvent): Car
       return moveTo(state, event.index);
     }
     case "tick":
-      return isAutoplaying(state) ? moveTo(state, wrap(state.index + 1, state.count)) : state;
+      return isAutoplaying(state) ? moveTo(state, wrap(state.index + 1, state.count), false) : state;
     case "hold":
       return state.holds.includes(event.reason) ? state : { ...state, holds: [...state.holds, event.reason] };
     case "release":
       return state.holds.includes(event.reason) ? { ...state, holds: state.holds.filter((reason) => reason !== event.reason) } : state;
-    case "togglePlay":
-      return state.count > 1 ? { ...state, userPaused: !state.userPaused } : state;
     case "setReducedMotion":
       return state.reducedMotion === event.value ? state : { ...state, reducedMotion: event.value };
   }

@@ -100,12 +100,38 @@ describe("hero carousel slides", () => {
     ...overrides,
   });
 
-  test("reads active slides in order, skipping inactive and title-less ones", () => {
+  test("reads active slides in order, skipping inactive ones", () => {
     const view = buildHomepageView(
-      sections({ hero: { content: { headline: "legacy", slides: [slide({ id: "a" }), slide({ id: "b", isActive: false }), slide({ id: "c", title: "" }), slide({ id: "d" })] } } }),
+      sections({ hero: { content: { headline: "legacy", slides: [slide({ id: "a" }), slide({ id: "b", isActive: false }), slide({ id: "d" })] } } }),
     );
     expect(view.hero?.slides.map((item) => item.id)).toEqual(["a", "d"]);
     expect(view.hero?.slides[0]).toMatchObject({ textTone: "light", textPosition: "center", subtitle: "Sub" });
+  });
+
+  test("slides after the first may have no text: an all-empty one keeps its media and button, one with nothing at all is skipped", () => {
+    const empty = { eyebrow: "", title: "", subtitle: "", ctaLabel: "" };
+    const image = { storageKey: "content/x", altText: "Foto", width: 10, height: 10, mobileStorageKey: null, mobileWidth: null, mobileHeight: null };
+    const view = buildHomepageView(
+      sections({
+        hero: {
+          content: {
+            slides: [
+              slide({ id: "a" }),
+              slide({ id: "textless-image", ...empty, media: { kind: "image", image } }),
+              slide({ id: "button-only", ...empty, ctaLabel: "Lihat" }),
+              slide({ id: "nothing", ...empty }),
+            ],
+          },
+        },
+      }),
+    );
+    expect(view.hero?.slides.map((item) => item.id)).toEqual(["a", "textless-image", "button-only"]);
+    expect(view.hero?.slides[1]).toMatchObject({ eyebrow: "", title: "", subtitle: "", ctaLabel: "" });
+  });
+
+  test("the first slide shown always has a headline (stored JSON without one drops it)", () => {
+    const view = buildHomepageView(sections({ hero: { content: { slides: [slide({ id: "a", title: "" }), slide({ id: "b" })] } } }));
+    expect(view.hero?.slides.map((item) => item.id)).toEqual(["b"]);
   });
 
   test("text colour maps black/white, and anything else (or nothing) is default", () => {

@@ -23,6 +23,8 @@ function slide(id: string, title: string): ResolvedHeroSlide {
   } as unknown as ResolvedHeroSlide;
 }
 
+const bare = (id: string, overrides: Partial<ResolvedHeroSlide> = {}) => ({ ...slide(id, ""), eyebrow: "", title: "", subtitle: "", ctaLabel: "", ...overrides }) as ResolvedHeroSlide;
+
 let reduced = false;
 let imageReady = true;
 let decodeResolvers: Array<() => void> = [];
@@ -99,12 +101,12 @@ describe("HeroCarousel entrance transition", () => {
     const { container } = render(<HeroCarousel slides={slides()} base={base} />);
     await flush();
     await finishDecode();
-    fireEvent.click(screen.getByRole("button", { name: "Tampilkan slide 2 dari 2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Slide 2 dari 2" }));
     await flush();
     expect(phases(container)).toEqual([null, "pending"]);
     await finishDecode();
     expect(phases(container)).toEqual([null, "run"]);
-    fireEvent.click(screen.getByRole("button", { name: "Tampilkan slide 1 dari 2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Slide 1 dari 2" }));
     await flush();
     expect(phases(container)).toEqual(["pending", null]);
   });
@@ -150,6 +152,76 @@ describe("HeroCarousel entrance transition", () => {
     const scrim = container.querySelector('[data-testid="hero-header-scrim"]')!;
     expect(scrim.className).toMatch(/pointer-events-none/);
     expect(scrim.className).toMatch(/h-\[140px\]/);
+  });
+});
+
+describe("HeroCarousel controls", () => {
+  test("no arrow buttons and no pause button, on any width", () => {
+    const { container } = render(<HeroCarousel slides={slides()} base={base} />);
+    expect(screen.queryByRole("button", { name: /sebelumnya|berikutnya|jeda|putar/i })).toBeNull();
+    expect(container.querySelector('[data-testid="hero-pause"]')).toBeNull();
+    expect(screen.getAllByRole("button")).toHaveLength(2); // the dots only
+  });
+
+  test("dots are 8px circles with a 24px hit area, labelled and marking the current one", () => {
+    render(<HeroCarousel slides={slides()} base={base} />);
+    const dots = screen.getAllByTestId("hero-dot");
+    expect(dots.map((dot) => dot.getAttribute("aria-label"))).toEqual(["Slide 1 dari 2", "Slide 2 dari 2"]);
+    expect(dots[0]).toHaveAttribute("aria-current", "true");
+    expect(dots[1]).not.toHaveAttribute("aria-current");
+    for (const dot of dots) {
+      expect(dot.className).toMatch(/\bsize-6\b/);
+      expect(dot.className).toMatch(/focus-visible:outline-2/);
+    }
+    const [active, inactive] = dots.map((dot) => dot.querySelector("span")!);
+    for (const circle of [active, inactive]) expect(circle!.className).toMatch(/\bsize-2\b.*\brounded-full\b/);
+    expect(active!.className).toMatch(/\bbg-white\b/);
+    expect(inactive!.className).toMatch(/\bbg-transparent\b/);
+    expect(inactive!.className).toMatch(/border-white\/70/);
+  });
+
+  test("autoplay stops for good after a dot click", async () => {
+    render(<HeroCarousel slides={slides()} base={base} />);
+    const carousel = screen.getByTestId("hero-carousel");
+    expect(carousel).toHaveAttribute("data-autoplay", "on");
+    fireEvent.click(screen.getByRole("button", { name: "Slide 2 dari 2" }));
+    expect(carousel).toHaveAttribute("data-index", "1");
+    expect(carousel).toHaveAttribute("data-autoplay", "off");
+  });
+
+  test("keyboard ArrowRight/ArrowLeft move the carousel and end autoplay", () => {
+    render(<HeroCarousel slides={slides()} base={base} />);
+    const carousel = screen.getByTestId("hero-carousel");
+    fireEvent.keyDown(screen.getAllByTestId("hero-dot")[0]!, { key: "ArrowRight" });
+    expect(carousel).toHaveAttribute("data-index", "1");
+    expect(carousel).toHaveAttribute("data-autoplay", "off");
+    fireEvent.keyDown(screen.getAllByTestId("hero-dot")[0]!, { key: "ArrowLeft" });
+    expect(carousel).toHaveAttribute("data-index", "0");
+  });
+});
+
+describe("HeroCarousel optional slide text", () => {
+  test("a slide with no eyebrow, headline or body has no text block and no heading, but keeps its button", () => {
+    const { container } = render(<HeroCarousel slides={[slide("a", "Satu"), bare("b", { ctaLabel: "LIHAT", ctaHref: "/x" })]} base={base} />);
+    const [first, second] = [...container.querySelectorAll('[data-testid="hero-slide"]')];
+    expect(first!.querySelector('[data-testid="hero-text-block"]')).not.toBeNull();
+    expect(second!.querySelector('[data-testid="hero-text-block"]')).toBeNull();
+    expect(second!.querySelector("h1, h2, p")).toBeNull();
+    expect(second!.querySelector("a")).toHaveTextContent("LIHAT");
+  });
+
+  test("only the first slide is an h1; later headlines are h2", () => {
+    const { container } = render(<HeroCarousel slides={[slide("a", "Satu"), slide("b", "Dua")]} base={base} />);
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
+    expect(container.querySelector("h1")).toHaveTextContent("Satu");
+    expect(container.querySelector("h2")).toHaveTextContent("Dua");
+  });
+
+  test("a slide with only a body renders no empty heading", () => {
+    const { container } = render(<HeroCarousel slides={[slide("a", "Satu"), bare("b", { subtitle: "Hanya isi" })]} base={base} />);
+    const second = container.querySelectorAll('[data-testid="hero-slide"]')[1]!;
+    expect(second.querySelector("h2")).toBeNull();
+    expect(second.querySelector("p")).toHaveTextContent("Hanya isi");
   });
 });
 

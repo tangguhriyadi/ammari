@@ -52,20 +52,42 @@ for (const viewport of [
       await expect(page.getByRole("dialog")).toHaveCount(0);
     });
 
-    test("without reduced motion the first-item video starts by itself (muted) once in view; the toggle pauses it", async ({ page }) => {
+    test("without reduced motion the first-item video starts by itself (muted); no corner toggle; a tap pauses and shows the big play button, a second tap plays", async ({ page }) => {
       await page.goto(PDP);
       const player = page.getByTestId("gallery-video-player");
       await expect(player).toBeAttached();
       await expect.poll(() => player.evaluate((video: HTMLVideoElement) => video.paused)).toBe(false);
       expect(await player.evaluate((video: HTMLVideoElement) => video.muted)).toBe(true);
       await expect(page.getByTestId("gallery-video-play")).toHaveCount(0);
+      await expect(page.getByTestId("gallery-video-toggle")).toHaveCount(0);
+      await expect(player).toHaveAttribute("role", "button");
+      await expect(player).toHaveAttribute("aria-label", "Jeda video");
 
-      const toggle = page.getByTestId("gallery-video-toggle");
-      await toggle.focus(); // visible on hover/focus on desktop, always on touch
-      await expect(toggle).toHaveAttribute("aria-label", "Jeda video");
-      await toggle.click();
+      // A tap anywhere on the video (the gallery's tap surface under it) pauses.
+      const box = (await page.getByTestId("gallery-main").boundingBox())!;
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 3);
       await expect.poll(() => player.evaluate((video: HTMLVideoElement) => video.paused)).toBe(true);
-      await expect(page.getByTestId("gallery-video-play")).toBeVisible(); // user-paused: big play button again
+      await expect(page.getByTestId("gallery-video-play")).toBeVisible();
+      await expect(player).toHaveAttribute("aria-label", "Putar video");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 3);
+      await expect.poll(() => player.evaluate((video: HTMLVideoElement) => video.paused)).toBe(false);
+      await expect(page.getByTestId("gallery-video-play")).toHaveCount(0);
+      await expect(player).toHaveAttribute("aria-label", "Jeda video");
+    });
+
+    test("keyboard: Enter and Space on the video toggle it; the focus ring shows", async ({ page }) => {
+      await page.goto(PDP);
+      const player = page.getByTestId("gallery-video-player");
+      await expect.poll(() => player.evaluate((video: HTMLVideoElement) => video.paused)).toBe(false);
+      await player.focus();
+      await page.keyboard.press("Enter");
+      await expect.poll(() => player.evaluate((video: HTMLVideoElement) => video.paused)).toBe(true);
+      await expect(page.getByTestId("gallery-video-play")).toBeVisible();
+      await page.keyboard.press("Space");
+      await expect.poll(() => player.evaluate((video: HTMLVideoElement) => video.paused)).toBe(false);
+      await expect(player).toHaveCSS("outline-style", "solid");
     });
   });
 }

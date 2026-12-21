@@ -41,8 +41,8 @@ function fixtureImage(name: string, alt: string) {
 }
 
 /** Publishes a 3-slide hero; returns the previous published content (as JSON text) to restore. */
-export async function publishHeroSlides(request: APIRequestContext): Promise<string | null> {
-  const slides = E2E_SLIDE_TITLES.map((title, index) => ({
+export async function publishHeroSlides(request: APIRequestContext, options: { textlessLast?: boolean } = {}): Promise<string | null> {
+  const slides: Record<string, unknown>[] = E2E_SLIDE_TITLES.map((title, index) => ({
     id: `00000000-0000-4000-8000-00000000000${index + 1}`,
     isActive: true,
     media: { kind: "image", image: fixtureImage(["hero", "feature", "general"][index]!, `Slide E2E ${index + 1}`) },
@@ -56,6 +56,22 @@ export async function publishHeroSlides(request: APIRequestContext): Promise<str
     textColor: index === 2 ? "white" : "default",
     textPosition: (["left", "center", "right"] as const)[index],
   }));
+  // A 4th slide with no eyebrow, headline or body (only a button), for the optional-text tests.
+  if (options.textlessLast) {
+    slides.push({
+      id: "00000000-0000-4000-8000-000000000004",
+      isActive: true,
+      media: { kind: "image", image: fixtureImage("hero", "Slide E2E 4") },
+      eyebrow: "",
+      title: "",
+      subtitle: "",
+      ctaLabel: "LIHAT 4",
+      ctaTarget: { type: "anchor" },
+      textTone: "dark",
+      textColor: "default",
+      textPosition: "left",
+    });
+  }
   const previous = await withSql(async (sql) => {
     const [row] = await sql`select published_content::text as content from storefront_homepage_sections where key = 'hero'`;
     await sql`update storefront_homepage_sections set published_content = ${JSON.stringify({ headline: E2E_SLIDE_TITLES[0], slides })}::jsonb where key = 'hero'`;

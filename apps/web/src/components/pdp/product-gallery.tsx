@@ -310,6 +310,10 @@ export function ProductGallery({ productName, gallery, initialIndex, storageBase
                 : "Perbesar foto"
           }
           aria-haspopup={images[index]?.video ? undefined : "dialog"}
+          // On a video the tap/swipe surface stays (taps toggle play, drags swipe), but the
+          // keyboard and screen reader control is the video itself and its big play button.
+          tabIndex={images[index]?.video ? -1 : undefined}
+          aria-hidden={images[index]?.video ? true : undefined}
           onClick={handleMainClick}
           onPointerEnter={prefetchViewer}
           onFocus={prefetchViewer}

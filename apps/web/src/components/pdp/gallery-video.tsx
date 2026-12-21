@@ -5,7 +5,7 @@ import type { ProductGalleryItem } from "@/lib/content/product-view";
 import { buildImageUrl } from "@/lib/storage/public-url";
 import { pickVideoSources, shouldPlayGalleryVideo, videoToggleLabel } from "@/lib/video/video-sources";
 import { useDocumentHidden, useMediaQuery, usePrefersReducedMotion, useSaveData } from "@/lib/use-media-preferences";
-import { VideoControlButton } from "@/components/video-control";
+import { VideoPlayButton } from "@/components/video-play-button";
 
 /** The player over the PDP gallery's main slot while the current item is a video. It is mounted
  * only for the active slide. The poster underneath is the gallery's own image and stays the first
@@ -24,7 +24,7 @@ export function GalleryVideo({
   storageBaseUrl: string;
   /** The video is the first gallery item: autoplay waits until the page is idle (never the LCP). */
   firstSlide: boolean;
-  /** Bumped by the gallery when the shopper taps the main slot: start playing. */
+  /** Bumped by the gallery when the shopper taps the main slot: toggles play and pause. */
   playSignal: number;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -42,13 +42,28 @@ export function GalleryVideo({
   const saveData = useSaveData();
   const documentHidden = useDocumentHidden();
 
-  if (playSignal !== seenSignal) {
-    setSeenSignal(playSignal);
-    setUserPaused(false);
-    setUserPlays((count) => count + 1);
-  }
   const userRequested = userPlays > 0;
   const idle = !firstSlide || idleReady;
+  // The shopper's own play, or autoplay allowed by their preferences: the video is playing (or
+  // about to). Otherwise it is paused (by the shopper, or autoplay is not allowed) and the big play
+  // button shows.
+  const playbackOffered = !userPaused && (userRequested || (idle && !autoplayRefused && !reducedMotion && !saveData));
+
+  /** One toggle for every way of tapping the video: pause while it plays, play while it is paused. */
+  function toggle() {
+    if (playbackOffered) {
+      setUserPaused(true);
+      return;
+    }
+    setUserPaused(false);
+    setAutoplayRefused(false);
+    setUserPlays((count) => count + 1);
+  }
+
+  if (playSignal !== seenSignal) {
+    setSeenSignal(playSignal);
+    toggle();
+  }
 
   useEffect(() => {
     if (!firstSlide) return;
@@ -77,8 +92,6 @@ export function GalleryVideo({
   }, []);
 
   const wantsPlay = shouldPlayGalleryVideo({ active: true, visible, documentHidden, idle, reducedMotion, saveData, userRequested, userPaused, autoplayRefused });
-  // The shopper's own play, or autoplay allowed by their preferences: the toggle is on offer.
-  const playbackOffered = !userPaused && (userRequested || (idle && !autoplayRefused && !reducedMotion && !saveData));
   // Sources attach only once the slide has been in view (or the shopper asked for the video).
   const [everAttached, setEverAttached] = useState(false);
   const shouldAttach = userRequested || (everVisible && playbackOffered);
@@ -112,13 +125,23 @@ export function GalleryVideo({
         <video
           key={wide ? "wide" : "narrow"}
           ref={videoRef}
-          className="absolute inset-0 size-full bg-image-bg object-cover"
           poster={buildImageUrl(storageBaseUrl, item.storageKey, 1600)}
           muted
           loop
           playsInline
           preload="none"
-          aria-label={item.altText}
+          // The video is the tap target (taps reach it through the gallery's main button, which
+          // also keeps swipes working): one control, named for what a press does.
+          role="button"
+          tabIndex={0}
+          aria-label={videoToggleLabel(wantsPlay)}
+          aria-pressed={!wantsPlay}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            toggle();
+          }}
+          className="absolute inset-0 size-full bg-image-bg object-cover focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-white focus-visible:outline-solid"
           data-testid="gallery-video-player"
         >
           {sources.map((source) => (
@@ -126,29 +149,10 @@ export function GalleryVideo({
           ))}
         </video>
       )}
-      {playbackOffered ? (
-        <VideoControlButton
-          size="sm"
-          icon={wantsPlay ? "pause" : "play"}
-          aria-label={videoToggleLabel(wantsPlay)}
-          aria-pressed={!wantsPlay}
-          onClick={() => (wantsPlay ? setUserPaused(true) : setUserPlays((count) => count + 1))}
-          // Touch: always shown (WCAG 2.2.2). Pointer devices: on hover or keyboard focus.
-          className="pointer-events-auto absolute right-3 bottom-12 opacity-100 transition-opacity duration-200 can-hover:opacity-0 can-hover:group-hover:opacity-100 focus-visible:opacity-100"
-          data-testid="gallery-video-toggle"
-        />
-      ) : (
-        <VideoControlButton
-          size="lg"
-          icon="play"
-          onClick={() => {
-            setUserPaused(false);
-            setAutoplayRefused(false);
-            setUserPlays((count) => count + 1);
-          }}
-          // The gallery's main button already plays the video for keyboard and screen reader users.
-          aria-hidden="true"
-          tabIndex={-1}
+      {!playbackOffered && (
+        <VideoPlayButton
+          onClick={toggle}
+          aria-label="Putar video"
           className="pointer-events-auto absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2"
           data-testid="gallery-video-play"
         />

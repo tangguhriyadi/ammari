@@ -121,7 +121,9 @@ export const heroSlideSchema = z.object({
   /** Null = text on the plain surface background (what a hero without an image always showed). */
   media: heroSlideMediaSchema.nullable(),
   eyebrow: z.string().trim().max(60, "Eyebrow maksimal 60 karakter."),
-  title: z.string().trim().min(1, "Judul slide wajib diisi.").max(120, "Judul slide maksimal 120 karakter."),
+  /** Required only on the first slide (the page's h1): see `FIRST_SLIDE_TITLE_MESSAGE`, enforced on
+   * the whole list in `heroContentSchema` because it depends on the slide's position. */
+  title: z.string().trim().max(120, "Judul slide maksimal 120 karakter."),
   subtitle: z.string().trim().max(200, "Subjudul maksimal 200 karakter."),
   /** Empty = no button. */
   ctaLabel: z.string().trim().max(40, "Label tombol maksimal 40 karakter."),
@@ -133,6 +135,8 @@ export const heroSlideSchema = z.object({
 });
 export type HeroSlide = z.infer<typeof heroSlideSchema>;
 
+export const FIRST_SLIDE_TITLE_MESSAGE = "Slide pertama wajib punya judul.";
+
 /** What the hero editor saves. The stored JSON is this plus the legacy mirror keys. */
 export const heroContentSchema = z.object({
   slides: z
@@ -140,7 +144,17 @@ export const heroContentSchema = z.object({
     .min(1, "Minimal 1 slide.")
     .max(HERO_MAX_SLIDES, `Maksimal ${HERO_MAX_SLIDES} slide.`)
     .refine((slides) => slides.some((slide) => slide.isActive), "Minimal 1 slide harus aktif.")
-    .refine((slides) => new Set(slides.map((slide) => slide.id)).size === slides.length, "Slide ganda. Muat ulang halaman."),
+    .refine((slides) => new Set(slides.map((slide) => slide.id)).size === slides.length, "Slide ganda. Muat ulang halaman.")
+    // Slide 1's headline is the homepage h1. The first ACTIVE slide is the one the storefront shows
+    // first, so it needs one too when an inactive slide sits above it. Reordering or deleting so a
+    // titleless slide lands first fails here, on that slide.
+    .superRefine((slides, ctx) => {
+      const firstActive = slides.findIndex((slide) => slide.isActive);
+      for (const index of new Set([0, firstActive])) {
+        if (index < 0 || !slides[index] || slides[index].title.length > 0) continue;
+        ctx.addIssue({ code: "custom", path: [index, "title"], message: FIRST_SLIDE_TITLE_MESSAGE });
+      }
+    }),
 });
 export type HeroContent = z.infer<typeof heroContentSchema>;
 

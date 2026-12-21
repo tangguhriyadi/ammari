@@ -2,7 +2,6 @@
 
 import { useEffect, useReducer, useRef, useState, type KeyboardEvent, type TouchEvent } from "react";
 import { useDocumentHidden, useMediaQuery, usePrefersReducedMotion, useSaveData } from "@/lib/use-media-preferences";
-import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import { cn } from "@ammari/ui";
 import type { ResolvedHeroSlide } from "@/lib/content/homepage-resolve";
 import {
@@ -11,12 +10,10 @@ import {
   carouselReducer,
   initialCarouselState,
   isAutoplaying,
-  isPlayIntended,
   slideLabel,
   slidesToMount,
 } from "@/lib/carousel/carousel-state";
 import { mayAutoplayVideo, pickVideoSources } from "@/lib/video/video-sources";
-import { VIDEO_CONTROL_FACE } from "@/components/video-control";
 import { Eyebrow } from "@/components/eyebrow";
 import { HeroCtaLink } from "@/components/buttons";
 import { HeroSlideFrame } from "./hero-entrance";
@@ -41,13 +38,12 @@ const TEXT_COLOR_CLASSES: Record<ResolvedHeroSlide["textColor"], string | undefi
 /** A video slide: the poster always underneath (the LCP image when it is slide 1), the muted,
  * looping video on top only while the slide is current and the shopper allows motion and data
  * (unmounted otherwise, so a hidden slide never plays or keeps downloading). */
-function HeroSlideVideo({ slide, base, active, paused, priority }: { slide: ResolvedHeroSlide; base: string; active: boolean; paused: boolean; priority: boolean }) {
+function HeroSlideVideo({ slide, base, active, priority }: { slide: ResolvedHeroSlide; base: string; active: boolean; priority: boolean }) {
   const video = slide.video!;
   const reducedMotion = usePrefersReducedMotion();
   const saveData = useSaveData();
   const wide = useMediaQuery(HERO_DESKTOP_MEDIA);
-  // The pause button stops the video too (WCAG 2.2.2), not only the slide timer.
-  const play = active && !paused && mayAutoplayVideo({ reducedMotion, saveData });
+  const play = active && mayAutoplayVideo({ reducedMotion, saveData });
 
   return (
     <>
@@ -188,56 +184,32 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
         dispatch({ type: "release", reason: "touch" });
       }}
     >
-      {/* Controls first in the DOM: the pause button is the first stop for keyboard and screen
-          reader users (WAI-ARIA carousel pattern); they are positioned absolutely either way. */}
+      {/* Slide dots: the only on-screen control. Autoplay needs no pause button (WCAG 2.2.2): it
+          holds while hovered, focused inside or touched, and any navigation ends it for the visit.
+          First in the DOM so keyboard users reach them before the slide content. */}
       {multiple && (
-        <>
-          <div className="absolute inset-x-0 bottom-3 z-20 flex items-center justify-center gap-1 md:bottom-5">
+        <div className="absolute inset-x-0 bottom-3 z-20 flex items-center justify-center md:bottom-5">
+          {slides.map((slide, index) => (
             <button
+              key={slide.id}
               type="button"
-              onClick={() => dispatch({ type: "togglePlay" })}
-              aria-label={isPlayIntended(state) ? "Jeda slide otomatis" : "Putar slide otomatis"}
-              disabled={state.reducedMotion}
-              data-testid="hero-pause"
-              className="flex size-11 items-center justify-center text-ink disabled:invisible"
-            >
-              <span className={cn(VIDEO_CONTROL_FACE, "size-8")}>
-                {isPlayIntended(state) ? <Pause className="size-3.5" strokeWidth={1.2} fill="currentColor" aria-hidden="true" /> : <Play className="ml-0.5 size-3.5" strokeWidth={1.2} fill="currentColor" aria-hidden="true" />}
-              </span>
-            </button>
-            {slides.map((slide, index) => (
-              <button
-                key={slide.id}
-                type="button"
-                onClick={() => dispatch({ type: "goTo", index })}
-                onPointerEnter={() => setPreloadNext()}
-                aria-label={`Tampilkan ${slideLabel(index, count).toLowerCase()}`}
-                aria-current={index === state.index ? "true" : undefined}
-                data-testid="hero-dot"
-                className="flex size-11 items-center justify-center"
-              >
-                <span className={cn("block size-2 border border-ink", index === state.index ? "bg-ink" : "bg-bg/85")} />
-              </button>
-            ))}
-          </div>
-          {(
-            [
-              { label: "Slide sebelumnya", Icon: ChevronLeft, side: "left-3", type: "prev" },
-              { label: "Slide berikutnya", Icon: ChevronRight, side: "right-3", type: "next" },
-            ] as const
-          ).map(({ label, Icon, side, type }) => (
-            <button
-              key={type}
-              type="button"
-              aria-label={label}
-              onClick={() => dispatch({ type })}
+              onClick={() => dispatch({ type: "goTo", index })}
               onPointerEnter={() => setPreloadNext()}
-              className={cn("absolute top-1/2 z-20 hidden size-11 -translate-y-1/2 items-center justify-center bg-bg/85 text-ink md:flex", side)}
+              aria-label={slideLabel(index, count)}
+              aria-current={index === state.index ? "true" : undefined}
+              data-testid="hero-dot"
+              // 24px hit area; the 3px side overlap leaves exactly 10px between the 8px circles.
+              className="-mx-[3px] flex size-6 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-white"
             >
-              <Icon className="size-5" strokeWidth={1.4} aria-hidden="true" />
+              <span
+                className={cn(
+                  "block size-2 rounded-full shadow-[0_0_2px_rgb(0_0_0/0.35)]",
+                  index === state.index ? "bg-white" : "border border-white/70 bg-transparent",
+                )}
+              />
             </button>
           ))}
-        </>
+        </div>
       )}
       {/* Legibility scrim for the transparent header; above the media, under the header and the
           controls, and never in the way of a click. */}
@@ -247,6 +219,7 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
           const active = index === state.index;
           const light = slide.textTone === "light";
           const Heading = index === 0 ? "h1" : "h2";
+          const hasText = Boolean(slide.eyebrow || slide.title || slide.subtitle);
           return (
             <HeroSlideFrame
               key={slide.id}
@@ -271,7 +244,7 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
                 <div className="hero-media-layer absolute inset-0" data-testid="hero-media">
                   {visibleMounted.has(index) &&
                     (slide.video ? (
-                      <HeroSlideVideo slide={slide} base={base} active={active} paused={!isPlayIntended(state)} priority={index === 0} />
+                      <HeroSlideVideo slide={slide} base={base} active={active} priority={index === 0} />
                     ) : slide.image ? (
                       <HeroPicture image={slide.image} base={base} priority={index === 0} />
                     ) : null)}
@@ -284,13 +257,17 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
                 />
               )}
               <div className={cn("absolute inset-0 flex flex-col justify-end gap-3 px-4 pt-20 md:px-10", "hero-text-layer", multiple ? "pb-16 md:pb-20" : "pb-6 md:pb-10", POSITION_CLASSES[slide.textPosition])}>
-                <div className={cn("flex max-w-xl flex-col gap-2", POSITION_CLASSES[slide.textPosition])}>
+                {hasText && (
+                <div className={cn("flex max-w-xl flex-col gap-2", POSITION_CLASSES[slide.textPosition])} data-testid="hero-text-block">
                   {slide.eyebrow && <Eyebrow className={cn(light && "text-white", TEXT_COLOR_CLASSES[slide.textColor])}>{slide.eyebrow}</Eyebrow>}
+                  {slide.title && (
                   <Heading className={cn("font-serif text-[40px] leading-[1.05] font-light whitespace-pre-line md:text-[56px]", light ? "text-white" : "text-ink", TEXT_COLOR_CLASSES[slide.textColor])}>
                     {slide.title}
                   </Heading>
+                  )}
                   {slide.subtitle && <p className={cn("text-[15px] leading-relaxed", light ? "text-white/90" : "text-ink-soft")}>{slide.subtitle}</p>}
                 </div>
+                )}
                 {slide.ctaLabel && (
                   <HeroCtaLink
                     href={slide.ctaHref}
