@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { E2E_GALLERY_SLUG } from "./gallery-fixtures";
 import { E2E_FEATURE_BLOCK_TITLE, E2E_HOMEPAGE_TITLE, E2E_WHY_AMMARI_HEADING } from "./storefront-fixtures";
+import { publishHeroSlides, restoreHero } from "./helpers/media-db";
 import { addFeatureBlockMobileImage, E2E_FEATURE_MOBILE, removeFeatureBlockMobileImage } from "./helpers/feature-block-db";
 
 // Pixel dimensions of the seeded fixtures (storefront-fixtures.ts). Variants are named by their LONG
@@ -236,5 +237,28 @@ test.describe("header over the hero", () => {
     await page.getByRole("button", { name: "Buka menu" }).click();
     await expect(header).toHaveCSS("background-color", "rgb(255, 255, 255)");
     await expect(page.getByRole("button", { name: "Tutup menu" })).toHaveCSS("color", "rgb(30, 26, 26)");
+  });
+});
+
+test.describe("the homepage has exactly one h1", () => {
+  test("the first slide's headline when it has one; a hidden h1 with the site title when it has none", async ({ page, request }) => {
+    await page.goto("/");
+    await expect(page.locator("h1")).toHaveCount(1);
+    await expect(page.locator("h1")).toBeVisible();
+
+    const previous = await publishHeroSlides(request, { titlelessFirst: true });
+    try {
+      await page.goto("/");
+      const h1 = page.locator("h1");
+      await expect(h1).toHaveCount(1);
+      await expect(h1).toHaveClass(/\bsr-only\b/); // in the accessibility tree, a 1px clipped box on screen
+      expect((await h1.boundingBox())!.width).toBeLessThanOrEqual(1);
+      expect((await h1.textContent())?.trim()).toBe(await page.title());
+      // The visible slide headlines are all h2 now, and the text-less first slide shows no text block.
+      await expect(page.locator('[data-testid="hero-slide"][data-active="true"] [data-testid="hero-text-block"]')).toHaveCount(0);
+      await expect(page.getByRole("heading", { level: 2 }).first()).toBeAttached();
+    } finally {
+      await restoreHero(request, previous);
+    }
   });
 });

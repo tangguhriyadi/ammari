@@ -85,7 +85,7 @@ function HeroSlideVideo({ slide, base, active, priority }: { slide: ResolvedHero
  * on the server with its media eager and high priority (the LCP); other slides render their text
  * but no media until shortly before they show. Autoplay every 6 s; pauses on hover, focus inside,
  * touch, a hidden tab, and by the pause button; never autoplays under prefers-reduced-motion. */
-export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; base: string }) {
+export function HeroCarousel({ slides, base, fallbackHeading }: { slides: ResolvedHeroSlide[]; base: string; fallbackHeading: string }) {
   const count = slides.length;
   const [stored, dispatch] = useReducer(carouselReducer, count, (initialCount) => initialCarouselState(initialCount));
   const reducedMotion = usePrefersReducedMotion();
@@ -100,6 +100,7 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const autoplaying = isAutoplaying(state);
   const multiple = count > 1;
+  const headlineIsH1 = Boolean(slides[0]?.title);
   const visibleMounted = slidesToMount(state, preloadNext);
 
   // The slide clock starts when the slide's entrance does (never cut the animation off), and a
@@ -184,6 +185,7 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
         dispatch({ type: "release", reason: "touch" });
       }}
     >
+      {!headlineIsH1 && <h1 className="sr-only">{fallbackHeading}</h1>}
       {/* Slide dots: the only on-screen control. Autoplay needs no pause button (WCAG 2.2.2): it
           holds while hovered, focused inside or touched, and any navigation ends it for the visit.
           First in the DOM so keyboard users reach them before the slide content. */}
@@ -218,7 +220,9 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
         {slides.map((slide, index) => {
           const active = index === state.index;
           const light = slide.textTone === "light";
-          const Heading = index === 0 ? "h1" : "h2";
+          // One h1 per page: the first slide's headline when it has one, else a hidden one above
+          // (`fallbackHeading`) and every visible headline is an h2.
+          const Heading = index === 0 && headlineIsH1 ? "h1" : "h2";
           const hasText = Boolean(slide.eyebrow || slide.title || slide.subtitle);
           return (
             <HeroSlideFrame

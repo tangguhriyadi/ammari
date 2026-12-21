@@ -7,7 +7,7 @@ import { HeroCarousel } from "./hero-carousel";
  * too: slide 1 (text and media, eager and high priority) is in the first HTML, so the LCP image
  * never waits for hydration. The storage base URL is resolved here and passed down as a plain
  * string (it is not a NEXT_PUBLIC_ variable, see lib/storage/public-url.ts). */
-export function HeroSection({ hero }: { hero: ResolvedHero }) {
+export function HeroSection({ hero, fallbackHeading }: { hero: ResolvedHero; fallbackHeading: string }) {
   const needsBase = hero.slides.some((slide) => slide.image || slide.video);
-  return <HeroCarousel slides={hero.slides} base={needsBase ? getStoragePublicBaseUrl() : ""} />;
+  return <HeroCarousel slides={hero.slides} base={needsBase ? getStoragePublicBaseUrl() : ""} fallbackHeading={fallbackHeading} />;
 }

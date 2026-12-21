@@ -6,6 +6,7 @@ import { buildHomepageView } from "@/lib/content/homepage-view";
 import { collectHomepageProductRefs, collectHomepageVideoIds, resolveHomepageView } from "@/lib/content/homepage-resolve";
 import { readyHeroVideoMap } from "@/lib/content/homepage-data";
 import { priceTiles } from "@/lib/content/storefront-price";
+import { getHomepageMeta } from "@/lib/store-settings";
 import { HomepageSections } from "@/components/homepage/homepage-sections";
 
 // Draft content, gated by a short-lived signed token — must never be served from Next's data or
@@ -29,7 +30,7 @@ export default async function PreviewHomePage({
   // token.ts's own verify function takes).
   if (!token || !verifyHomepagePreviewToken(token)) notFound();
 
-  const sections = await getDraftHomepageContent();
+  const [sections, meta] = await Promise.all([getDraftHomepageContent(), getHomepageMeta()]);
   const draftView = buildHomepageView(sections);
   const refs = collectHomepageProductRefs(draftView);
   const tiles = refs.length > 0 ? await getStorefrontProductTiles(refs) : [];
@@ -42,7 +43,7 @@ export default async function PreviewHomePage({
         Ini pratinjau draft, belum tayang di toko online. Tautan ini kedaluwarsa dalam beberapa
         menit.
       </p>
-      <HomepageSections view={view} />
+      <HomepageSections view={view} siteTitle={meta.title} />
     </div>
   );
 }

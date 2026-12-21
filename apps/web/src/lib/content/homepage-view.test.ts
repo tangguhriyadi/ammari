@@ -129,9 +129,10 @@ describe("hero carousel slides", () => {
     expect(view.hero?.slides[1]).toMatchObject({ eyebrow: "", title: "", subtitle: "", ctaLabel: "" });
   });
 
-  test("the first slide shown always has a headline (stored JSON without one drops it)", () => {
+  test("the first slide needs no headline either: it is kept for its media and button", () => {
     const view = buildHomepageView(sections({ hero: { content: { slides: [slide({ id: "a", title: "" }), slide({ id: "b" })] } } }));
-    expect(view.hero?.slides.map((item) => item.id)).toEqual(["b"]);
+    expect(view.hero?.slides.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(view.hero?.slides[0]?.title).toBe("");
   });
 
   test("text colour maps black/white, and anything else (or nothing) is default", () => {
