@@ -190,7 +190,7 @@ export function HeroCarousel({ slides, base, fallbackHeading }: { slides: Resolv
           holds while hovered, focused inside or touched, and any navigation ends it for the visit.
           First in the DOM so keyboard users reach them before the slide content. */}
       {multiple && (
-        <div className="absolute inset-x-0 bottom-3 z-20 flex items-center justify-center md:bottom-5">
+        <div className="absolute inset-x-0 bottom-10 z-20 flex items-center justify-center md:bottom-11">
           {slides.map((slide, index) => (
             <button
               key={slide.id}

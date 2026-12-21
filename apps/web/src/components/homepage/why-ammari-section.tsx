@@ -7,7 +7,7 @@ import { Eyebrow } from "@/components/eyebrow";
  * a 2-col (4 on desktop) grid: icon, title, short text. */
 export function WhyAmmariSection({ section }: { section: WhyAmmariView }) {
   return (
-    <section className="bg-surface py-10 md:py-14">
+    <section id="mengapa-ammari" className="scroll-mt-14 bg-surface py-10 md:py-14">
       <Container>
         <div className="mb-6 flex flex-col gap-2">
           {section.eyebrow && <Eyebrow>{section.eyebrow}</Eyebrow>}

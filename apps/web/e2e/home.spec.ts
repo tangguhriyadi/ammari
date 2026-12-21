@@ -222,6 +222,33 @@ test.describe("header over the hero", () => {
     });
   }
 
+  for (const viewport of [
+    { name: "390px", width: 390, height: 844 },
+    { name: "1280px", width: 1280, height: 900 },
+  ]) {
+    test(`the hero scroll button sits on the hero's bottom edge and scrolls to the next section at ${viewport.name}`, async ({ page }) => {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto("/");
+      const button = page.getByRole("link", { name: "Gulir ke bagian berikutnya" });
+      await expect(button).toBeVisible();
+      const hero = (await page.getByTestId("hero-carousel").boundingBox())!;
+      const box = (await button.boundingBox())!;
+      expect(box.width).toBe(viewport.width >= 768 ? 56 : 48);
+      expect(box.x + box.width / 2).toBeCloseTo(viewport.width / 2, 0);
+      expect(box.y + box.height / 2).toBeCloseTo(hero.y + hero.height, 0);
+
+      await button.click();
+      const target = page.locator(`#${(await button.getAttribute("href"))!.slice(1)}`);
+      await expect
+        .poll(async () => {
+          const top = (await target.boundingBox())!.y;
+          const headerBottom = (await page.locator("header[data-site-header]").boundingBox())!.y + 56;
+          return top >= headerBottom - 1 && top <= headerBottom + 4;
+        })
+        .toBe(true);
+    });
+  }
+
   test("a product page keeps the solid white header at the top", async ({ page }) => {
     await page.goto(`/products/${E2E_GALLERY_SLUG}`);
     const header = page.locator("header[data-site-header]");
