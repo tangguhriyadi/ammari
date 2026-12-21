@@ -22,9 +22,12 @@ export interface FeatureBlockFormValues {
   image: ContentImageFieldValue | null;
 }
 
-/** Strips client-only `previewUrl` and flattens into contentImageSchema's shape — feature_block
- * never offers a mobile crop in the UI, so `mobile` is always null here, but the shape still
- * carries the (always-null) mobile* fields the shared schema expects. */
+/** Main image's long edge below this shows a warning in the form: the block is full-bleed, so on a
+ * wide or high-density screen a smaller file is scaled up (docs/design/storefront.md §5 item 4). */
+export const FEATURE_BLOCK_SHARP_LONG_EDGE = 2400;
+
+/** Strips client-only `previewUrl`s and flattens the optional phone image ("Foto versi HP", the
+ * shared mobile crop fields) into contentImageSchema's shape; the server re-validates it. */
 function toContentImagePayload(image: ContentImageFieldValue | null) {
   if (!image) return null;
   return {
@@ -33,9 +36,10 @@ function toContentImagePayload(image: ContentImageFieldValue | null) {
     width: image.width,
     height: image.height,
     sizes: image.sizes,
-    mobileStorageKey: null,
-    mobileWidth: null,
-    mobileHeight: null,
+    mobileSizes: image.mobile?.sizes,
+    mobileStorageKey: image.mobile?.storageKey ?? null,
+    mobileWidth: image.mobile?.width ?? null,
+    mobileHeight: image.mobile?.height ?? null,
   };
 }
 
@@ -137,6 +141,11 @@ export function FeatureBlockForm({
         label="Gambar feature block"
         value={values.image}
         onChange={(image) => set("image", image)}
+        allowMobileCrop
+        mobileTitle="Foto versi HP (opsional)"
+        mobileHelp="Foto tegak atau persegi khusus ponsel, minimal 750x1000 piksel (tegak) atau 1000x1000 (persegi). Tanpa foto ini, ponsel memotong bagian tengah gambar utama yang lebar, sehingga terlihat kurang tajam."
+        mobileButtonLabel="Unggah foto versi HP"
+        lowResolutionBelowLongEdge={FEATURE_BLOCK_SHARP_LONG_EDGE}
         disabled={pending}
       />
 

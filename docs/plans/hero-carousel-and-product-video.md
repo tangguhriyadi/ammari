@@ -5,7 +5,7 @@ for hero and feature images). Storefront rules (docs/design/storefront.md §2) a
 Indonesian copy, no gateway or shipping-origin city names, brand colours only.
 
 Parts: **A** homepage hero carousel, **B** product page video, **C** the video upload and transcode
-pipeline that A and B share.
+pipeline that A and B share, **D** a phone image for the homepage feature block (§13).
 
 ## 1. What exists today
 
@@ -319,7 +319,7 @@ services (same image); measure with `docker image ls` after the first CI build a
 
 ## 8. Measurements
 
-`pnpm --filter @ammari/admin exec tsx scripts/video-bench.ts <sample>` runs the exact ffprobe/ffmpeg
+`pnpm --filter @ammari/admin exec tsx scripts/video-bench.ts <sample>` (or, on a server, the bundled copy in the admin image, §12.5) runs the exact ffprobe/ffmpeg
 arguments the job uses (`src/lib/videos/ffmpeg-args.ts`) and reports each output's size, MB per
 10 s and wall time. **Not run in this session**: the machine
 had no ffmpeg and pulling an ffmpeg image was not permitted. Run it on the VPS-like CPU (or in the
@@ -357,3 +357,165 @@ reference check in the DELETE (save/publish take the same hero-row lock); retry 
 fallback; sources above 4096 px refused; upload lands on its slide by id; a tap on one PDP video no
 longer starts the next; the pause button stops the hero video. The worker hardening it asked for followed in its own change (§3.4). Still open: a per-owner cap
 on unreferenced hero uploads.
+
+## 12. Owner deploy runbook for this release (dev first, then prod)
+
+Names only: never paste a value into a chat, an issue or this file. Each step says where it runs.
+"Admin image" = `ghcr.io/tangguhriyadi/ammari-admin:<sha>` of the release commit.
+
+### 12.1 Before anything
+
+1. Back up the database.
+   - **Prod** (VPS, as `deploy`): `cd /opt/ammari-prod/backup && ./pg-backup.sh`, then
+     `cat /opt/ammari-prod/backup/last-backup-status.json` must show this run as successful.
+   - **Dev** has no backup job (docs/deploy.md): take a snapshot of the dev database in the
+     Sumopod dashboard, or skip consciously (dev data is disposable).
+2. Pick a 32+ character alphanumeric password for the video worker's database role and store it in
+   an owner-only file (`~/ammari-secrets/.video-worker-db-password` for prod, a similar file on the
+   dev VPS). Pick the role name (`VIDEO_WORKER_DB_ROLE`, e.g. `ammari_video_worker`).
+
+### 12.2 R2: CORS on the PRIVATE buckets (Cloudflare dashboard, once per bucket)
+
+R2 > bucket > Settings > CORS policy > Add/Edit, paste exactly. Only the private buckets need it
+(browsers PUT the original video there); the public media buckets are unchanged. `Content-Length` is
+set by the browser itself and needs no entry.
+
+`ammari-dev-private`:
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://admin.ammari.my.id"],
+    "AllowedMethods": ["PUT"],
+    "AllowedHeaders": ["content-type"],
+    "ExposeHeaders": ["ETag"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+`ammari-prod-private`:
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://admin.ammari.id"],
+    "AllowedMethods": ["PUT"],
+    "AllowedHeaders": ["content-type"],
+    "ExposeHeaders": ["ETag"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+Optional, both private buckets: R2 > Settings > Object lifecycle rules > prefix `video-sources/`
+(with the env's key prefix in front, e.g. `dev/video-sources/` on the shared dev bucket), delete
+after 7 days. A backstop for abandoned uploads; the job already deletes each original once ready.
+
+### 12.3 Dev
+
+1. Migration 0079 runs in the deploy pipeline (never by hand). Nothing to do but deploy.
+2. Push `dev` (the owner commits and pushes; the dev workflow deploys). The first deploy creates an
+   empty `env/video-worker.env` and warns; the worker stays unhealthy until step 4.
+3. Video worker database role (dev VPS, as `deploy`, in `/opt/ammari`): run
+   `src/ops/setup-video-worker-role.ts` through the migrator image exactly like
+   `setup-app-role.ts` (docs/deploy.md "Video worker"), with `VIDEO_WORKER_DB_ROLE` and
+   `VIDEO_WORKER_DB_PASSWORD` (read from the file in 12.1). It must end with `PASS`.
+4. Env files (dev VPS, `./set-env-var.sh <file> <NAME> < <value file>`, never typed):
+   - `env/video-worker.env` (new): `DATABASE_URL` (the worker role and its password, same host and
+     database as admin's), `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`,
+     `S3_SECRET_ACCESS_KEY`, `S3_KEY_PREFIX`, `STORAGE_PUBLIC_BASE_URL`, `PRIVATE_S3_BUCKET`,
+     `PRIVATE_S3_ACCESS_KEY_ID`, `PRIVATE_S3_SECRET_ACCESS_KEY`, `INTERNAL_CRON_SECRET`,
+     `WEB_INTERNAL_URL`, `REVALIDATE_SECRET`; optional `VIDEO_WEBM`.
+   - `env/admin.env`: add `VIDEO_WORKER_URL` (`http://video-worker:3000`) and
+     `INTERNAL_CRON_SECRET`.
+   - Check every shared value with `./set-env-var.sh --same env/admin.env env/video-worker.env <NAME>`
+     (`INTERNAL_CRON_SECRET`, `REVALIDATE_SECRET`, `S3_BUCKET`, `S3_KEY_PREFIX`, `PRIVATE_S3_BUCKET`),
+     and `--same env/web.env env/video-worker.env INTERNAL_CRON_SECRET`, `--same env/cron.env
+     env/video-worker.env INTERNAL_CRON_SECRET`: all `MATCH`.
+5. `docker compose up -d --force-recreate video-worker admin cron`, then
+   `docker compose ps video-worker` shows `healthy`.
+6. Benchmark (12.5) once on dev, record the numbers in §8.
+7. Smoke test (12.6) on `admin.ammari.my.id` / the dev storefront.
+
+### 12.4 Prod
+
+1. Backup (12.1) and the prod CORS rule (12.2) first.
+2. On your Mac, create `~/ammari-secrets/prod-video-worker.env` with the names in 12.3 step 4
+   (`deploy/set-env-var.sh`), add `VIDEO_WORKER_URL` and `INTERNAL_CRON_SECRET` to
+   `prod-admin.env`, compare shared values with `deploy/set-env-var.sh --same` against
+   `prod-admin.env`, `prod-web.env` and `prod-cron.env`, then `deploy-prod/upload-prod-env.sh`
+   (it uploads `prod-video-worker.env` when present).
+3. Fast-forward `main` from `dev` and run the "Deploy (prod)" workflow against `main`. The pipeline
+   runs migration 0079, flips admin then web, then starts `video-worker` at the same SHA.
+4. Worker database role on the prod VPS (`/opt/ammari-prod`, migrator image, as for the app role,
+   docs/deploy-prod.md §3.5); then `docker compose up -d --no-deps video-worker` and
+   `./recreate-active-slot.sh admin` so admin reads `VIDEO_WORKER_URL`.
+5. Check: `docker compose ps video-worker` (healthy), `docker compose logs --tail 20 cron` (no
+   `ERROR /api/internal/videos/process`), and the admin image size: `docker image ls
+   ghcr.io/tangguhriyadi/ammari-admin` (record the growth in §3.4).
+6. Smoke test (12.6) on `admin.ammari.id` / `ammari.id`.
+7. Rollback: the same workflow with the previous `sha` and `skip_migrate` ticked. 0079 is
+   expand-only; the older admin ignores `media_videos` and `slides`, and the older compose file
+   has no `video-worker` (remove it with `docker compose rm -sf video-worker` if it lingers).
+
+### 12.5 Video benchmark in the deployed image (VPS, either env)
+
+The admin image has `node` and ffmpeg but not the TypeScript script, so bundle it on your Mac into
+one dependency-free file (≈7 KB) and run it with the image's own node:
+
+```bash
+# Mac, repo root:
+(cd apps/admin && pnpm dlx esbuild@0.25.12 scripts/video-bench.ts --bundle --platform=node --format=esm --outfile=/tmp/video-bench.mjs)
+scp /tmp/video-bench.mjs <a real 10 s clip>.mp4 <a real 60 s clip>.mov deploy@<vps>:/tmp/bench/
+# VPS: same CPU/memory limits as the worker, network off, files read-only.
+docker run --rm --network none --cpus 2 --memory 768m -v /tmp/bench:/bench:ro \
+  --entrypoint node ghcr.io/tangguhriyadi/ammari-admin:<sha> /bench/video-bench.mjs /bench/<clip>.mp4
+```
+
+It prints each rendition's MB, MB per 10 s and seconds, the poster time and the total. Paste them
+into §8. If the 60 s clip takes more than about 5 minutes in total, set `VIDEO_WEBM=off` in
+`env/video-worker.env` and recreate the worker. Delete `/tmp/bench` afterwards.
+
+### 12.6 Smoke test (admin + storefront)
+
+1. **Hero video:** Konten > Beranda > Hero > "Tambah slide" > Media "Video" > upload a 10-20 s
+   MP4. The progress bar runs to 100%, then the badge shows "Diproses" and, within a few minutes and
+   without reloading, "Siap" with a poster. Fill title and "Deskripsi video", Simpan, Terbitkan.
+2. **Product video:** Produk > any published product > Foto > "Tambah video" > upload a short
+   vertical clip (a .mov from an iPhone is a good test). Same "Diproses" to "Siap"; set "Posisi di
+   galeri" to "Paling depan".
+3. **Failure path:** upload a 70 s clip: refused in the browser ("Durasi video maksimal 60 detik.").
+4. **Storefront, phone (or a 390 px window):** the hero autoplays every ~6 s, swipe changes slides,
+   the pause button stops slides and the hero video; the product page shows the poster first, the
+   video plays muted on tap, no sound.
+5. **Storefront, desktop:** arrows and dots work, hover pauses; the feature block shows the desktop
+   image (and on a phone, the "Foto versi HP" when one is set, §13).
+6. **Structured data:** view the product page source: one `"@type":"VideoObject"` next to the
+   `ProductGroup`; optionally Google's Rich Results Test on the URL.
+7. **Logs:** `docker compose logs --tail 50 video-worker cron` show `[videos] ready` lines and no
+   errors; `docker stats --no-stream video-worker` stays under its 768 MB cap while idle.
+
+## 13. Part D: feature block phone image (art direction)
+
+Problem: the feature block's box is full-bleed and 600 px tall at every width. With one wide
+desktop image (prod today: 1560x599), `object-cover` on a 390 px phone cuts a ~390x600 slice from
+the middle and scales it up about 2.6x, so it looks blurry.
+
+- **Admin** (Konten > Beranda > Feature block): an optional "Foto versi HP" (portrait or square;
+  the existing mobile-crop minimum, 750x1000 portrait / 1000x1000 square), uploaded through the same
+  pipeline as the hero's mobile crop (EXIF rotation, metadata stripped, WebP 400/800/1600 plus
+  2400/3200 when the original has the pixels, never upscaled). Stored in the shared `ContentImage`
+  `mobile*` fields: no schema or migration change, and the previous release simply ignores them
+  for this section. The form warns (does not block) when the main image's long edge is under
+  2400 px.
+- **Storefront:** one `<picture>`: below 768 px the phone image, from 768 px the desktop image as a
+  `<source media="(min-width: 768px)">`. Each carries its own srcset with real pixel widths and its
+  own cover `sizes` for the 600 px box (`lib/content/feature-block-picture.ts`). Lazy, fixed box,
+  no layout shift. Without a phone image nothing changes: one `<img>` as before.
+- **Tests:** unit (`feature-block-picture.test.ts`, with and without a phone image, including the
+  1560x599 case; the section component; the admin warning), e2e `home.spec.ts` at 390 and 1280
+  (which file loads, lazy, box stays 600 px).
+- **Owner action after deploy:** upload a "Foto versi HP" for the current feature block (a portrait
+  crop of the same photo, at least 750x1000; ideally 1500x2000 or more) and a wider desktop image
+  (long edge ≥ 2400 px) when available.

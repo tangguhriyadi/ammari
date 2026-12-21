@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { E2E_FEATURE_BLOCK_TITLE, E2E_HOMEPAGE_TITLE, E2E_WHY_AMMARI_HEADING } from "./storefront-fixtures";
+import { addFeatureBlockMobileImage, E2E_FEATURE_MOBILE, removeFeatureBlockMobileImage } from "./helpers/feature-block-db";
 
 // Pixel dimensions of the seeded fixtures (storefront-fixtures.ts). Variants are named by their LONG
 // edge, so a variant's srcset `w` descriptor is its real pixel width, not its file name — e.g. the
@@ -131,4 +132,46 @@ test.describe("/ renders the published homepage", () => {
       await expect(page).toHaveURL(new RegExp(`${href!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
     }
   });
+});
+
+// Part D (docs/plans/hero-carousel-and-product-video.md): the feature block's optional phone image.
+// Without one (the seeded default, tests above) there is a single <img>; with one, phones get it
+// through a <picture> and wide screens keep the desktop image, in the same fixed 600px box.
+test.describe("feature block phone image (art direction)", () => {
+  test.beforeAll(async ({ request }) => {
+    await addFeatureBlockMobileImage(request);
+  });
+  test.afterAll(async ({ request }) => {
+    await removeFeatureBlockMobileImage(request);
+  });
+
+  for (const viewport of [
+    { width: 390, height: 844, expected: "/hero-mobile/", widths: expectedWidths(E2E_FEATURE_MOBILE) },
+    { width: 1280, height: 900, expected: "/feature/", widths: expectedWidths(FEATURE_FIXTURE) },
+  ]) {
+    test(`at ${viewport.width}px the ${viewport.width < 768 ? "phone" : "desktop"} image loads, lazily, without a layout shift`, async ({ page }) => {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto("/");
+      const section = page.locator("section").filter({ has: page.getByRole("heading", { level: 3, name: E2E_FEATURE_BLOCK_TITLE }) });
+      const source = section.locator("picture source");
+      await expect(source).toHaveAttribute("media", "(min-width: 768px)");
+      expect(realWidthDescriptors(await source.getAttribute("srcset"))).toEqual(expectedWidths(FEATURE_FIXTURE));
+      await expect(source).toHaveAttribute("sizes", "max(100vw, 600px)");
+
+      const img = section.locator("picture img");
+      await expect(img).toHaveAttribute("loading", "lazy");
+      expect(realWidthDescriptors(await img.getAttribute("srcset"))).toEqual(expectedWidths(E2E_FEATURE_MOBILE));
+      await expect(img).toHaveAttribute("sizes", "max(100vw, 450px)");
+
+      const box = section.getByTestId("feature-block-image-link");
+      const before = await box.boundingBox();
+      await img.scrollIntoViewIfNeeded();
+      await expect.poll(() => img.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth > 0)).toBe(true);
+      expect(await img.evaluate((element: HTMLImageElement) => element.currentSrc)).toContain(viewport.expected);
+      const after = await box.boundingBox();
+      expect(after?.height).toBe(600);
+      expect(after?.height).toBe(before?.height);
+      expect(after?.width).toBe(before?.width);
+    });
+  }
 });

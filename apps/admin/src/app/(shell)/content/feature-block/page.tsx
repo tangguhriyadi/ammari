@@ -10,8 +10,8 @@ import type { ContentImageFieldValue } from "../_components/content-image-field"
 
 function toFieldValue(image: ContentImage | null): ContentImageFieldValue | null {
   if (!image) return null;
-  // feature_block has no mobile-crop UI, but the shared schema still carries the (always-null,
-  // for this section) mobile* fields — nothing to surface here either way.
+  // The optional "Foto versi HP" is stored in the shared schema's mobile* fields, same as the
+  // hero's mobile crop.
   return {
     storageKey: image.storageKey,
     altText: image.altText,
@@ -19,7 +19,16 @@ function toFieldValue(image: ContentImage | null): ContentImageFieldValue | null
     height: image.height,
     sizes: image.sizes,
     previewUrl: buildContentImagePreviewUrl(image.storageKey),
-    mobile: null,
+    mobile:
+      image.mobileStorageKey && image.mobileWidth && image.mobileHeight
+        ? {
+            storageKey: image.mobileStorageKey,
+            width: image.mobileWidth,
+            height: image.mobileHeight,
+            sizes: image.mobileSizes,
+            previewUrl: buildContentImagePreviewUrl(image.mobileStorageKey),
+          }
+        : null,
   };
 }
 

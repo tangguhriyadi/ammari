@@ -21,9 +21,10 @@ import { WHY_AMMARI_ICON_KEYS } from "@ammari/db/why-ammari";
  * docs/plans/storefront-cms.md gives for homepage tiles/points). `altText` is required here —
  * unlike `product_images.alt_text` (nullable, enforced only at publish time), nothing
  * pre-existing needs this field to stay nullable, so it's just required outright. `mobile*`
- * fields are the hero's OPTIONAL separate mobile crop (unused — always null — for feature_block,
- * which has no mobile-crop UI); the `.refine` below keeps them all-or-nothing so a partial crop
- * (e.g. a storage key with no matching width/height) can never be saved. */
+ * fields are the OPTIONAL separate phone image: the hero's mobile crop, and the feature block's
+ * "Foto versi HP" (docs/plans/hero-carousel-and-product-video.md Part D); the `.refine` below
+ * keeps them all-or-nothing so a partial crop (e.g. a storage key with no matching width/height)
+ * can never be saved. */
 export const contentImageSchema = z
   .object({
     storageKey: z.string().min(1),

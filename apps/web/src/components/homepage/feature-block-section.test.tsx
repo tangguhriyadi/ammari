@@ -79,4 +79,27 @@ describe("FeatureBlockSection image", () => {
     const { container } = render(<FeatureBlockSection block={block({ image: { ...block().image!, sizes: null } })} />);
     expect(container.querySelector("img")!.getAttribute("srcset")).not.toContain("2400");
   });
+
+  test("without a phone image there is no <source>: one image at every width (unchanged)", () => {
+    const { container } = render(<FeatureBlockSection block={block()} />);
+    expect(container.querySelectorAll("picture source")).toHaveLength(0);
+  });
+
+  test("with a phone image: the desktop image is a <source> from md, the phone image is the <img>, each with its own sizes", () => {
+    const image = { ...block().image!, mobileStorageKey: "content/feature-m", mobileWidth: 1200, mobileHeight: 1600, mobileSizes: [400, 800, 1600] };
+    const { container } = render(<FeatureBlockSection block={block({ image })} />);
+    const source = container.querySelector("picture source")!;
+    expect(source.getAttribute("media")).toBe("(min-width: 768px)");
+    expect(source.getAttribute("srcset")).toContain("content/feature/2400.webp 2400w");
+    expect(source.getAttribute("sizes")).toBe("max(100vw, 600px)");
+    const img = container.querySelector("picture img")!;
+    expect(img.getAttribute("src")).toBe("https://cdn.example.test/content/feature-m/1600.webp");
+    expect(img.getAttribute("srcset")).toBe(
+      "https://cdn.example.test/content/feature-m/400.webp 300w, https://cdn.example.test/content/feature-m/800.webp 600w, https://cdn.example.test/content/feature-m/1600.webp 1200w",
+    );
+    expect(img.getAttribute("sizes")).toBe("max(100vw, 450px)");
+    expect(img.getAttribute("loading")).toBe("lazy");
+    expect(img.getAttribute("width")).toBe("1200");
+    expect(img.getAttribute("height")).toBe("1600");
+  });
 });
