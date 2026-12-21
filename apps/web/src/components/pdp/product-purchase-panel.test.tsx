@@ -32,6 +32,7 @@ function product(variants: StorefrontProduct["variants"]): StorefrontProduct {
     allsizeFitNote: null,
     careInstructions: null,
     images: [],
+    videos: [],
     colors,
     variants,
     sizeChart: null,

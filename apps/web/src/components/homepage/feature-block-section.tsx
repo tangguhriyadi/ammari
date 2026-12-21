@@ -1,36 +1,39 @@
 import Link from "next/link";
 import type { ResolvedFeatureBlock } from "@/lib/content/homepage-resolve";
-import { buildContentImageSrcSet, buildCoverSizes, getStoragePublicBaseUrl, storageImageUrl } from "@/lib/storage/public-url";
+import { getStoragePublicBaseUrl } from "@/lib/storage/public-url";
+import { buildFeatureBlockPicture } from "@/lib/content/feature-block-picture";
 import { cn } from "@ammari/ui";
 import { Container } from "@/components/container";
-
-/** The image box is full-bleed (no Container) and a fixed 600px tall at every breakpoint. */
-const IMAGE_HEIGHT_PX = 600;
 
 /** docs/design/storefront.md §5 item 4 — large image, white caption bar: title (Cormorant 22px) +
  * subtitle, underlined "LIHAT" text-link to the linked product. */
 export function FeatureBlockSection({ block }: { block: ResolvedFeatureBlock }) {
   const image = block.image;
-  const base = image ? getStoragePublicBaseUrl() : null;
+  const picture = image ? buildFeatureBlockPicture(getStoragePublicBaseUrl(), image) : null;
   return (
     <section>
       <div className="group/media relative h-[600px] w-full bg-image-bg">
-        {image && base && (
-          // Below the fold, so lazy. The box is a fixed size (absolute fill), so the photo arriving
-          // never shifts layout; width/height just reserve the intrinsic ratio. The photo is as wide
-          // as the viewport, or wider on a phone where `object-cover` scales it up to the 600px height.
-          // eslint-disable-next-line @next/next/no-img-element -- images.unoptimized: next/image would drop the srcset (see next.config.ts)
-          <img
-            src={storageImageUrl(image.storageKey, 1600)}
-            srcSet={buildContentImageSrcSet(base, image.storageKey, { width: image.width, height: image.height, sizes: image.sizes })}
-            sizes={buildCoverSizes(image.width && image.height ? image.width / image.height : null, { value: IMAGE_HEIGHT_PX, unit: "px" })}
-            width={image.width ?? undefined}
-            height={image.height ?? undefined}
-            alt={image.altText}
-            loading="lazy"
-            decoding="async"
-            className={cn("absolute inset-0 size-full object-cover", block.href && "transition-opacity duration-200 motion-reduce:transition-none group-hover/media:opacity-90")}
-          />
+        {image && picture && (
+          // Below the fold, so lazy. The box is a fixed size (absolute fill, 600px tall at every
+          // width), so the photo arriving never shifts layout. One <picture>: below `md` the
+          // optional phone image ("Foto versi HP") instead of a narrow, scaled-up slice of the wide
+          // desktop image; without one, the desktop image at every width as before. Each file's
+          // srcset carries its real pixel widths and its own cover `sizes`
+          // (lib/content/feature-block-picture.ts).
+          <picture>
+            {picture.source && <source media={picture.source.media} srcSet={picture.source.srcSet} sizes={picture.source.sizes} />}
+            <img
+              src={picture.img.src}
+              srcSet={picture.img.srcSet}
+              sizes={picture.img.sizes}
+              width={picture.img.width}
+              height={picture.img.height}
+              alt={image.altText}
+              loading="lazy"
+              decoding="async"
+              className={cn("absolute inset-0 size-full object-cover", block.href && "transition-opacity duration-200 motion-reduce:transition-none group-hover/media:opacity-90")}
+            />
+          </picture>
         )}
         {/* Same `block.href` as the text button below, so the two can't diverge. The button stays the
          * one accessible link: this overlay is out of the tab order and hidden from screen readers. */}
@@ -42,7 +45,7 @@ export function FeatureBlockSection({ block }: { block: ResolvedFeatureBlock }) 
           <p className="text-[15px] text-ink-muted">{block.subtitle}</p>
         </div>
         {block.href && (
-          <Link href={block.href} className="shrink-0 text-sm font-medium tracking-[0.16em] text-ink uppercase underline underline-offset-4">
+          <Link href={block.href} className="shrink-0 text-[13px] font-normal tracking-[0.12em] text-ink uppercase underline underline-offset-4">
             {block.ctaLabel}
           </Link>
         )}

@@ -84,3 +84,23 @@ describe("diffOrphanedContentImageKeys", () => {
     expect(diffOrphanedContentImageKeys(before, { image: null })).toEqual(["content/hero/old"]);
   });
 });
+
+describe("hero carousel slides", () => {
+  const image = (key: string, mobile: string | null = null) => ({ storageKey: key, mobileStorageKey: mobile });
+  const hero = (...keys: string[]) => ({ image: image(keys[0]!), slides: keys.map((key) => ({ media: { kind: "image", image: image(key, `${key}-m`) } })) });
+
+  test("every slide's image (and its mobile crop) counts as in use, not only the legacy slide-1 mirror", () => {
+    expect(extractContentImageKeys(hero("a", "b")).sort()).toEqual(["a", "a-m", "b", "b-m"]);
+  });
+
+  test("replacing slide 1 never deletes an image another slide still shows", () => {
+    // Before: slides [x, y]; after: slides [y] (slide 1 removed): only x's files are orphaned.
+    expect(diffOrphanedContentImageKeys(hero("x", "y"), hero("y")).sort()).toEqual(["x", "x-m"]);
+    // Image y moved from slide 2 to slide 1 while x stays as slide 2: nothing is orphaned.
+    expect(diffOrphanedContentImageKeys(hero("x", "y"), hero("y", "x"))).toEqual([]);
+  });
+
+  test("video slides and junk entries contribute no keys", () => {
+    expect(extractContentImageKeys({ slides: [{ media: { kind: "video", videoId: "v" } }, null, "x"] })).toEqual([]);
+  });
+});

@@ -71,16 +71,95 @@ describe("buildHomepageView", () => {
     const withProduct = buildHomepageView(
       sections({ hero: { content: { headline: "x", eyebrow: "x", ctaLabel: "x", ctaTarget: { type: "product", productId: "p1", fabricColorId: null }, image: null } } }),
     );
-    expect(withProduct.hero?.ctaTarget).toEqual({ type: "product", ref: { productId: "p1", fabricColorId: null } });
+    expect(withProduct.hero?.slides[0]?.ctaTarget).toEqual({ type: "product", ref: { productId: "p1", fabricColorId: null } });
 
     const malformed = buildHomepageView(
       sections({ hero: { content: { headline: "x", eyebrow: "x", ctaLabel: "x", ctaTarget: { type: "product" }, image: null } } }),
     );
-    expect(malformed.hero?.ctaTarget).toEqual({ type: "anchor" });
+    expect(malformed.hero?.slides[0]?.ctaTarget).toEqual({ type: "anchor" });
   });
 
   test("completely malformed content (wrong type) never throws — treated as empty", () => {
     expect(() => buildHomepageView(sections({ hero: { content: "not an object" as never } }))).not.toThrow();
     expect(buildHomepageView(sections({ hero: { content: "not an object" as never } })).hero).toBeNull();
+  });
+});
+
+describe("hero carousel slides", () => {
+  const slide = (overrides: Record<string, unknown> = {}) => ({
+    id: "s1",
+    isActive: true,
+    media: null,
+    eyebrow: "",
+    title: "Judul",
+    subtitle: "Sub",
+    ctaLabel: "Lihat",
+    ctaTarget: { type: "anchor" },
+    textTone: "light",
+    textPosition: "center",
+    ...overrides,
+  });
+
+  test("reads active slides in order, skipping inactive ones", () => {
+    const view = buildHomepageView(
+      sections({ hero: { content: { headline: "legacy", slides: [slide({ id: "a" }), slide({ id: "b", isActive: false }), slide({ id: "d" })] } } }),
+    );
+    expect(view.hero?.slides.map((item) => item.id)).toEqual(["a", "d"]);
+    expect(view.hero?.slides[0]).toMatchObject({ textTone: "light", textPosition: "center", subtitle: "Sub" });
+  });
+
+  test("slides after the first may have no text: an all-empty one keeps its media and button, one with nothing at all is skipped", () => {
+    const empty = { eyebrow: "", title: "", subtitle: "", ctaLabel: "" };
+    const image = { storageKey: "content/x", altText: "Foto", width: 10, height: 10, mobileStorageKey: null, mobileWidth: null, mobileHeight: null };
+    const view = buildHomepageView(
+      sections({
+        hero: {
+          content: {
+            slides: [
+              slide({ id: "a" }),
+              slide({ id: "textless-image", ...empty, media: { kind: "image", image } }),
+              slide({ id: "button-only", ...empty, ctaLabel: "Lihat" }),
+              slide({ id: "nothing", ...empty }),
+            ],
+          },
+        },
+      }),
+    );
+    expect(view.hero?.slides.map((item) => item.id)).toEqual(["a", "textless-image", "button-only"]);
+    expect(view.hero?.slides[1]).toMatchObject({ eyebrow: "", title: "", subtitle: "", ctaLabel: "" });
+  });
+
+  test("the first slide shown always has a headline (stored JSON without one drops it)", () => {
+    const view = buildHomepageView(sections({ hero: { content: { slides: [slide({ id: "a", title: "" }), slide({ id: "b" })] } } }));
+    expect(view.hero?.slides.map((item) => item.id)).toEqual(["b"]);
+  });
+
+  test("text colour maps black/white, and anything else (or nothing) is default", () => {
+    const colors = (values: unknown[]) =>
+      buildHomepageView(sections({ hero: { content: { slides: values.map((textColor, n) => slide({ id: `c${n}`, ...(textColor === undefined ? {} : { textColor }) })) } } })).hero?.slides.map((item) => item.textColor);
+    expect(colors(["white", "black", "default", "red", undefined])).toEqual(["white", "black", "default", "default", "default"]);
+  });
+
+  test("an unsafe path target falls back to the page anchor", () => {
+    for (const path of ["//evil.example", "/\\evil.example", "https://evil.example", "javascript:alert(1)"]) {
+      const view = buildHomepageView(sections({ hero: { content: { slides: [slide({ ctaTarget: { type: "path", path } })] } } }));
+      expect(view.hero?.slides[0]?.ctaTarget).toEqual({ type: "anchor" });
+    }
+    const ok = buildHomepageView(sections({ hero: { content: { slides: [slide({ ctaTarget: { type: "path", path: "/products/cyra?color=x" } })] } } }));
+    expect(ok.hero?.slides[0]?.ctaTarget).toEqual({ type: "path", path: "/products/cyra?color=x" });
+  });
+
+  test("a video slide keeps its video id; a hero whose slides are all inactive is not rendered", () => {
+    const view = buildHomepageView(
+      sections({ hero: { content: { slides: [slide({ media: { kind: "video", videoId: "v1", altText: "Model" } })] } } }),
+    );
+    expect(view.hero?.slides[0]).toMatchObject({ video: { videoId: "v1", altText: "Model" }, image: null });
+    expect(buildHomepageView(sections({ hero: { content: { slides: [slide({ isActive: false })] } } })).hero).toBeNull();
+  });
+
+  test("a pre-carousel hero (no slides key) renders as one slide, as it looked", () => {
+    const view = buildHomepageView(sections({}));
+    expect(view.hero?.slides).toHaveLength(1);
+    expect(view.hero?.slides[0]).toMatchObject({ title: "Graceful in every thread", eyebrow: "Koleksi", textTone: "dark", textPosition: "left" });
   });
 });

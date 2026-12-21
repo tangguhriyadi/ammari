@@ -17,6 +17,9 @@
 # §9: due connection events, token refresh, the webhook inbox and the order reconciliation poll; and the
 # stock push's retry drain, docs/plans/tiktok-stock-sync.md S2). While TikTok is not configured (503) it is
 # retried hourly, not every tick.
+# Every 60 seconds, in a loop of its own: POST http://video-worker:3000/api/internal/videos/process
+# (the video transcode queue, docs/plans/hero-carousel-and-product-video.md §3.3), straight at the
+# video worker (the admin image run with VIDEO_WORKER=on). Logged only when it did something or failed.
 # All straight at the web
 # container over the internal Docker network (`web` is the dev service name and prod's floating
 # alias for the active slot, deploy-prod/remote-deploy.sh point_web_alias), never through Caddy,
@@ -71,6 +74,13 @@ TIKTOK_SYNC_MAX_TIME=240
 TIKTOK_SYNC_ALERT_AFTER=3
 TIKTOK_SYNC_NOT_CONFIGURED_RETRY=3600
 
+# Video transcode queue (plan §3.3). A run handles every waiting video, up to 8 minutes; the worker
+# keeps running a job after curl gives up, under its own advisory lock, so the next call just skips.
+VIDEO_TARGET="http://video-worker:3000"
+VIDEO_EVERY=60
+VIDEO_MAX_TIME=540
+VIDEO_ALERT_AFTER=10
+
 log() {
   echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') cron: $*"
 }
@@ -113,6 +123,38 @@ call() {
   esac
   return 1
 }
+
+# The video queue loop (a background subshell, so a slow transcode never delays the sweep). Quiet on
+# an idle answer; a failure every minute for 10 minutes logs an ALERT on each further one.
+video_loop() {
+  failures=0
+  pause 45
+  while :; do
+    body="$(curl -sS -X POST -H "@$HEADER_FILE" --max-time "$VIDEO_MAX_TIME" -w '\n%{http_code}' "$VIDEO_TARGET/api/internal/videos/process" 2>&1)"
+    code="$(printf '%s' "$body" | tail -n 1)"
+    answer="$(printf '%s' "$body" | sed '$d' | tr '\n' ' ' | cut -c 1-500)"
+    case "$code" in
+      2??)
+        failures=0
+        case "$answer" in
+          *'"processed":0,'*'"reaped":0'*|*'"skipped"'*) ;;
+          *) log "/api/internal/videos/process -> $code $answer" ;;
+        esac
+        ;;
+      *)
+        failures=$((failures + 1))
+        log "ERROR /api/internal/videos/process -> ${code:-no answer} $answer (is the video-worker service running, with INTERNAL_CRON_SECRET in env/video-worker.env?)"
+        if [ "$failures" -ge "$VIDEO_ALERT_AFTER" ]; then
+          log "ALERT: the video queue has failed $failures times in a row; uploaded videos stay in processing"
+        fi
+        ;;
+    esac
+    pause "$VIDEO_EVERY"
+  done
+}
+video_loop &
+VIDEO_LOOP_PID=$!
+trap 'log "stopping"; kill "$VIDEO_LOOP_PID" 2>/dev/null; exit 0' TERM INT
 
 # Let the web container finish starting after a deploy.
 pause 30

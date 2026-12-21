@@ -30,6 +30,7 @@ function baseProduct(overrides: Partial<StorefrontProduct> = {}): StorefrontProd
     allsizeFitNote: null,
     careInstructions: "Cuci dengan air dingin",
     images: [],
+    videos: [],
     colors: [],
     variants: [],
     sizeChart: null,
@@ -345,5 +346,59 @@ describe("size preselection", () => {
   test("an all_size product never gets a size", () => {
     const view = buildProductView(baseProduct({ colors, sizeMode: "all_size", variants: [{ sku: "A", fabricColorId: "beige", size: "ALLSIZE", available: true }] }));
     expect(resolveInitialSelection(view, null).size).toBeNull();
+  });
+});
+
+describe("product videos in the gallery (docs/plans/hero-carousel-and-product-video.md §5)", () => {
+  const image = (id: string, fabricColorId: string | null, sortOrder: number): StorefrontProduct["images"][number] => ({
+    id,
+    storageKey: `key/${id}`,
+    fabricColorId,
+    altText: null,
+    sortOrder,
+    width: 800,
+    height: 1200,
+  });
+  const video = (id: string, position: number): StorefrontProduct["videos"][number] => ({
+    id,
+    storageKey: `videos/${id}`,
+    renditions: [{ file: "720.mp4", mime: "video/mp4", width: 720, height: 1280, bytes: 100 }],
+    posterStorageKey: `videos/${id}/poster-a`,
+    posterWidth: 1080,
+    posterHeight: 1920,
+    durationMs: 9000,
+    width: 1080,
+    height: 1920,
+    position,
+    uploadedAt: "2026-12-21T03:00:00.000Z",
+  });
+  const colors = [{ id: "navy", name: "Navy", hex: null }];
+
+  test("videos sit among the general photos by position (clamped), before the colour groups; the poster stands in as the image", () => {
+    const view = buildProductView(
+      baseProduct({
+        colors,
+        images: [image("g1", null, 0), image("g2", null, 1), image("n1", "navy", 0)],
+        videos: [video("first", 0), video("middle", 1), video("late", 9)],
+      }),
+    );
+    const gallery = buildProductGallery(view);
+    expect(gallery.images.map((item) => [item.id, Boolean(item.video)])).toEqual([
+      ["video-first", true],
+      ["g1", false],
+      ["video-middle", true],
+      ["g2", false],
+      ["video-late", true],
+      ["n1", false],
+    ]);
+    expect(gallery.colorStartIndex).toEqual({ navy: 5 });
+    expect(gallery.images[0]).toMatchObject({ storageKey: "videos/first/poster-a", width: 1080, height: 1920, altText: "Video Gamis Flowy Straight 1", colorId: null });
+    expect(gallery.images[0]?.video).toEqual({ storageKey: "videos/first", renditions: [{ file: "720.mp4", mime: "video/mp4", width: 720, height: 1280 }], durationMs: 9000 });
+  });
+
+  test("a product with videos but no photos still has a gallery; the primary (OG) image stays a photo", () => {
+    const view = buildProductView(baseProduct({ colors, images: [image("n1", "navy", 0)], videos: [video("only", 0)] }));
+    expect(buildProductGallery(view).images.map((item) => item.id)).toEqual(["video-only", "n1"]);
+    expect(getPrimaryImage(view)?.id).toBe("n1");
   });
 });

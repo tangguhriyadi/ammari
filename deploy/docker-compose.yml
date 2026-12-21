@@ -58,6 +58,42 @@ services:
     networks:
       - internal
 
+  # The video transcode worker (docs/plans/hero-carousel-and-product-video.md §3.4): the SAME admin
+  # image (its own env, see below), run as its own service so ffmpeg never competes with the admin server for
+  # memory. Not routed by Caddy: only the cron service (every minute) and the admin container
+  # (right after an upload, VIDEO_WORKER_URL in env/admin.env) call it, on the internal network.
+  video-worker:
+    image: ghcr.io/tangguhriyadi/ammari-admin:${ADMIN_IMAGE_TAG}
+    restart: unless-stopped
+    logging: *default-logging
+    # Hardening (plan §3.4): it parses untrusted uploaded media, so it gets only what the job needs.
+    # Its own env file (env/video-worker.env: a database role limited to media_videos + products
+    # (id, slug), the two buckets, the cron secret; no auth, payment, email or TikTok secrets), the
+    # image's non-root user, a read-only root filesystem, no capabilities, no privilege escalation, a
+    # process cap. Writable: /tmp (small tmpfs) and the job's scratch volume (disk, not tmpfs: a
+    # tmpfs would count the up-to-300 MB source against the memory cap below).
+    user: "1001:1001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /app/apps/admin/.next/cache:size=16m,uid=1001,gid=1001,mode=0700
+    volumes:
+      - video_scratch:/scratch
+    mem_limit: 768m
+    env_file:
+      - ./env/video-worker.env
+    environment:
+      VIDEO_WORKER: "on"
+      VIDEO_SCRATCH_DIR: /scratch
+      NODE_OPTIONS: --max-old-space-size=256
+    networks:
+      - internal
+
   web:
     image: ghcr.io/tangguhriyadi/ammari-web:${WEB_IMAGE_TAG}
     restart: unless-stopped
@@ -87,6 +123,7 @@ services:
       - internal
     depends_on:
       - web
+      - video-worker
 
 networks:
   internal:
@@ -95,3 +132,4 @@ networks:
 volumes:
   caddy_data:
   caddy_config:
+  video_scratch:

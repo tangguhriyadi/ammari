@@ -58,7 +58,7 @@ export function TrackingTimeline({ events, awaitingDelivery }: { events: readonl
               />
             </div>
             <div className={`flex min-w-0 flex-1 flex-col gap-0.5 ${last ? "" : "pb-5"}`}>
-              <p className={`text-[15px] leading-6 text-ink ${current ? "font-medium" : ""}`}>
+              <p className={`text-[15px] leading-6 text-ink ${current ? "font-bold" : ""}`}>
                 {entry.label}
                 {current && <span className="sr-only"> (terbaru)</span>}
               </p>

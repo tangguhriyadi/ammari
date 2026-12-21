@@ -197,3 +197,25 @@ test.describe("/products/[slug]", () => {
     expect(states).toEqual(["removed", "open", "removed"]);
   });
 });
+
+// "Lengkapi koleksimu" reuses the homepage's product grid, so a tile is exactly as wide there.
+for (const viewport of [
+  { width: 390, height: 844 },
+  { width: 1280, height: 900 },
+]) {
+  test.describe(`related tiles at ${viewport.width}px`, () => {
+    test.use({ viewport });
+
+    test("a 'Lengkapi koleksimu' tile is as wide as a homepage grid tile", async ({ page }) => {
+      await page.goto("/");
+      const homeTile = page.locator("#koleksi [data-testid=product-tile-grid] > a").first();
+      await expect(homeTile).toBeVisible();
+      const homeWidth = (await homeTile.boundingBox())!.width;
+
+      await page.goto(`/products/${E2E_PRODUCT_SLUG}`);
+      const relatedTile = page.locator("section", { has: page.getByRole("heading", { name: "Lengkapi koleksimu" }) }).locator("[data-testid=product-tile-grid] > a").first();
+      await expect(relatedTile).toBeVisible();
+      expect(Math.abs((await relatedTile.boundingBox())!.width - homeWidth)).toBeLessThan(1);
+    });
+  });
+}

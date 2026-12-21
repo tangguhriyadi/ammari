@@ -85,7 +85,7 @@ function ClaimLayout({
       <h1 className="font-serif text-2xl font-light text-brand">{title}</h1>
       <p className="max-w-sm text-[15px] text-neutral-700">{message}</p>
       {accountLink && (
-        <a href="/account" className="text-[15px] font-medium text-brand underline">
+        <a href="/account" className="text-[15px] font-normal text-brand underline">
           Lihat akun saya
         </a>
       )}

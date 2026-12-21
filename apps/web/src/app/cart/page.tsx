@@ -87,7 +87,7 @@ export default async function CartPage() {
               <dl className="flex flex-col gap-3 text-[15px] text-ink">
                 <div className="flex items-center justify-between gap-4">
                   <dt>Subtotal</dt>
-                  <dd className="font-medium" data-testid="cart-subtotal">
+                  <dd className="font-normal" data-testid="cart-subtotal">
                     <CartSubtotal fallback={cart.subtotal} />
                   </dd>
                 </div>
@@ -120,7 +120,7 @@ export default async function CartPage() {
               )}
               <Link
                 href={COLLECTION_HREF}
-                className="mx-auto flex min-h-11 items-center text-sm font-medium tracking-[0.18em] text-ink uppercase underline underline-offset-4"
+                className="mx-auto flex min-h-11 items-center text-[13px] font-normal tracking-[0.12em] text-ink uppercase underline underline-offset-4"
               >
                 Lanjut belanja
               </Link>

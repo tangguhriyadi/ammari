@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Menu, X } from "lucide-react";
 import { Curtain } from "./curtain";
+import { useReportMenuOpen } from "./header-shell";
 
 const LINKS: { href: string; label: string }[] = [
   { href: "/#koleksi", label: "Koleksi" },
@@ -24,6 +25,10 @@ export function MobileNav() {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const buttonRef = useRef<HTMLButtonElement>(null);
+  // The header stays solid while the panel is on screen, including its roll-up, so the dark links
+  // never sit on a transparent header.
+  const [panelShown, setPanelShown] = useState(false);
+  useReportMenuOpen(open || panelShown);
 
   // Close on navigation (back/forward, or any link outside the menu). Adjusted during render
   // rather than in an effect, so the closing render is the same one that sees the new route.
@@ -60,6 +65,7 @@ export function MobileNav() {
       </button>
       <Curtain
         open={open}
+        onShownChange={setPanelShown}
         id={panelId}
         className="absolute inset-x-0 top-14 z-40 border-b border-line bg-bg shadow-sm"
         contentClassName="px-4 py-4"
@@ -70,7 +76,7 @@ export function MobileNav() {
               key={link.href}
               href={link.href}
               onClick={() => setOpen(false)}
-              className="flex min-h-11 items-center text-[15px] font-medium tracking-[0.04em] text-ink"
+              className="flex min-h-11 items-center text-[13px] font-normal tracking-[0.12em] text-ink uppercase"
             >
               {link.label}
             </Link>

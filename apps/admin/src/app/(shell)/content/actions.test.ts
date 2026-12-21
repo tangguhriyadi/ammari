@@ -38,10 +38,19 @@ function sessionWithPermissions(permissionKeys: string[]) {
   };
 }
 
-const VALID_HERO = {
-  isVisible: true,
-  content: { eyebrow: "", headline: "Headline", ctaLabel: "Lihat", ctaTarget: { type: "anchor" as const }, image: null },
+const VALID_SLIDE = {
+  id: "22222222-2222-4222-8222-222222222222",
+  isActive: true,
+  media: null,
+  eyebrow: "",
+  title: "Headline",
+  subtitle: "",
+  ctaLabel: "Lihat",
+  ctaTarget: { type: "anchor" as const },
+  textTone: "dark" as const,
+  textPosition: "left" as const,
 };
+const VALID_HERO = { isVisible: true, content: { slides: [VALID_SLIDE] } };
 const VALID_PRODUCT_GRID = { isVisible: true, content: { title: "Grid", tiles: [] } };
 const VALID_FEATURE_BLOCK = {
   isVisible: true,
@@ -134,9 +143,9 @@ describe("createHomepagePreviewLinkAction", () => {
 });
 
 describe("homepage content action validation (shape only — never reaches the DB)", () => {
-  test("saveHeroDraftAction rejects a blank headline", async () => {
+  test("saveHeroDraftAction rejects a blank slide title", async () => {
     getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions(["content.manage"]));
-    const result = await saveHeroDraftAction({ ...VALID_HERO, content: { ...VALID_HERO.content, headline: "   " } });
+    const result = await saveHeroDraftAction({ ...VALID_HERO, content: { slides: [{ ...VALID_SLIDE, title: "   " }] } });
     expect(result.ok).toBe(false);
   });
 
@@ -144,8 +153,23 @@ describe("homepage content action validation (shape only — never reaches the D
     getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions(["content.manage"]));
     const result = await saveHeroDraftAction({
       ...VALID_HERO,
-      content: { ...VALID_HERO.content, ctaTarget: { type: "product" as const, productId: "", fabricColorId: null } },
+      content: { slides: [{ ...VALID_SLIDE, ctaTarget: { type: "product" as const, productId: "", fabricColorId: null } }] },
     });
+    expect(result.ok).toBe(false);
+  });
+
+  test("saveHeroDraftAction rejects an external link as a slide button target", async () => {
+    getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions(["content.manage"]));
+    const result = await saveHeroDraftAction({
+      ...VALID_HERO,
+      content: { slides: [{ ...VALID_SLIDE, ctaTarget: { type: "path" as const, path: "//evil.example/x" } }] },
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  test("saveHeroDraftAction rejects a carousel with no active slide", async () => {
+    getStaffSessionMock.mockResolvedValueOnce(sessionWithPermissions(["content.manage"]));
+    const result = await saveHeroDraftAction({ ...VALID_HERO, content: { slides: [{ ...VALID_SLIDE, isActive: false }] } });
     expect(result.ok).toBe(false);
   });
 

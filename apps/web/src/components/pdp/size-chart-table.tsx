@@ -19,7 +19,7 @@ export function SizeChartTable({ rows }: { rows: StorefrontSizeChartRow[] }) {
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {/* Landing target of the PDP's "Panduan ukuran" link (accordions.tsx scrolls and focuses here). */}
-      <h3 id={SIZE_CHART_HEADING_ID} tabIndex={-1} className="scroll-mt-20 text-[15px] font-medium text-ink outline-none">
+      <h3 id={SIZE_CHART_HEADING_ID} tabIndex={-1} className="scroll-mt-20 text-[15px] font-normal text-ink outline-none">
         Panduan ukuran
       </h3>
       {/* Focusable so keyboard users can scroll it too (a scrollable region with no focusable
@@ -45,19 +45,19 @@ function SizeChartTableBody({ rows }: { rows: StorefrontSizeChartRow[] }) {
     <table className="w-full min-w-[480px] border-collapse text-left text-[15px]">
       <thead>
         <tr className="border-b border-line-strong text-ink-muted">
-          <th scope="col" className={`${STICKY_CELL} font-medium`}>
+          <th scope="col" className={`${STICKY_CELL} font-bold`}>
             Ukuran
           </th>
-          <th scope="col" className="py-2 pr-4 pl-4 font-medium">Lingkar dada</th>
-          <th scope="col" className="py-2 pr-4 font-medium">Panjang gamis</th>
-          <th scope="col" className="py-2 pr-4 font-medium">Panjang lengan</th>
-          <th scope="col" className="py-2 font-medium">Rekomendasi tinggi badan</th>
+          <th scope="col" className="py-2 pr-4 pl-4 font-bold">Lingkar dada</th>
+          <th scope="col" className="py-2 pr-4 font-bold">Panjang gamis</th>
+          <th scope="col" className="py-2 pr-4 font-bold">Panjang lengan</th>
+          <th scope="col" className="py-2 font-bold">Rekomendasi tinggi badan</th>
         </tr>
       </thead>
       <tbody>
         {rows.map((row) => (
           <tr key={row.size} className="border-b border-line">
-            <th scope="row" className={`${STICKY_CELL} font-medium text-ink`}>
+            <th scope="row" className={`${STICKY_CELL} font-bold text-ink`}>
               {row.size}
             </th>
             <td className="py-2 pr-4 pl-4 text-ink-soft">{row.bustCm} cm</td>

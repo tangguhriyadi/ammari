@@ -15,10 +15,22 @@
  * orphan for a later sweep, never delete something still in use. */
 export function extractContentImageKeys(content: unknown): string[] {
   if (!content || typeof content !== "object") return [];
-  const image = (content as Record<string, unknown>).image;
+  const record = content as Record<string, unknown>;
+  const keys = new Set<string>(imageKeys(record.image));
+  // Hero carousel slides (docs/plans/hero-carousel-and-product-video.md §2.1): every slide's image
+  // is "in use" too, not only the legacy `image` mirror of slide 1.
+  if (Array.isArray(record.slides)) {
+    for (const slide of record.slides) {
+      const media = (slide as { media?: { kind?: unknown; image?: unknown } } | null)?.media;
+      if (media?.kind === "image") for (const key of imageKeys(media.image)) keys.add(key);
+    }
+  }
+  return [...keys];
+}
+
+function imageKeys(image: unknown): string[] {
   if (!image || typeof image !== "object") return [];
   const record = image as Record<string, unknown>;
-
   const keys: string[] = [];
   if (typeof record.storageKey === "string" && record.storageKey.length > 0) keys.push(record.storageKey);
   if (typeof record.mobileStorageKey === "string" && record.mobileStorageKey.length > 0) keys.push(record.mobileStorageKey);

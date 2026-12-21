@@ -3,10 +3,13 @@ import { unstable_cache } from "next/cache";
 import {
   getPublishedHeroOgImage,
   getPublishedHomepageContent,
+  getReadyVideosByIds,
   getStorefrontProductTiles,
+  type StorefrontVideo,
   type StorefrontProductTileRef,
 } from "@ammari/db/storefront";
 import type { CachedProductTile } from "./storefront-price";
+import type { ReadyHeroVideos } from "./homepage-resolve";
 
 // `/` (app/page.tsx) is `dynamic = "force-dynamic"` — Next never attempts to prerender it at
 // `next build` (where the DB is unreachable, see apps/web/Dockerfile), so there is no stale
@@ -50,3 +53,27 @@ export const getCachedPublishedHeroOgImage = unstable_cache(
   ["storefront-hero-og-image"],
   { tags: [HOMEPAGE_CACHE_TAG], revalidate: HOMEPAGE_CACHE_REVALIDATE_SECONDS },
 );
+
+/** Ready hero videos by id (docs/plans/hero-carousel-and-product-video.md §4). Same tag as the
+ * rest of the homepage: the admin revalidates it when a hero video becomes ready. */
+export const getCachedReadyHeroVideos = unstable_cache(
+  (ids: string[]): Promise<StorefrontVideo[]> => getReadyVideosByIds(ids),
+  ["storefront-homepage-hero-videos"],
+  { tags: [HOMEPAGE_CACHE_TAG], revalidate: HOMEPAGE_CACHE_REVALIDATE_SECONDS },
+);
+
+/** The map `resolveHomepageView` takes. */
+export function readyHeroVideoMap(videos: readonly StorefrontVideo[]): ReadyHeroVideos {
+  return new Map(
+    videos.map((video) => [
+      video.id,
+      {
+        storageKey: video.storageKey,
+        renditions: video.renditions.map(({ file, mime, width, height }) => ({ file, mime, width, height })),
+        posterStorageKey: video.posterStorageKey,
+        posterWidth: video.posterWidth,
+        posterHeight: video.posterHeight,
+      },
+    ]),
+  );
+}

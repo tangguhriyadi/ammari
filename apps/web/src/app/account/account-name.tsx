@@ -45,7 +45,7 @@ export function AccountName({ name, isPlaceholder }: { name: string; isPlacehold
   if (!editing) {
     return (
       <div className="flex items-center justify-between gap-3">
-        <p className={isPlaceholder && !saved ? "text-base text-ink-muted" : "text-base font-medium text-neutral-900"} data-testid="account-name">
+        <p className={isPlaceholder && !saved ? "text-base text-ink-muted" : "text-base font-normal text-neutral-900"} data-testid="account-name">
           {shown}
         </p>
         <button
@@ -55,7 +55,7 @@ export function AccountName({ name, isPlaceholder }: { name: string; isPlacehold
             setShowError(false);
             setEditing(true);
           }}
-          className="inline-flex min-h-[44px] items-center text-[15px] font-medium text-brand underline underline-offset-4"
+          className="inline-flex min-h-[44px] items-center text-[15px] font-normal text-brand underline underline-offset-4"
         >
           {isPlaceholder && !saved ? "Isi nama" : "Ubah nama"}
         </button>

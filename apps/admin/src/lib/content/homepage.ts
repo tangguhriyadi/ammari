@@ -1,15 +1,19 @@
 import "server-only";
-import { and, eq } from "drizzle-orm";
-import { fabricColors, productVariants, products, storefrontHomepageSections, type HomepageSectionKey } from "@ammari/db/schema";
+import { randomUUID } from "node:crypto";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { fabricColors, mediaVideos, productVariants, products, storefrontHomepageSections, type HomepageSectionKey } from "@ammari/db/schema";
+import { deleteUnreferencedHeroVideos } from "@/lib/videos/queries";
 import { ActionError } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { buildHeroOgImageKey } from "@ammari/db/storefront-settings";
 import { cleanupOrphanedContentImages } from "./content-image-queries";
 import { generateHeroOgImage, heroImageStorageKeyOf } from "./hero-og-image";
 import { diffOrphanedContentImageKeys } from "./content-image-diff";
+import { buildLegacyHeroMirror, heroSlideFromLegacy, heroVideoIds } from "./homepage-schemas";
 import type {
   FeatureBlockContent,
   HeroContent,
+  LegacyHeroContent,
   HomepageProductRef,
   ProductGridContent,
   WhyAmmariContent,
@@ -207,21 +211,50 @@ export async function setHomepageSectionDraftVisibility(
 // does the business-rule checks a Zod schema can't express, i.e. "does this product/color
 // reference still resolve to something publishable").
 
+/** Saves the hero carousel draft. Accepts the slide shape (the editor) or a legacy single hero
+ * (older callers/tests), which becomes one slide. Stored as `{ ...legacy mirror, slides }`: the
+ * legacy keys keep the previous release, the OG image and orphan cleanup working
+ * (docs/plans/hero-carousel-and-product-video.md §2.1). Every product reference must be
+ * publishable and every video must be a hero video that has not failed. */
 export async function saveHeroDraft(
-  input: SaveSectionInput<HeroContent>,
+  input: SaveSectionInput<HeroContent | LegacyHeroContent>,
   actorStaffUserId: string | null,
   db: Database = defaultDb,
 ): Promise<void> {
+  const slides = "slides" in input.content ? input.content.slides : [heroSlideFromLegacy(input.content, randomUUID())];
+  const content = { ...buildLegacyHeroMirror(slides), slides };
   const orphanedKeys = await db.transaction(async (tx) => {
-    if (input.content.ctaTarget.type === "product") {
-      await assertProductRefIsPublishable(
-        { productId: input.content.ctaTarget.productId, fabricColorId: input.content.ctaTarget.fabricColorId },
-        tx,
-      );
+    // Serializes with the hero video cleanup (deleteUnreferencedHeroVideos takes the same row lock
+    // first): a video validated below cannot be deleted before this save commits its reference.
+    await tx.execute(sql`select id from storefront_homepage_sections where key = 'hero' for update`);
+    for (const slide of slides) {
+      if (slide.ctaTarget.type === "product") {
+        await assertProductRefIsPublishable({ productId: slide.ctaTarget.productId, fabricColorId: slide.ctaTarget.fabricColorId }, tx);
+      }
     }
-    return writeSectionDraft("hero", input, actorStaffUserId, tx);
+    const videoIds = heroVideoIds(content);
+    if (videoIds.length > 0) {
+      const found = await tx
+        .select({ id: mediaVideos.id, ownerKind: mediaVideos.ownerKind, status: mediaVideos.status })
+        .from(mediaVideos)
+        .where(inArray(mediaVideos.id, videoIds));
+      const usable = new Set(found.filter((video) => video.ownerKind === "hero" && video.status !== "failed").map((video) => video.id));
+      if (videoIds.some((id) => !usable.has(id))) throw new ActionError("Salah satu video slide gagal diproses atau sudah dihapus. Ganti videonya.");
+    }
+    return writeSectionDraft("hero", { isVisible: input.isVisible, content }, actorStaffUserId, tx);
   });
   await cleanupOrphanedContentImages(orphanedKeys);
+  await cleanupHeroVideos(actorStaffUserId, db);
+}
+
+/** Deletes hero videos neither the hero draft nor the published hero references any more. Never
+ * fails the save/publish that triggered it. */
+async function cleanupHeroVideos(actorStaffUserId: string | null, db: Database): Promise<void> {
+  try {
+    await deleteUnreferencedHeroVideos(actorStaffUserId, db);
+  } catch (error) {
+    console.warn("[videos] hero video cleanup failed", { error: error instanceof Error ? error.message : String(error) });
+  }
 }
 
 export async function saveProductGridDraft(
@@ -308,6 +341,7 @@ export async function publishHomepageSections(actorStaffUserId: string | null, d
     return orphaned;
   });
   await cleanupOrphanedContentImages(orphanedKeys);
+  await cleanupHeroVideos(actorStaffUserId, db);
 }
 
 interface PreparedHeroOgImage {

@@ -119,6 +119,17 @@ if [ ! -e env/cron.env ]; then
   echo "==> env/cron.env missing: creating it empty (the cron service idles until INTERNAL_CRON_SECRET is set)"
   (umask 077 && : > env/cron.env)
 fi
+# The video worker's own env file (docker-compose.yml `video-worker`,
+# docs/plans/hero-carousel-and-product-video.md §7): never admin.env, see the plan for its
+# variables. Same reasoning as env/cron.env above: created empty (owner-only) if missing so the
+# project still loads; the worker then fails its health check and uploaded videos wait in
+# "Diproses" until the owner fills it in. Never overwrites an existing file.
+if [ ! -e env/video-worker.env ]; then
+  echo "==> WARNING: env/video-worker.env missing: creating it empty; the video worker cannot run until it is filled in (plan §7)" >&2
+  (umask 077 && : > env/video-worker.env)
+elif ! grep -q '^DATABASE_URL=.' env/video-worker.env; then
+  echo "==> WARNING: env/video-worker.env has no DATABASE_URL; the video worker cannot run until it is filled in (plan §7)" >&2
+fi
 
 echo "==> Verifying images exist before touching anything (sha=$TARGET_SHA)"
 missing=0
@@ -541,6 +552,19 @@ process_app() {
 # once; peak is 3 app containers (the other app's single slot + this app's old+new), never 4.
 process_app admin
 process_app web
+
+# The video worker (docker-compose.yml `video-worker`, docs/plans/hero-carousel-and-product-video.md
+# §3.4) runs the admin image at the SHA just deployed. Not blue-green (it serves no traffic); a
+# recreate only interrupts a transcode in progress, which the job retries. Failing to start it only
+# warns: uploads then wait in "Diproses" until the next deploy or a manual `up -d video-worker`.
+echo "==> (re)starting the video worker at $TARGET_SHA"
+tmp_env=".env.tmp.$$"
+if [ -f .env ]; then grep -v "^VIDEO_WORKER_IMAGE_TAG=" .env > "$tmp_env" || true; else : > "$tmp_env"; fi
+echo "VIDEO_WORKER_IMAGE_TAG=${TARGET_SHA}" >> "$tmp_env"
+mv "$tmp_env" .env
+if ! docker compose up -d --no-deps video-worker; then
+  echo "==> WARNING: the video worker did not start; uploaded videos stay in processing until it runs" >&2
+fi
 
 # The internal cron service (docker-compose.yml `cron`): started or recreated after the web flip,
 # so its first call reaches the new slot through the `web` alias, and so a changed cron/cron.sh

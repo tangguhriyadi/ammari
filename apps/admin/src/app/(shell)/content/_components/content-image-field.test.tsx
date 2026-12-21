@@ -77,3 +77,34 @@ describe("ContentImageField: edits made while an upload is running are kept", ()
     expect(latest).toEqual({ ...crop("first"), altText: "", mobile: null });
   });
 });
+
+describe("feature block: phone image copy and the low-resolution warning", () => {
+  const value = (width: number, height: number): ContentImageFieldValue => ({ ...crop("feature"), width, height, altText: "Gamis", mobile: null });
+  const field = (initial: ContentImageFieldValue) => (
+    <ContentImageField
+      sectionKey="feature_block"
+      label="Gambar feature block"
+      value={initial}
+      onChange={() => undefined}
+      allowMobileCrop
+      mobileTitle="Foto versi HP (opsional)"
+      mobileHelp="Foto tegak atau persegi khusus ponsel."
+      mobileButtonLabel="Unggah foto versi HP"
+      lowResolutionBelowLongEdge={2400}
+    />
+  );
+
+  it("warns when the main image's long edge is under 2400 px (the prod 1560x599 case), and not from 2400 up", () => {
+    const { unmount } = render(field(value(1560, 599)));
+    expect(screen.getByTestId("content-image-low-resolution").textContent).toContain("1560 piksel");
+    unmount();
+    render(field(value(2400, 921)));
+    expect(screen.queryByTestId("content-image-low-resolution")).toBeNull();
+  });
+
+  it("offers the phone image with its own wording", () => {
+    render(field(value(3000, 1152)));
+    expect(screen.getByText("Foto versi HP (opsional)")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Unggah foto versi HP" })).toBeTruthy();
+  });
+});

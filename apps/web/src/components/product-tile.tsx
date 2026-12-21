@@ -47,7 +47,7 @@ export function ProductTile({ tile, imagePriority = false }: { tile: PricedProdu
         {tile.name}
       </p>
       {colorLabel && <p className="text-sm text-ink-muted">{colorLabel}</p>}
-      <ProductPrice price={tile.price} className="mt-0.5 text-[15px] font-medium md:text-base" />
+      <ProductPrice price={tile.price} className="mt-0.5 text-[15px] font-normal md:text-base" />
     </Link>
   );
 }

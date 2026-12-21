@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { User } from "lucide-react";
 import { Container } from "./container";
+import { HeaderShell } from "./header-shell";
 import { Wordmark } from "./wordmark";
 import { MobileNav } from "./mobile-nav";
 import { CartLink } from "./cart-link";
@@ -28,7 +29,7 @@ import { isCartEnabled } from "@/lib/cart-flag";
  * cart). Flag off: no icon, no fetch, the header is exactly as before. */
 export function Header() {
   return (
-    <header className="sticky top-0 z-30 h-14 border-b border-line bg-bg">
+    <HeaderShell>
       <Container className="relative grid h-full grid-cols-[1fr_auto_1fr] items-center">
         <div className="flex items-center">
           <MobileNav />
@@ -54,6 +55,6 @@ export function Header() {
           {isCartEnabled() && <CartLink />}
         </div>
       </Container>
-    </header>
+    </HeaderShell>
   );
 }

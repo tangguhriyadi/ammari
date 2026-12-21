@@ -62,7 +62,7 @@ export function ChangePaymentMethodButton({ orderNo }: { orderNo: string }) {
         onClick={change}
         aria-disabled={busy || undefined}
         aria-describedby={noteId}
-        className="inline-flex min-h-[52px] w-full items-center justify-center border border-ink px-6 text-sm font-medium tracking-[0.2em] text-ink uppercase aria-disabled:cursor-progress aria-disabled:opacity-60"
+        className="inline-flex min-h-[52px] w-full items-center justify-center border border-ink px-6 text-[13px] font-normal tracking-[0.12em] text-ink uppercase aria-disabled:cursor-progress aria-disabled:opacity-60"
       >
         {busy ? "Membuka..." : "Ganti metode pembayaran"}
       </button>

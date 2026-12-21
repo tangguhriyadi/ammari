@@ -30,12 +30,30 @@ export interface ContentImageView {
   mobileSizes: number[] | null;
 }
 
-export interface HeroView {
+export type HeroCtaTargetView = { type: "anchor" } | { type: "product"; ref: HomepageProductRefView } | { type: "path"; path: string };
+
+/** One carousel slide (docs/plans/hero-carousel-and-product-video.md §2.1). */
+export interface HeroSlideView {
+  id: string;
   eyebrow: string;
-  headline: string;
+  title: string;
+  subtitle: string;
+  /** Empty = no button. */
   ctaLabel: string;
-  ctaTarget: { type: "anchor" } | { type: "product"; ref: HomepageProductRefView };
+  ctaTarget: HeroCtaTargetView;
+  /** Null for a video slide or a text-only slide. */
   image: ContentImageView | null;
+  /** A video slide: rendered only once the video is ready (resolved in homepage-resolve.ts). */
+  video: { videoId: string; altText: string } | null;
+  textTone: "light" | "dark";
+  /** Eyebrow and headline colour only; absent/unknown = "default". */
+  textColor: "default" | "black" | "white";
+  textPosition: "left" | "center" | "right";
+}
+
+export interface HeroView {
+  /** Active slides only, in order. Never empty. */
+  slides: HeroSlideView[];
 }
 
 export interface ProductGridView {
@@ -122,24 +140,85 @@ function readContentImage(value: unknown): ContentImageView | null {
   };
 }
 
-function buildHero(content: unknown): HeroView | null {
-  const row = record(content);
-  const headline = text(row.headline);
-  if (headline.length === 0) return null; // no real content to show — treat as empty, skip
+/** Internal path for a slide button: same-site only (mirrors the admin's save-time rule, re-checked
+ * because this JSON is untrusted here). */
+export function isSafeInternalPath(path: string): boolean {
+  return path.length <= 200 && /^\/(?![\/\\])[A-Za-z0-9\-._~!$&'()*+,;=:@%/?#]*$/.test(path);
+}
 
-  const targetRow = record(row.ctaTarget);
-  let ctaTarget: HeroView["ctaTarget"] = { type: "anchor" };
+function readCtaTarget(value: unknown): HeroCtaTargetView {
+  const targetRow = record(value);
   if (targetRow.type === "product") {
     const ref = readProductRef(targetRow);
-    if (ref) ctaTarget = { type: "product", ref };
+    if (ref) return { type: "product", ref };
+  }
+  if (targetRow.type === "path" && typeof targetRow.path === "string" && isSafeInternalPath(targetRow.path)) {
+    return { type: "path", path: targetRow.path };
+  }
+  return { type: "anchor" };
+}
+
+function readSlide(value: unknown, index: number): HeroSlideView | null {
+  const row = record(value);
+  if (row.isActive !== true) return null;
+  const title = text(row.title);
+  const media = record(row.media);
+  const image = media.kind === "image" ? readContentImage(media.image) : null;
+  const video =
+    media.kind === "video" && typeof media.videoId === "string" && media.videoId.length > 0 ? { videoId: media.videoId, altText: text(media.altText) } : null;
+  const eyebrow = text(row.eyebrow);
+  const subtitle = text(row.subtitle);
+  const ctaLabel = text(row.ctaLabel);
+  // Slides after the first may have no text at all, but a slide with nothing to show (no media, no
+  // text, no button) is skipped rather than rendered as an empty box.
+  if (!title && !eyebrow && !subtitle && !ctaLabel && !image && !video) return null;
+  return {
+    id: typeof row.id === "string" && row.id.length > 0 ? row.id : `slide-${index}`,
+    eyebrow,
+    title,
+    subtitle,
+    ctaLabel,
+    ctaTarget: readCtaTarget(row.ctaTarget),
+    image,
+    video,
+    textTone: row.textTone === "light" ? "light" : "dark",
+    textColor: row.textColor === "black" || row.textColor === "white" ? row.textColor : "default",
+    textPosition: row.textPosition === "center" || row.textPosition === "right" ? row.textPosition : "left",
+  };
+}
+
+function buildHero(content: unknown): HeroView | null {
+  const row = record(content);
+  if (Array.isArray(row.slides)) {
+    const slides = row.slides
+      .slice(0, 6)
+      .map(readSlide)
+      .filter((slide): slide is HeroSlideView => slide !== null);
+    // The first slide shown carries the page's h1, so it must have a headline (the editor enforces
+    // this on save; this guards stored JSON that predates or bypasses it).
+    while (slides.length > 0 && slides[0]!.title.length === 0) slides.shift();
+    return slides.length > 0 ? { slides } : null;
   }
 
+  // A hero saved before the carousel (or the previous release's shape): one slide, as it looked.
+  const headline = text(row.headline);
+  if (headline.length === 0) return null; // no real content to show — treat as empty, skip
   return {
-    eyebrow: text(row.eyebrow),
-    headline,
-    ctaLabel: text(row.ctaLabel),
-    ctaTarget,
-    image: readContentImage(row.image),
+    slides: [
+      {
+        id: "legacy",
+        eyebrow: text(row.eyebrow),
+        title: headline,
+        subtitle: "",
+        ctaLabel: text(row.ctaLabel),
+        ctaTarget: readCtaTarget(row.ctaTarget),
+        image: readContentImage(row.image),
+        video: null,
+        textTone: "dark",
+        textColor: "default",
+        textPosition: "left",
+      },
+    ],
   };
 }
 

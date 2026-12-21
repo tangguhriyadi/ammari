@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { buildHomepageView } from "@/lib/content/homepage-view";
-import { collectHomepageProductRefs, resolveHomepageView } from "@/lib/content/homepage-resolve";
-import { getCachedHomepageProductTiles, getCachedPublishedHomepageContent } from "@/lib/content/homepage-data";
+import { collectHomepageProductRefs, collectHomepageVideoIds, resolveHomepageView } from "@/lib/content/homepage-resolve";
+import { getCachedHomepageProductTiles, getCachedPublishedHomepageContent, getCachedReadyHeroVideos, readyHeroVideoMap } from "@/lib/content/homepage-data";
 import { priceTiles } from "@/lib/content/storefront-price";
 import { HomepageSections } from "@/components/homepage/homepage-sections";
 import { getHomepageMeta, getOrganizationSameAs, getStoreContact, getWhatsappNumber } from "@/lib/store-settings";
@@ -54,9 +54,13 @@ async function getHomepageView() {
   const sections = await getCachedPublishedHomepageContent();
   const view = buildHomepageView(sections);
   const refs = collectHomepageProductRefs(view);
-  const tiles = refs.length > 0 ? await getCachedHomepageProductTiles(refs) : [];
+  const videoIds = collectHomepageVideoIds(view);
+  const [tiles, videos] = await Promise.all([
+    refs.length > 0 ? getCachedHomepageProductTiles(refs) : [],
+    videoIds.length > 0 ? getCachedReadyHeroVideos(videoIds) : [],
+  ]);
   // Priced per request, never inside the cache: a discount shows exactly from its start.
-  return resolveHomepageView(view, priceTiles(tiles, new Date()));
+  return resolveHomepageView(view, priceTiles(tiles, new Date()), readyHeroVideoMap(videos));
 }
 
 /** The claimed notice's dates come from the signed-in buyer's own just-claimed voucher. Any

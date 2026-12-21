@@ -21,9 +21,10 @@ import { WHY_AMMARI_ICON_KEYS } from "@ammari/db/why-ammari";
  * docs/plans/storefront-cms.md gives for homepage tiles/points). `altText` is required here —
  * unlike `product_images.alt_text` (nullable, enforced only at publish time), nothing
  * pre-existing needs this field to stay nullable, so it's just required outright. `mobile*`
- * fields are the hero's OPTIONAL separate mobile crop (unused — always null — for feature_block,
- * which has no mobile-crop UI); the `.refine` below keeps them all-or-nothing so a partial crop
- * (e.g. a storage key with no matching width/height) can never be saved. */
+ * fields are the OPTIONAL separate phone image: the hero's mobile crop, and the feature block's
+ * "Foto versi HP" (docs/plans/hero-carousel-and-product-video.md Part D); the `.refine` below
+ * keeps them all-or-nothing so a partial crop (e.g. a storage key with no matching width/height)
+ * can never be saved. */
 export const contentImageSchema = z
   .object({
     storageKey: z.string().min(1),
@@ -62,7 +63,10 @@ const ctaTargetSchema = z.discriminatedUnion("type", [
 ]);
 export type HomepageCtaTarget = z.infer<typeof ctaTargetSchema>;
 
-export const heroContentSchema = z.object({
+/** The single-hero shape every hero had before the carousel (migration 0079). Still the shape of
+ * the legacy top-level keys that `buildLegacyHeroMirror` writes next to `slides` on every save, so
+ * the previous release (rollback), the OG image generator and old tests keep working. */
+export const legacyHeroContentSchema = z.object({
   eyebrow: z.string().trim().max(60, "Eyebrow maksimal 60 karakter."),
   // Literal "\n" line breaks are kept as-authored (docs/plans/storefront-cms.md) — the textarea
   // itself is where the admin types them, this schema just doesn't strip them.
@@ -71,7 +75,129 @@ export const heroContentSchema = z.object({
   ctaTarget: ctaTargetSchema,
   image: contentImageSchema.nullable(),
 });
+export type LegacyHeroContent = z.infer<typeof legacyHeroContentSchema>;
+
+// ---------- Hero carousel slides (docs/plans/hero-carousel-and-product-video.md §2.1) ----------
+
+export const HERO_MAX_SLIDES = 6;
+export const HERO_TEXT_TONES = ["light", "dark"] as const;
+/** Colour of a slide's eyebrow and headline only: "default" keeps what the tone gives. */
+export const HERO_TEXT_COLORS = ["default", "black", "white"] as const;
+export const HERO_TEXT_POSITIONS = ["left", "center", "right"] as const;
+
+/** A storefront path the button may link to: same-site only. Starts with exactly one "/", no
+ * scheme, no backslash (browsers treat "/\\evil.com" as protocol-relative), no whitespace or
+ * control characters. Query and fragment allowed. */
+export const internalPathSchema = z
+  .string()
+  .trim()
+  .max(200, "Tautan maksimal 200 karakter.")
+  .refine((path) => /^\/(?![\/\\])[A-Za-z0-9\-._~!$&'()*+,;=:@%/?#]*$/.test(path), "Tautan harus halaman di situs ini, diawali \"/\" (mis. /products/cyra).");
+
+const slideCtaTargetSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("anchor") }),
+  z.object({
+    type: z.literal("product"),
+    productId: z.string().uuid("Produk tidak valid."),
+    fabricColorId: z.string().uuid("Warna tidak valid.").nullable(),
+  }),
+  z.object({ type: z.literal("path"), path: internalPathSchema }),
+]);
+export type HeroSlideCtaTarget = z.infer<typeof slideCtaTargetSchema>;
+
+export const heroSlideMediaSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("image"), image: contentImageSchema }),
+  z.object({
+    kind: z.literal("video"),
+    videoId: z.string().uuid("Video tidak valid."),
+    altText: z.string().trim().min(1, "Deskripsi video wajib diisi.").max(200, "Deskripsi video maksimal 200 karakter."),
+  }),
+]);
+export type HeroSlideMedia = z.infer<typeof heroSlideMediaSchema>;
+
+export const heroSlideSchema = z.object({
+  id: z.string().uuid(),
+  isActive: z.boolean(),
+  /** Null = text on the plain surface background (what a hero without an image always showed). */
+  media: heroSlideMediaSchema.nullable(),
+  eyebrow: z.string().trim().max(60, "Eyebrow maksimal 60 karakter."),
+  /** Required only on the first slide (the page's h1): see `FIRST_SLIDE_TITLE_MESSAGE`, enforced on
+   * the whole list in `heroContentSchema` because it depends on the slide's position. */
+  title: z.string().trim().max(120, "Judul slide maksimal 120 karakter."),
+  subtitle: z.string().trim().max(200, "Subjudul maksimal 200 karakter."),
+  /** Empty = no button. */
+  ctaLabel: z.string().trim().max(40, "Label tombol maksimal 40 karakter."),
+  ctaTarget: slideCtaTargetSchema,
+  textTone: z.enum(HERO_TEXT_TONES),
+  /** Optional in stored JSON (older slides have none): absent = "default" (no migration). */
+  textColor: z.enum(HERO_TEXT_COLORS).optional(),
+  textPosition: z.enum(HERO_TEXT_POSITIONS),
+});
+export type HeroSlide = z.infer<typeof heroSlideSchema>;
+
+export const FIRST_SLIDE_TITLE_MESSAGE = "Slide pertama wajib punya judul.";
+
+/** What the hero editor saves. The stored JSON is this plus the legacy mirror keys. */
+export const heroContentSchema = z.object({
+  slides: z
+    .array(heroSlideSchema)
+    .min(1, "Minimal 1 slide.")
+    .max(HERO_MAX_SLIDES, `Maksimal ${HERO_MAX_SLIDES} slide.`)
+    .refine((slides) => slides.some((slide) => slide.isActive), "Minimal 1 slide harus aktif.")
+    .refine((slides) => new Set(slides.map((slide) => slide.id)).size === slides.length, "Slide ganda. Muat ulang halaman.")
+    // Slide 1's headline is the homepage h1. The first ACTIVE slide is the one the storefront shows
+    // first, so it needs one too when an inactive slide sits above it. Reordering or deleting so a
+    // titleless slide lands first fails here, on that slide.
+    .superRefine((slides, ctx) => {
+      const firstActive = slides.findIndex((slide) => slide.isActive);
+      for (const index of new Set([0, firstActive])) {
+        if (index < 0 || !slides[index] || slides[index].title.length > 0) continue;
+        ctx.addIssue({ code: "custom", path: [index, "title"], message: FIRST_SLIDE_TITLE_MESSAGE });
+      }
+    }),
+});
 export type HeroContent = z.infer<typeof heroContentSchema>;
+
+/** The legacy single-hero keys, mirrored from the first active slide (expand/contract: the
+ * previous release reads only these). A `path` target has no legacy equivalent and becomes the
+ * page anchor; a video or media-less slide mirrors `image: null`. */
+export function buildLegacyHeroMirror(slides: readonly HeroSlide[]): LegacyHeroContent {
+  const first = slides.find((slide) => slide.isActive) ?? slides[0]!;
+  return {
+    eyebrow: first.eyebrow,
+    headline: first.title,
+    ctaLabel: first.ctaLabel,
+    ctaTarget: first.ctaTarget.type === "path" ? { type: "anchor" } : first.ctaTarget,
+    image: first.media?.kind === "image" ? first.media.image : null,
+  };
+}
+
+/** A hero saved before the carousel (or one the migration left slide-less: no image) as one slide.
+ * `id` is supplied by the caller (a fresh uuid). */
+export function heroSlideFromLegacy(legacy: LegacyHeroContent, id: string): HeroSlide {
+  return {
+    id,
+    isActive: true,
+    media: legacy.image ? { kind: "image", image: legacy.image } : null,
+    eyebrow: legacy.eyebrow,
+    title: legacy.headline,
+    subtitle: "",
+    ctaLabel: legacy.ctaLabel,
+    ctaTarget: legacy.ctaTarget,
+    textTone: "dark",
+    textPosition: "left",
+  };
+}
+
+/** Every video id the hero content references (cleanup keeps these). Tolerant of any shape. */
+export function heroVideoIds(content: unknown): string[] {
+  const slides = (content as { slides?: unknown } | null)?.slides;
+  if (!Array.isArray(slides)) return [];
+  return slides.flatMap((slide) => {
+    const media = (slide as { media?: { kind?: unknown; videoId?: unknown } } | null)?.media;
+    return media?.kind === "video" && typeof media.videoId === "string" ? [media.videoId] : [];
+  });
+}
 
 export const productGridContentSchema = z.object({
   title: z.string().trim().min(1, "Judul wajib diisi.").max(100, "Judul maksimal 100 karakter."),

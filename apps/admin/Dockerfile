@@ -75,6 +75,19 @@ RUN set -eu; \
 # --- runtime ----------------------------------------------------------------------------------
 FROM node:24.21.0-bookworm-slim AS runner
 RUN groupadd --system --gid 1001 nodejs && useradd --system --uid 1001 --gid nodejs nextjs
+# ffmpeg/ffprobe for the video transcode job (docs/plans/hero-carousel-and-product-video.md §3.4).
+# Debian bookworm's own package (H.264 via libx264, VP9 via libvpx), the same distro this image is
+# built on, no third-party binary. Only the `video-worker` service (this same image, VIDEO_WORKER=on)
+# ever runs it; the admin server refuses the job. Adds an estimated 250-350 MB to the image;
+# measure with `docker image ls` after the first CI build and record it in the plan.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/* \
+    && ffmpeg -hide_banner -encoders | grep -E "libx264|libvpx-vp9" >/dev/null
+# The video worker's scratch directory: deploy*/docker-compose.yml mounts a named volume here (its
+# root filesystem is read-only); Docker seeds a new volume from this directory, so the volume
+# starts owned by the non-root user the worker runs as.
+RUN mkdir -p /scratch && chown nextjs:nodejs /scratch && chmod 0700 /scratch
 WORKDIR /app
 # Next's standalone server.js binds to $HOSTNAME if set (default "0.0.0.0" otherwise) — but
 # Docker itself exports HOSTNAME as the container ID unless the image's own ENV HOSTNAME takes

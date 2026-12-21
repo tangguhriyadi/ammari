@@ -111,6 +111,10 @@ export function ContentImageField({
   value,
   onChange,
   allowMobileCrop = false,
+  mobileTitle = "Crop khusus mobile (opsional)",
+  mobileHelp = "Dipakai sebagai gambar hero di layar sempit (ponsel) jika diisi. Jika tidak, gambar utama dipakai untuk semua ukuran layar.",
+  mobileButtonLabel = "Unggah crop mobile",
+  lowResolutionBelowLongEdge,
   disabled = false,
 }: {
   sectionKey: "hero" | "feature_block";
@@ -118,6 +122,13 @@ export function ContentImageField({
   value: ContentImageFieldValue | null;
   onChange: (value: ContentImageFieldValue | null) => void;
   allowMobileCrop?: boolean;
+  /** Copy for the optional mobile crop block (the hero's wording by default). */
+  mobileTitle?: string;
+  mobileHelp?: string;
+  mobileButtonLabel?: string;
+  /** Warn (not block) when the main image's long edge is below this many pixels: it will be
+   * scaled up, and look soft, on large or high-density screens. */
+  lowResolutionBelowLongEdge?: number;
   disabled?: boolean;
 }) {
   const idPrefix = useId();
@@ -244,6 +255,13 @@ export function ContentImageField({
         </Button>
       )}
 
+      {value && lowResolutionBelowLongEdge && Math.max(value.width, value.height) < lowResolutionBelowLongEdge && (
+        <p className="text-sm text-amber-800" data-testid="content-image-low-resolution">
+          Sisi terpanjang gambar ini {Math.max(value.width, value.height)} piksel. Agar tetap tajam di layar lebar, gunakan gambar
+          dengan sisi terpanjang minimal {lowResolutionBelowLongEdge} piksel.
+        </p>
+      )}
+
       {desktopStatus && (
         <p className="text-sm text-neutral-600" data-testid="content-image-status-desktop">
           {desktopStatus}
@@ -258,10 +276,8 @@ export function ContentImageField({
 
       {allowMobileCrop && value && (
         <div className="flex flex-col gap-2 border-t border-neutral-200 pt-3">
-          <span className="text-sm font-medium text-neutral-700">Crop khusus mobile (opsional)</span>
-          <p className="text-sm text-neutral-600">
-            Dipakai sebagai gambar hero di layar sempit (ponsel) jika diisi. Jika tidak, gambar utama dipakai untuk semua ukuran layar.
-          </p>
+          <span className="text-sm font-medium text-neutral-700">{mobileTitle}</span>
+          <p className="text-sm text-neutral-600">{mobileHelp}</p>
 
           <input
             ref={mobileInputRef}
@@ -298,7 +314,7 @@ export function ContentImageField({
               disabled={disabled || mobileUploading}
               loading={mobileUploading}
             >
-              Unggah crop mobile
+              {mobileButtonLabel}
             </Button>
           )}
 

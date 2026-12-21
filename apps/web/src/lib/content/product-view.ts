@@ -18,10 +18,29 @@ export interface ProductGalleryImage {
   height: number;
 }
 
-/** One entry of the PDP's flat gallery (docs/plans/pdp-gallery.md §2). */
+/** A product video in the gallery (docs/plans/hero-carousel-and-product-video.md §5). */
+export interface ProductGalleryVideo {
+  /** Public prefix of the renditions (`${storageKey}/${file}`). */
+  storageKey: string;
+  renditions: { file: string; mime: string; width: number; height: number }[];
+  durationMs: number;
+}
+
+/** One entry of the PDP's flat gallery (docs/plans/pdp-gallery.md §2). A video entry carries its
+ * POSTER as the image fields (`storageKey`, `width`, `height`), so the strip, the swipe track and
+ * the viewer show the poster like any photo; only the main slot adds a player. */
 export interface ProductGalleryItem extends ProductGalleryImage {
   /** `null` = general image (shown for every colour). */
   colorId: string | null;
+  video?: ProductGalleryVideo;
+}
+
+/** A ready product video, as the view keeps it. */
+export interface ProductVideoView extends ProductGalleryImage {
+  /** General photos before it in the gallery. */
+  position: number;
+  video: ProductGalleryVideo;
+  uploadedAt: string;
 }
 
 export interface ProductGallery {
@@ -71,6 +90,8 @@ export interface ProductView {
   /** General images (`fabricColorId: null`): first in the PDP gallery, before every colour's own
    * images (see `buildProductGallery`). */
   generalImages: ProductGalleryImage[];
+  /** Ready videos, merged among the general photos by `position` in the gallery. */
+  videos: ProductVideoView[];
   /** `sizeMode: 'sized'` only — per-colour size availability, in `CUTTING_SIZES` canonical order.
    * `null` for an `all_size` product (nothing to tabulate; see `allsizeAvailableByColor`). */
   sizeOptionsByColor: Record<string, ProductSizeOption[]> | null;
@@ -106,6 +127,49 @@ function toGalleryImage(
   altText: string,
 ): ProductGalleryImage {
   return { id: image.id, storageKey: image.storageKey, altText, width: image.width, height: image.height };
+}
+
+/** "Video <Product> <n>": a video has no stored alt text, its poster is described by name. */
+export function productVideoName(productName: string, position: number): string {
+  return `Video ${productName} ${position}`;
+}
+
+function toVideoView(video: StorefrontProduct["videos"][number], productName: string, position: number): ProductVideoView {
+  return {
+    id: `video-${video.id}`,
+    storageKey: video.posterStorageKey,
+    altText: productVideoName(productName, position),
+    // Unknown poster size (should not happen once ready): the video's own frame size, else 2:3.
+    width: video.posterWidth ?? video.width ?? 1080,
+    height: video.posterHeight ?? video.height ?? 1620,
+    position: video.position,
+    uploadedAt: video.uploadedAt,
+    video: {
+      storageKey: video.storageKey,
+      renditions: video.renditions.map(({ file, mime, width, height }) => ({ file, mime, width, height })),
+      durationMs: video.durationMs,
+    },
+  };
+}
+
+/** General photos with the videos placed among them: a video with `position` n comes after the
+ * first n photos (clamped to the end); videos at the same position keep their given order. */
+export function mergeGeneralMedia(photos: readonly ProductGalleryImage[], videos: readonly ProductVideoView[]): ProductGalleryItem[] {
+  const items: ProductGalleryItem[] = [];
+  // Clamped into 0..photos.length (whole numbers): a bad stored value moves a video, never drops it.
+  const placeOf = (video: ProductVideoView) => Math.min(Math.max(0, Math.floor(video.position) || 0), photos.length);
+  const pending = [...videos].sort((a, b) => placeOf(a) - placeOf(b));
+  let next = 0;
+  for (let photoIndex = 0; photoIndex <= photos.length; photoIndex += 1) {
+    while (next < pending.length && placeOf(pending[next]!) === photoIndex) {
+      const { id, storageKey, altText, width, height, video } = pending[next]!;
+      items.push({ id, storageKey, altText, width, height, video, colorId: null });
+      next += 1;
+    }
+    const photo = photos[photoIndex];
+    if (photo) items.push({ ...photo, colorId: null });
+  }
+  return items;
 }
 
 /** `product.pricing` is ignored here: the page resolves it once per request and passes `price`. */
@@ -184,6 +248,7 @@ export function buildProductView(product: Omit<StorefrontProduct, "pricing">, pr
     sizeChart: product.sizeChart,
     imagesByColor,
     generalImages,
+    videos: (product.videos ?? []).map((video, index) => toVideoView(video, product.name, index + 1)),
     sizeOptionsByColor,
     allsizeAvailableByColor,
     allsizeSkuByColor,
@@ -206,7 +271,7 @@ function firstColorWithImages(view: ProductView): ProductGalleryImage[] {
  * product has any photo. Derived from the view rather than stored on it, so the client props
  * don't carry every image twice; pure, so server and client compute the same indexes. */
 export function buildProductGallery(view: ProductView): ProductGallery {
-  const images: ProductGalleryItem[] = view.generalImages.map((image) => ({ ...image, colorId: null }));
+  const images: ProductGalleryItem[] = mergeGeneralMedia(view.generalImages, view.videos);
   const colorStartIndex: Record<string, number> = {};
   const appendColor = (colorId: string) => {
     const colorImages = view.imagesByColor[colorId];
