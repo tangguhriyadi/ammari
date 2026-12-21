@@ -19,7 +19,7 @@ export function OrderList({ rows, compact = false }: { rows: CustomerOrderRow[];
             className={`flex flex-col gap-2 border border-line p-4 transition-colors duration-150 hover:bg-surface${wide}`}
           >
             <div className="flex min-w-0 flex-col gap-1">
-              <p className="text-[15px] font-medium text-ink">{order.orderNo}</p>
+              <p className="text-[15px] font-bold text-ink">{order.orderNo}</p>
               <p className="text-[15px] text-ink-muted">
                 {order.orderedOn}
                 {order.isCheckout ? "" : ` · ${order.channelName}`}
@@ -32,8 +32,8 @@ export function OrderList({ rows, compact = false }: { rows: CustomerOrderRow[];
               <p className="text-[15px] text-ink" data-testid="order-row-status">
                 {order.status.label}
               </p>
-              {order.total !== null && <p className="text-[15px] font-medium text-ink">{formatPriceIdr(order.total)}</p>}
-              <span aria-hidden="true" className="text-sm tracking-[0.16em] text-ink uppercase underline underline-offset-4">
+              {order.total !== null && <p className="text-[15px] font-normal text-ink">{formatPriceIdr(order.total)}</p>}
+              <span aria-hidden="true" className="text-[13px] tracking-[0.12em] text-ink uppercase underline underline-offset-4">
                 Lihat
               </span>
             </div>

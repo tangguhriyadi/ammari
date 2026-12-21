@@ -102,7 +102,7 @@ export default async function CheckoutFinishPage({ searchParams }: { searchParam
             {/* The payment page's own URL, as stored by the server when the order was placed. */}
             <a
               href={view.paymentUrl}
-              className="inline-flex min-h-[54px] w-full items-center justify-center bg-pay px-6 text-sm font-medium tracking-[0.2em] text-ink uppercase"
+              className="inline-flex min-h-[54px] w-full items-center justify-center bg-pay px-6 text-[13px] font-normal tracking-[0.12em] text-ink uppercase"
             >
               Lanjutkan pembayaran
             </a>
@@ -147,7 +147,7 @@ export default async function CheckoutFinishPage({ searchParams }: { searchParam
               <dd>-{formatPriceIdr(view.discount)}</dd>
             </div>
           )}
-          <div className="flex justify-between gap-4 border-t border-line pt-3 text-base font-medium">
+          <div className="flex justify-between gap-4 border-t border-line pt-3 text-base font-bold">
             <dt>Total</dt>
             <dd data-testid="finish-total">{formatPriceIdr(view.total)}</dd>
           </div>

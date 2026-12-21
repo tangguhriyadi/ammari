@@ -19,7 +19,7 @@ export function WhyAmmariSection({ section }: { section: WhyAmmariView }) {
             return (
               <div key={index} className="flex flex-col gap-3">
                 <Icon className="size-7 text-ink" strokeWidth={1.4} aria-hidden="true" />
-                <p className="text-base font-medium text-ink">{point.title}</p>
+                <p className="text-base font-bold text-ink">{point.title}</p>
                 <p className="text-[15px] text-ink">{point.text}</p>
               </div>
             );

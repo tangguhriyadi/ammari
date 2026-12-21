@@ -49,7 +49,7 @@ export function ShippingCostRows({ buyerAmount, costAmount, subsidyAmount, couri
               <s>{formatPriceIdr(display.subsidy.courierCost)}</s>
             </dd>
           </div>
-          <div className={cn("-mx-3 flex items-center justify-between gap-4 border-l-2 border-brand px-3 py-2 font-medium text-brand", onSurface ? "bg-bg" : "bg-surface")}>
+          <div className={cn("-mx-3 flex items-center justify-between gap-4 border-l-2 border-brand px-3 py-2 font-bold text-brand", onSurface ? "bg-bg" : "bg-surface")}>
             <dt>{SHIPPING_DISPLAY_LABELS.subsidy}</dt>
             <dd data-testid={`${testIdPrefix}-subsidy`}>-{formatPriceIdr(display.subsidy.amount)}</dd>
           </div>

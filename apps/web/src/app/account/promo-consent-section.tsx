@@ -34,7 +34,7 @@ export function PromoConsentSection({ consentAt }: { consentAt: Date | null }) {
 
   return (
     <section className="flex flex-col gap-3" data-testid="account-promo" aria-labelledby="promo-consent-heading">
-      <h2 id="promo-consent-heading" className="text-lg font-semibold text-neutral-900">
+      <h2 id="promo-consent-heading" className="text-lg font-bold text-neutral-900">
         Kabar promo
       </h2>
       <Card className="flex flex-col gap-3">

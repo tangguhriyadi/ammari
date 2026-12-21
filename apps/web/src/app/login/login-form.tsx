@@ -342,11 +342,11 @@ export function LoginForm({ isGoogleConfigured, next }: { isGoogleConfigured: bo
           <p className="text-[15px] text-neutral-700" aria-hidden="true">
             {skippedResend ? (
               <>
-                Kode sebelumnya masih berlaku, cek email kamu di <span className="font-medium">{email}</span>.
+                Kode sebelumnya masih berlaku, cek email kamu di <span className="font-bold">{email}</span>.
               </>
             ) : (
               <>
-                Kode telah dikirim ke <span className="font-medium">{email}</span>.
+                Kode telah dikirim ke <span className="font-bold">{email}</span>.
               </>
             )}
           </p>

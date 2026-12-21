@@ -76,7 +76,7 @@ export function Footer({ contact }: { contact: FooterContact }) {
 
         {hasContact && (
           <div className="flex flex-col gap-3 border-t border-footer-line pt-6">
-            <p className="text-[13px] font-medium tracking-[0.24em] text-footer-text/70 uppercase">Hubungi kami</p>
+            <p className="text-[13px] font-normal tracking-[0.12em] text-footer-text/70 uppercase">Hubungi kami</p>
             <ul className="flex flex-col gap-2 text-[15px] text-footer-text">
               {contact.whatsappNumber && (
                 <li className="flex items-center gap-2">
@@ -105,7 +105,7 @@ export function Footer({ contact }: { contact: FooterContact }) {
         )}
 
         <div className="flex flex-col gap-3 border-t border-footer-line pt-6">
-          <p className="text-[13px] font-medium tracking-[0.24em] text-footer-text/70 uppercase">Pembayaran</p>
+          <p className="text-[13px] font-normal tracking-[0.12em] text-footer-text/70 uppercase">Pembayaran</p>
           <ul className="flex flex-wrap gap-2">
             {PAYMENT_METHODS.map((method) => (
               <li

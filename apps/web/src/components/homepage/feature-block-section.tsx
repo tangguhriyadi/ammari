@@ -45,7 +45,7 @@ export function FeatureBlockSection({ block }: { block: ResolvedFeatureBlock }) 
           <p className="text-[15px] text-ink-muted">{block.subtitle}</p>
         </div>
         {block.href && (
-          <Link href={block.href} className="shrink-0 text-sm font-medium tracking-[0.16em] text-ink uppercase underline underline-offset-4">
+          <Link href={block.href} className="shrink-0 text-[13px] font-normal tracking-[0.12em] text-ink uppercase underline underline-offset-4">
             {block.ctaLabel}
           </Link>
         )}

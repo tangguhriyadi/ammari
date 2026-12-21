@@ -85,7 +85,7 @@ export function CartLink() {
           // A notification badge on the bag's upper right corner: the 20px bag sits centred in the
           // 44px box (x 12 to 32, y 12 to 32), the badge's centre near (31, 13). Anchored on its
           // left edge so "9+" grows outward, away from the icon.
-          className="absolute top-[6px] left-[24px] flex h-4 min-w-4 items-center justify-center rounded-full bg-badge px-1 text-[10px] leading-none font-medium text-white tabular-nums"
+          className="absolute top-[6px] left-[24px] flex h-4 min-w-4 items-center justify-center rounded-full bg-badge px-1 text-[10px] leading-none font-bold text-white tabular-nums"
         >
           {badgeLabel(count)}
         </span>

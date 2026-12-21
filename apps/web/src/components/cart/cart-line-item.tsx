@@ -139,7 +139,7 @@ export function CartLineItem({ line: serverLine, imageUrl, canAddPieces }: CartL
           )}
         </div>
         <p className="mt-2 text-[15px] text-ink-muted">{variantLabel}</p>
-        {buyable && <LinePrice total={line.lineTotal} listTotal={line.listLineTotal} className="mt-1 text-[15px] font-medium" />}
+        {buyable && <LinePrice total={line.lineTotal} listTotal={line.listLineTotal} className="mt-1 text-[15px] font-normal" />}
         {line.status !== "ok" && (
           <p className={cn("mt-1 text-[15px]", line.status === "insufficient" ? "text-error" : "text-ink-muted")}>{CART_LINE_STATUS_MESSAGES[line.status]}</p>
         )}
@@ -176,7 +176,7 @@ export function CartLineItem({ line: serverLine, imageUrl, canAddPieces }: CartL
               onClick={remove}
               aria-disabled={isPending || undefined}
               aria-label={`Hapus ${itemName}`}
-              className="min-h-11 min-w-11 text-left text-sm font-medium tracking-[0.12em] text-ink uppercase underline underline-offset-4"
+              className="min-h-11 min-w-11 text-left text-[13px] font-normal tracking-[0.12em] text-ink uppercase underline underline-offset-4"
             >
               Hapus
             </button>

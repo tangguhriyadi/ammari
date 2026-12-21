@@ -33,7 +33,7 @@ function Shell({ title, children }: { title: string; children: React.ReactNode }
 
 // The shared Button's primary look, for links.
 const linkButton =
-  "inline-flex min-h-11 items-center justify-center rounded-md bg-brand px-4 text-base font-medium text-brand-foreground hover:bg-neutral-800 " +
+  "inline-flex min-h-11 items-center justify-center rounded-md bg-brand px-4 text-base font-normal text-brand-foreground hover:bg-neutral-800 " +
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2";
 
 export default async function LoginLinkPage({ searchParams }: { searchParams: Promise<{ token?: string | string[]; status?: string | string[] }> }) {
@@ -56,7 +56,7 @@ export default async function LoginLinkPage({ searchParams }: { searchParams: Pr
     return (
       <Shell title="Masuk ke akun">
         <p className="break-all text-base text-neutral-900">
-          Masuk sebagai <span className="font-medium">{state.link.maskedEmail}</span>
+          Masuk sebagai <span className="font-bold">{state.link.maskedEmail}</span>
         </p>
         <LoginLinkForm action={LOGIN_LINK_CONSUME_ACTION} token={state.token} />
         <p className="text-[15px] text-ink-muted">Link ini hanya bisa dipakai sekali dan berlaku 24 jam sejak email dikirim.</p>

@@ -207,7 +207,7 @@ export function ProductPurchasePanel({ view, initialColorId, initialSize, initia
       <div className="flex flex-col gap-6">
         <div className="flex flex-col gap-1">
           <h1 className="font-serif text-[30px] font-normal text-ink">{view.name}</h1>
-          <ProductPrice price={view.price} className="text-[17px] font-medium" />
+          <ProductPrice price={view.price} className="text-[17px] font-normal" />
         </div>
 
         {view.colors.length > 0 && (

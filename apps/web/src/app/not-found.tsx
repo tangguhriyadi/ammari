@@ -27,13 +27,13 @@ export default function NotFound() {
         Halaman yang kamu cari tidak ada atau sudah dipindahkan. Produk yang sudah tidak dijual juga tidak lagi punya halaman.
       </p>
       <nav aria-label="Tautan halaman tidak ditemukan" className="flex flex-col items-center gap-3 sm:flex-row sm:gap-6">
-        <Link href="/#koleksi" className="text-[15px] font-medium text-brand underline">
+        <Link href="/#koleksi" className="text-[15px] font-normal text-brand underline">
           Lihat koleksi
         </Link>
-        <Link href="/" className="text-[15px] font-medium text-brand underline">
+        <Link href="/" className="text-[15px] font-normal text-brand underline">
           Kembali ke halaman utama
         </Link>
-        <Link href="/how-to-order" className="text-[15px] font-medium text-brand underline">
+        <Link href="/how-to-order" className="text-[15px] font-normal text-brand underline">
           Cara pemesanan
         </Link>
       </nav>

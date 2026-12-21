@@ -5,7 +5,7 @@
  * (36px mobile, 40px from `lg`, the header's own desktop breakpoint) and the text is kept to one
  * line: the admin form caps it at a length that fits a 360px phone, and `truncate` is the
  * last-resort guard so a too-long value can never grow the bar to two lines. Type mirrors the
- * desktop nav links: small uppercase Jost with wide tracking. The caller renders nothing at all
+ * desktop nav links: small uppercase TeX Gyre Heros with 0.12em tracking. The caller renders nothing at all
  * when the bar is off or empty, so it leaves no gap. */
 export function AnnouncementBar({ text }: { text: string }) {
   return (
@@ -15,7 +15,7 @@ export function AnnouncementBar({ text }: { text: string }) {
       data-testid="announcement-bar"
       className="flex h-9 items-center justify-center bg-brand px-4 text-white lg:h-10 lg:px-10"
     >
-      <p className="truncate text-[13px] font-medium tracking-[0.12em] uppercase lg:tracking-[0.16em]">{text}</p>
+      <p className="truncate text-[13px] font-normal tracking-[0.12em] uppercase ">{text}</p>
     </div>
   );
 }

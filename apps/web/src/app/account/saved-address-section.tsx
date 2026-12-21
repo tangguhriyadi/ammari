@@ -56,7 +56,7 @@ export function SavedAddressSection({ address, showWhenEmpty }: { address: Saved
 
   return (
     <section className="flex flex-col gap-3" data-testid="account-saved-address" aria-labelledby="saved-address-heading">
-      <h2 id="saved-address-heading" className="text-lg font-semibold text-neutral-900">
+      <h2 id="saved-address-heading" className="text-lg font-bold text-neutral-900">
         Alamat tersimpan
       </h2>
       {deleted && (
@@ -67,7 +67,7 @@ export function SavedAddressSection({ address, showWhenEmpty }: { address: Saved
       {shown ? (
         <Card className="flex flex-col gap-3">
           <div className="flex flex-col gap-0.5 text-[15px] text-neutral-700" data-testid="account-saved-address-card">
-            <p className="font-medium text-neutral-900">{shown.recipientName}</p>
+            <p className="font-bold text-neutral-900">{shown.recipientName}</p>
             <p>{shown.phone}</p>
             <p>{shown.addressLine}</p>
             <p>{shown.areaLabel}</p>

@@ -2,7 +2,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { cn } from "@ammari/ui";
 
 // Checkout form fields in the storefront's own look (docs/design/storefront.md §3: square corners,
-// `--color-line-strong` borders, Jost body text, inline errors in `--color-error`), not
+// `--color-line-strong` borders, TeX Gyre Heros body text, inline errors in `--color-error`), not
 // @ammari/ui's admin inputs (rounded, admin palette). Each field wires its label, hint and error
 // to the input (`aria-describedby`, `aria-invalid`), so the one alert at the top and the message
 // under the field say the same thing to a screen reader.
@@ -98,7 +98,7 @@ export function TextAreaField({ id, label, hint, error, optional, className, ...
 /** "1 · KONTAK" (mockup-checkout.png): the numbered section heading. */
 export function SectionHeading({ id, number, children }: { id: string; number: number; children: string }) {
   return (
-    <h2 id={id} className="text-[13px] font-medium tracking-[0.24em] text-ink uppercase">
+    <h2 id={id} className="text-[13px] font-normal tracking-[0.12em] text-ink uppercase">
       {number} · {children}
     </h2>
   );

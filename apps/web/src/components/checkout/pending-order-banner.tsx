@@ -15,7 +15,7 @@ export function PendingOrderBanner({ orderNo, payBy, paymentUrl }: PendingOrderB
   return (
     <section aria-labelledby="pending-order-heading" className="flex flex-col gap-4 border-l-2 border-brand bg-surface px-4 py-4" data-testid="pending-order-banner">
       <div className="flex flex-col gap-1">
-        <h2 id="pending-order-heading" className="text-[15px] font-medium text-ink">
+        <h2 id="pending-order-heading" className="text-[15px] font-bold text-ink">
           Kamu punya pesanan {orderNo} yang menunggu pembayaran
         </h2>
         <p className="text-[15px] text-ink-muted">
@@ -28,7 +28,7 @@ export function PendingOrderBanner({ orderNo, payBy, paymentUrl }: PendingOrderB
           // The payment page's own URL, as stored by the server when the order was placed.
           <a
             href={paymentUrl}
-            className="inline-flex min-h-[52px] w-full items-center justify-center bg-brand px-6 text-sm font-medium tracking-[0.2em] text-white uppercase hover:bg-ink"
+            className="inline-flex min-h-[52px] w-full items-center justify-center bg-brand px-6 text-[13px] font-normal tracking-[0.12em] text-white uppercase hover:bg-ink"
           >
             Lanjutkan pembayaran
           </a>

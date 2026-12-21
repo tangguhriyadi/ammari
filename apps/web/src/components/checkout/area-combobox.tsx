@@ -178,7 +178,7 @@ export function AreaCombobox({ id, value, onChange, error }: AreaComboboxProps) 
             type="button"
             onClick={change}
             aria-label={`Ganti kecamatan, sekarang ${value.label}`}
-            className="flex min-h-11 shrink-0 items-center text-sm font-medium tracking-[0.16em] text-ink uppercase underline underline-offset-4"
+            className="flex min-h-11 shrink-0 items-center text-[13px] font-normal tracking-[0.12em] text-ink uppercase underline underline-offset-4"
           >
             Ganti
           </button>

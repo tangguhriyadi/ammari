@@ -40,10 +40,10 @@ export function ContactOfferCard({ orderNo, orderDate, phone, promo, name, addre
 
   return (
     <Card className="flex flex-col gap-3" data-testid="contact-offer">
-      <h2 className="text-base font-semibold text-neutral-900">Pakai data ini untuk belanja berikutnya?</h2>
+      <h2 className="text-base font-bold text-neutral-900">Pakai data ini untuk belanja berikutnya?</h2>
       {phone ? (
         <p className="text-[15px] text-neutral-700">
-          Pesanan {orderNo} ({formatDate(orderDate)}) memakai nomor WhatsApp <span className="font-medium text-neutral-900">{phone}</span>. Kalau ini
+          Pesanan {orderNo} ({formatDate(orderDate)}) memakai nomor WhatsApp <span className="font-bold text-neutral-900">{phone}</span>. Kalau ini
           nomormu, simpan ke akun supaya kami mudah menghubungimu.
         </p>
       ) : promo ? (
@@ -52,7 +52,7 @@ export function ContactOfferCard({ orderNo, orderDate, phone, promo, name, addre
         </p>
       ) : name ? (
         <p className="text-[15px] text-neutral-700">
-          Pesanan {orderNo} ({formatDate(orderDate)}) memakai nama penerima <span className="font-medium text-neutral-900">{name}</span>.
+          Pesanan {orderNo} ({formatDate(orderDate)}) memakai nama penerima <span className="font-bold text-neutral-900">{name}</span>.
         </p>
       ) : (
         <p className="text-[15px] text-neutral-700">
@@ -81,7 +81,7 @@ export function ContactOfferCard({ orderNo, orderDate, phone, promo, name, addre
               className="flex flex-col gap-0.5 rounded-lg border border-neutral-200 px-3 py-2 text-[15px] text-neutral-700"
               data-testid="contact-offer-address"
             >
-              <p className="font-medium text-neutral-900">{address.recipientName}</p>
+              <p className="font-bold text-neutral-900">{address.recipientName}</p>
               <p>{address.phone}</p>
               <p>{address.addressLine}</p>
               <p>{address.areaLabel}</p>

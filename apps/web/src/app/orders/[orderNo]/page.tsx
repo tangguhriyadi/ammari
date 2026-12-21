@@ -104,7 +104,7 @@ export default async function OrderPage({
             {/* The payment page's own URL, as stored by the server when the payment was created. */}
             <a
               href={order.paymentUrl}
-              className="inline-flex min-h-[54px] w-full items-center justify-center bg-pay px-6 text-sm font-medium tracking-[0.2em] text-ink uppercase"
+              className="inline-flex min-h-[54px] w-full items-center justify-center bg-pay px-6 text-[13px] font-normal tracking-[0.12em] text-ink uppercase"
             >
               Lanjutkan pembayaran
             </a>
@@ -122,7 +122,7 @@ export default async function OrderPage({
 
       {order.timeline.length > 0 && (
         <section aria-labelledby="order-timeline" className="flex flex-col gap-3">
-          <h2 id="order-timeline" className="text-[13px] font-medium tracking-[0.24em] text-ink-muted uppercase">
+          <h2 id="order-timeline" className="text-[13px] font-normal tracking-[0.12em] text-ink-muted uppercase">
             Status pesanan
           </h2>
           <ol className="flex flex-col gap-2 border-l border-line pl-4 text-[15px]">
@@ -138,7 +138,7 @@ export default async function OrderPage({
 
       {order.status.stage !== "cancelled" && (
         <section aria-labelledby="order-tracking" className="flex flex-col gap-2">
-          <h2 id="order-tracking" className="text-[13px] font-medium tracking-[0.24em] text-ink-muted uppercase">
+          <h2 id="order-tracking" className="text-[13px] font-normal tracking-[0.12em] text-ink-muted uppercase">
             Lacak pengiriman
           </h2>
           {order.shipment.trackingNumber ? (
@@ -152,7 +152,7 @@ export default async function OrderPage({
               <div className="flex items-center justify-between gap-4">
                 <dt className="shrink-0 text-ink-muted">Nomor resi</dt>
                 <dd className="flex min-w-0 flex-wrap items-center justify-end gap-x-3">
-                  <span className="font-medium break-all text-ink" data-testid="order-tracking-number">
+                  <span className="font-bold break-all text-ink" data-testid="order-tracking-number">
                     {order.shipment.trackingNumber}
                   </span>
                   <CopyTextButton text={order.shipment.trackingNumber} label="nomor resi" testId="copy-tracking-number" />
@@ -215,7 +215,7 @@ export default async function OrderPage({
                 <dd>-{formatPriceIdr(order.totals.discount)}</dd>
               </div>
             )}
-            <div className="flex justify-between gap-4 border-t border-line pt-3 text-base font-medium">
+            <div className="flex justify-between gap-4 border-t border-line pt-3 text-base font-bold">
               <dt>Total</dt>
               <dd data-testid="order-total">{formatPriceIdr(order.totals.total)}</dd>
             </div>
@@ -225,7 +225,7 @@ export default async function OrderPage({
 
       {order.address && (
         <section aria-labelledby="order-address" className="flex flex-col gap-2">
-          <h2 id="order-address" className="text-[13px] font-medium tracking-[0.24em] text-ink-muted uppercase">
+          <h2 id="order-address" className="text-[13px] font-normal tracking-[0.12em] text-ink-muted uppercase">
             Alamat pengiriman
           </h2>
           <p className="text-[15px] break-words text-ink">{order.address}</p>

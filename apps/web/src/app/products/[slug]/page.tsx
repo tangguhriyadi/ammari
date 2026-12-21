@@ -176,7 +176,7 @@ export default async function ProductPage({
         // apps/admin, and again HERE, immediately before this is the only place its HTML ever
         // reaches `dangerouslySetInnerHTML` in apps/web.
         <div
-          className="flex flex-col gap-3 [&_li]:ml-5 [&_ol]:list-decimal [&_strong]:font-medium [&_ul]:list-disc"
+          className="flex flex-col gap-3 [&_li]:ml-5 [&_ol]:list-decimal [&_strong]:font-bold [&_ul]:list-disc"
           dangerouslySetInnerHTML={{ __html: sanitizedDescription }}
         />
       ) : (

@@ -64,7 +64,7 @@ export default async function AccountPage() {
       <PromoConsentSection consentAt={customer.promoConsentAt} />
 
       <section className="flex flex-col gap-3">
-        <h2 className="text-lg font-semibold text-neutral-900">Voucher saya</h2>
+        <h2 className="text-lg font-bold text-neutral-900">Voucher saya</h2>
         {myVouchers.length === 0 ? (
           <p className="text-[15px] text-ink-muted">Belum ada voucher.</p>
         ) : (
@@ -72,7 +72,7 @@ export default async function AccountPage() {
             {myVouchers.map((voucher) => (
               <li key={voucher.id} className="flex items-center justify-between gap-3 rounded-lg border border-neutral-200 p-3">
                 <div>
-                  <p className="text-base font-medium text-neutral-900">{formatRupiah(voucher.amount)}</p>
+                  <p className="text-base font-normal text-neutral-900">{formatRupiah(voucher.amount)}</p>
                   <p className="text-[15px] text-ink-muted">Berlaku sampai {formatDate(voucher.expiresAt)}</p>
                 </div>
                 <Badge className="text-sm" variant={voucher.status === "active" ? "success" : "neutral"}>
@@ -85,14 +85,14 @@ export default async function AccountPage() {
       </section>
 
       <section className="flex flex-col gap-3">
-        <h2 className="text-lg font-semibold text-neutral-900">Pesanan saya</h2>
+        <h2 className="text-lg font-bold text-neutral-900">Pesanan saya</h2>
         {orderPage ? (
           orderPage.rows.length === 0 ? (
             <EmptyState title="Belum ada pesanan" description="Pesanan yang tertaut ke akunmu akan muncul di sini." />
           ) : (
             <>
               <OrderList rows={orderPage.rows} compact />
-              <Link href="/orders" className="inline-flex min-h-[44px] items-center self-start text-[15px] font-medium text-brand underline underline-offset-4">
+              <Link href="/orders" className="inline-flex min-h-[44px] items-center self-start text-[15px] font-normal text-brand underline underline-offset-4">
                 Lihat semua pesanan
               </Link>
             </>
@@ -104,7 +104,7 @@ export default async function AccountPage() {
             {myOrders.map((order) => (
               <li key={order.id} className="flex flex-col gap-1 rounded-lg border border-neutral-200 p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-base font-medium text-neutral-900">{order.orderNo}</span>
+                  <span className="text-base font-bold text-neutral-900">{order.orderNo}</span>
                   <Badge className="text-sm" variant="neutral">{order.channelName}</Badge>
                 </div>
                 <p className="text-[15px] text-ink-muted">{formatDate(order.orderDate)}</p>

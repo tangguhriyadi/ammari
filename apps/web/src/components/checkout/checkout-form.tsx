@@ -371,7 +371,7 @@ export function CheckoutForm({ checkoutAttemptId, cart, customer, vouchers, what
         className="flex flex-col gap-2 border border-error-border px-4 py-3 text-[15px] text-error outline-none"
         data-testid="checkout-alert"
       >
-        {alertMessage && <p className="font-medium">{alertMessage}</p>}
+        {alertMessage && <p className="font-bold">{alertMessage}</p>}
         {issues.length > 0 && (
           <ul className="list-disc pl-5">
             {issues.map((issue, index) => (
@@ -392,7 +392,7 @@ export function CheckoutForm({ checkoutAttemptId, cart, customer, vouchers, what
           Pesanan dibuat. Membuka halaman pembayaran...
         </p>
         {placedUrl && (
-          <a href={placedUrl} className="text-sm font-medium tracking-[0.16em] text-ink uppercase underline underline-offset-4">
+          <a href={placedUrl} className="text-[13px] font-normal tracking-[0.12em] text-ink uppercase underline underline-offset-4">
             Buka halaman pembayaran
           </a>
         )}
@@ -522,7 +522,7 @@ export function CheckoutForm({ checkoutAttemptId, cart, customer, vouchers, what
           {usingSavedAddress && area ? (
             <div className="flex flex-col gap-3 bg-surface px-4 py-4" data-testid="saved-address">
               <div className="flex flex-col gap-1 text-[15px] text-ink">
-                <p className="font-medium">{recipientName}</p>
+                <p className="font-bold">{recipientName}</p>
                 <p className="text-ink-muted">{phone}</p>
                 <p>{addressLine}</p>
                 <p>
@@ -654,7 +654,7 @@ export function CheckoutForm({ checkoutAttemptId, cart, customer, vouchers, what
               <dd data-testid="summary-voucher">-{formatPriceIdr(totals.discount)}</dd>
             </div>
           )}
-          <div className="mt-2 flex items-center justify-between gap-4 border-t border-line pt-3 text-base font-medium">
+          <div className="mt-2 flex items-center justify-between gap-4 border-t border-line pt-3 text-base font-bold">
             <dt>Total</dt>
             <dd data-testid="summary-total">{formatPriceIdr(totals.total)}</dd>
           </div>
@@ -687,7 +687,7 @@ export function CheckoutForm({ checkoutAttemptId, cart, customer, vouchers, what
           type="submit"
           aria-disabled={isSubmitting || undefined}
           className={cn(
-            "inline-flex min-h-[54px] w-full items-center justify-center px-6 text-sm font-medium tracking-[0.2em] text-ink uppercase transition-colors duration-150",
+            "inline-flex min-h-[54px] w-full items-center justify-center px-6 text-[13px] font-normal tracking-[0.12em] text-ink uppercase transition-colors duration-150",
             "bg-pay hover:brightness-95",
             isSubmitting && "cursor-progress",
           )}
@@ -754,7 +754,7 @@ function VoucherField({
     return (
       <Link
         href={LOGIN_FOR_CHECKOUT_HREF}
-        className="flex min-h-11 items-center justify-center border border-ink bg-bg px-4 text-sm font-medium tracking-[0.16em] text-ink uppercase"
+        className="flex min-h-11 items-center justify-center border border-ink bg-bg px-4 text-[13px] font-normal tracking-[0.12em] text-ink uppercase"
       >
         Masuk untuk pakai voucher
       </Link>
@@ -765,7 +765,7 @@ function VoucherField({
   const errorId = error ? "voucherId-error" : undefined;
   return (
     <div className="flex flex-col gap-1.5 bg-bg p-4">
-      <label htmlFor="voucherId" className="text-[15px] font-medium text-ink">
+      <label htmlFor="voucherId" className="text-[15px] font-normal text-ink">
         Voucher
       </label>
       <div className="flex items-stretch gap-2">

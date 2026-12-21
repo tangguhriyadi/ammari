@@ -17,12 +17,14 @@
 /* Storefront design tokens (docs/design/storefront.md §3) — layered ON TOP of
  * @ammari/ui/theme.css's own admin-dashboard tokens, imported above. `--color-brand` is
  * deliberately NOT redefined here: both specs already agree on #695A5A. `--font-sans`/
- * `--font-serif` ARE overridden here (Jost/Cormorant Garamond, see lib/fonts.ts) — this is the
+ * `--font-serif` ARE overridden here (TeX Gyre Heros/Cormorant Garamond, see lib/fonts.ts) — this is the
  * one apps/web-wide change that reskins every existing page (claim/account/login/consent/...)
  * without touching their own markup, per the session 7 brief. */
 @theme {
   --font-serif: var(--font-cormorant-garamond);
-  --font-sans: var(--font-jost);
+  /* Both localFont calls (lib/fonts.ts) declare the literal family "TeX Gyre Heros" so regular
+   (preloaded) and bold/italic (not) form ONE family; --font-heros only adds the Arial fallback. */
+  --font-sans: "TeX Gyre Heros", var(--font-heros);
 
   --color-bg: #ffffff;
   --color-ink: #1e1a1a;
