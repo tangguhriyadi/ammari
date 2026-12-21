@@ -20,6 +20,14 @@ export interface ContentImageView {
   storageKey: string;
   altText: string;
   mobileStorageKey: string | null;
+  /** Original dimensions, for aspect-ratio-correct `sizes`. Null on malformed/legacy JSON. */
+  width: number | null;
+  height: number | null;
+  mobileWidth: number | null;
+  mobileHeight: number | null;
+  /** Widths that exist in storage; null = uploaded before retina variants (base sizes only). */
+  sizes: number[] | null;
+  mobileSizes: number[] | null;
 }
 
 export interface HeroView {
@@ -88,6 +96,16 @@ function readProductRef(value: unknown): HomepageProductRefView | null {
   return { productId: row.productId, fabricColorId };
 }
 
+function positiveInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : null;
+}
+
+function sizeList(value: unknown): number[] | null {
+  if (!Array.isArray(value)) return null;
+  const sizes = value.filter((item): item is number => positiveInt(item) !== null);
+  return sizes.length > 0 ? sizes : null;
+}
+
 function readContentImage(value: unknown): ContentImageView | null {
   const row = record(value);
   if (typeof row.storageKey !== "string" || row.storageKey.length === 0) return null;
@@ -95,6 +113,12 @@ function readContentImage(value: unknown): ContentImageView | null {
     storageKey: row.storageKey,
     altText: text(row.altText),
     mobileStorageKey: typeof row.mobileStorageKey === "string" ? row.mobileStorageKey : null,
+    width: positiveInt(row.width),
+    height: positiveInt(row.height),
+    mobileWidth: positiveInt(row.mobileWidth),
+    mobileHeight: positiveInt(row.mobileHeight),
+    sizes: sizeList(row.sizes),
+    mobileSizes: sizeList(row.mobileSizes),
   };
 }
 

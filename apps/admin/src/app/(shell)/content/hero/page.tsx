@@ -15,6 +15,7 @@ function toFieldValue(image: ContentImage | null): ContentImageFieldValue | null
     altText: image.altText,
     width: image.width,
     height: image.height,
+    sizes: image.sizes,
     previewUrl: buildContentImagePreviewUrl(image.storageKey),
     mobile:
       image.mobileStorageKey && image.mobileWidth && image.mobileHeight
@@ -22,6 +23,7 @@ function toFieldValue(image: ContentImage | null): ContentImageFieldValue | null
             storageKey: image.mobileStorageKey,
             width: image.mobileWidth,
             height: image.mobileHeight,
+            sizes: image.mobileSizes,
             previewUrl: buildContentImagePreviewUrl(image.mobileStorageKey),
           }
         : null,

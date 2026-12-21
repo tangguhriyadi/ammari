@@ -33,6 +33,8 @@ function toContentImagePayload(image: ContentImageFieldValue | null) {
     altText: image.altText,
     width: image.width,
     height: image.height,
+    sizes: image.sizes,
+    mobileSizes: image.mobile?.sizes,
     mobileStorageKey: image.mobile?.storageKey ?? null,
     mobileWidth: image.mobile?.width ?? null,
     mobileHeight: image.mobile?.height ?? null,

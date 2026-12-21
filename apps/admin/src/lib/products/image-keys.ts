@@ -1,4 +1,4 @@
-import type { ImageSize } from "./image-processing";
+import type { ContentImageSize } from "./image-processing";
 
 /** Stored on product_images.storage_key — the directory-like prefix, WITHOUT a size or
  * extension. Lets one row represent all 3 WebP sizes (buildImageObjectKey below appends the
@@ -8,6 +8,6 @@ export function buildImageStorageKey(params: { keyPrefix: string; productId: str
 }
 
 /** The actual object key put/deleted in the bucket for one size of one image. */
-export function buildImageObjectKey(storageKey: string, size: ImageSize): string {
+export function buildImageObjectKey(storageKey: string, size: ContentImageSize): string {
   return `${storageKey}/${size}.webp`;
 }

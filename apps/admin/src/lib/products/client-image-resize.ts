@@ -11,6 +11,9 @@
 // image-queries.ts / content-image-queries.ts) narrow down which stage (client resize, network,
 // sharp, or S3 PUT) is actually the bottleneck, instead of guessing.
 const MAX_LONG_EDGE = 2400;
+/** Content images (homepage hero / feature block) are served up to 3200px for retina screens, so
+ * the browser must not downscale them below that before upload. */
+export const CONTENT_MAX_LONG_EDGE = 3200;
 // Below both this size AND MAX_LONG_EDGE, re-encoding would only cost time for no real upload-
 // size benefit — skip entirely. An image under MAX_LONG_EDGE but still large (e.g. an
 // uncompressed screenshot-like PNG) is NOT skipped: its dimensions stay the same (never
@@ -28,12 +31,12 @@ export interface ResizeTarget {
  * without needing createImageBitmap/canvas, neither available outside a real browser. `width`/
  * `height` are the ORIGINAL dimensions when `shouldProcess` is false, and the scaled-down
  * dimensions (long edge capped at MAX_LONG_EDGE, never upscaled past the original) when true. */
-export function computeResizeTarget(width: number, height: number, fileSizeBytes: number): ResizeTarget {
+export function computeResizeTarget(width: number, height: number, fileSizeBytes: number, maxLongEdge: number = MAX_LONG_EDGE): ResizeTarget {
   const longEdge = Math.max(width, height);
-  if (fileSizeBytes <= SKIP_IF_UNDER_BYTES && longEdge <= MAX_LONG_EDGE) {
+  if (fileSizeBytes <= SKIP_IF_UNDER_BYTES && longEdge <= maxLongEdge) {
     return { shouldProcess: false, width, height };
   }
-  const scale = Math.min(1, MAX_LONG_EDGE / longEdge); // 1 (no scaling) when already under the cap
+  const scale = Math.min(1, maxLongEdge / longEdge); // 1 (no scaling) when already under the cap
   return { shouldProcess: true, width: Math.round(width * scale), height: Math.round(height * scale) };
 }
 
@@ -52,7 +55,7 @@ function unchanged(file: File, timingMs: number): DownscaleResult {
   return { file, processed: false, timingMs, inputBytes: file.size, outputBytes: file.size };
 }
 
-export async function downscaleImageForUpload(file: File): Promise<DownscaleResult> {
+export async function downscaleImageForUpload(file: File, maxLongEdge: number = MAX_LONG_EDGE): Promise<DownscaleResult> {
   if (!file.type.startsWith("image/")) return unchanged(file, 0);
 
   const started = performance.now();
@@ -62,7 +65,7 @@ export async function downscaleImageForUpload(file: File): Promise<DownscaleResu
     // something to leave implicit.
     const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
     try {
-      const target = computeResizeTarget(bitmap.width, bitmap.height, file.size);
+      const target = computeResizeTarget(bitmap.width, bitmap.height, file.size, maxLongEdge);
       if (!target.shouldProcess) return unchanged(file, Math.round(performance.now() - started));
 
       const canvas = document.createElement("canvas");
