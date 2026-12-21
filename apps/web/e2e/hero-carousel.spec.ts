@@ -134,9 +134,32 @@ for (const viewport of VIEWPORTS) {
       });
       await page.goto("/");
       const media = activeSlide(page).getByTestId("hero-media");
-      await expect(media).toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, 0)", { timeout: 4000 });
+      await expect(media).toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, 0)", { timeout: 8000 });
       await expect(media).toHaveCSS("filter", /^(none|brightness\(1\))$/);
       expect(await page.evaluate(() => (window as unknown as { __mediaCls: number }).__mediaCls)).toBe(0);
+    });
+
+    test("entrance waits for the image: dark and zoomed while it loads, then runs; no-JS sees the plain image", async ({ page, browser }) => {
+      await page.route("**/api/test/fixtures/hero/**", async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        await route.continue();
+      });
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      const slide = activeSlide(page);
+      const media = slide.getByTestId("hero-media");
+      await expect(slide).toHaveAttribute("data-entrance", "pending");
+      // Held at the start state: scaled up (a non-identity matrix) while the photo is on its way.
+      expect(await media.evaluate((el) => getComputedStyle(el).transform)).not.toBe("none");
+      await expect(slide).toHaveAttribute("data-entrance", "run", { timeout: 5000 });
+      await expect(media).toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, 0)", { timeout: 8000 });
+
+      const plain = await browser.newContext({ javaScriptEnabled: false, viewport: { width: viewport.width, height: viewport.height } });
+      const plainPage = await plain.newPage();
+      await plainPage.goto(new URL("/", page.url()).toString());
+      const plainSlide = plainPage.locator('[data-testid="hero-slide"][data-active="true"]');
+      await expect(plainSlide).not.toHaveAttribute("data-entrance", /.+/);
+      await expect(plainSlide.getByTestId("hero-media")).toHaveCSS("transform", "none");
+      await plain.close();
     });
 
     test("prefers-reduced-motion: no autoplay and no pause control, manual navigation still works", async ({ page }) => {

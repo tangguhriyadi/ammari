@@ -103,15 +103,18 @@ body {
   }
 }
 
-/* Hero slide entrance (hero-carousel.tsx): the active slide's media settles from a slight zoom and
- * dim to rest, then its text rises in. transform/filter/opacity-on-text only (never opacity on the
- * media, so slide 1 still counts as painted for LCP); will-change lives only inside the keyframed
- * class, so it is gone once the animation ends and the class is removed on deactivation. The
- * class is removed when a slide goes inactive, so every activation restarts the animation. */
+/* Hero slide entrance (hero-entrance.tsx sets `data-entrance` on the active slide, after
+ * hydration only, so the server HTML and a no-JS visitor see the plain image):
+ *   pending - the start state: media zoomed in and dark (the carousel's black shows through the
+ *             brightness), text hidden. Held until the slide's media is decoded (or 2.5 s).
+ *   run     - media settles over 2 s, then the text rises in (600 ms later, 900 ms).
+ * transform/filter on the media (never opacity, so slide 1 still counts as painted for LCP), and
+ * opacity/transform on the text. will-change only while pending/running; the attribute is gone
+ * when the slide deactivates, so every activation restarts. */
 @keyframes hero-media-in {
   from {
-    transform: scale(1.08);
-    filter: brightness(0.55);
+    transform: scale(1.15);
+    filter: brightness(0.4);
   }
   to {
     transform: scale(1);
@@ -122,7 +125,7 @@ body {
 @keyframes hero-text-in {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(16px);
   }
   to {
     opacity: 1;
@@ -130,20 +133,34 @@ body {
   }
 }
 
-.hero-enter-media {
-  animation: hero-media-in 1.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+[data-entrance="pending"] .hero-media-layer {
+  transform: scale(1.15);
+  filter: brightness(0.4);
   will-change: transform, filter;
 }
 
-.hero-enter-text {
-  animation: hero-text-in 700ms cubic-bezier(0.22, 1, 0.36, 1) 350ms both;
+[data-entrance="run"] .hero-media-layer {
+  animation: hero-media-in 2000ms cubic-bezier(0.25, 0.46, 0.45, 0.94) both;
+  will-change: transform, filter;
+}
+
+[data-entrance="pending"] .hero-text-layer {
+  opacity: 0;
+  transform: translateY(16px);
+}
+
+[data-entrance="run"] .hero-text-layer {
+  animation: hero-text-in 900ms cubic-bezier(0.215, 0.61, 0.355, 1) 600ms both;
   will-change: transform, opacity;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hero-enter-media,
-  .hero-enter-text {
+  [data-entrance] .hero-media-layer,
+  [data-entrance] .hero-text-layer {
     animation: none;
+    transform: none;
+    filter: none;
+    opacity: 1;
     will-change: auto;
   }
 }

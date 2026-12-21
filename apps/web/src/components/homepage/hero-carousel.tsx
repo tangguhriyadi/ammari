@@ -19,6 +19,7 @@ import { mayAutoplayVideo, pickVideoSources } from "@/lib/video/video-sources";
 import { VIDEO_CONTROL_FACE } from "@/components/video-control";
 import { Eyebrow } from "@/components/eyebrow";
 import { HeroCtaLink } from "@/components/buttons";
+import { HeroSlideFrame } from "./hero-entrance";
 import { HERO_DESKTOP_MEDIA, HeroPicture, HeroPosterPicture } from "./hero-media";
 
 /** Horizontal travel that counts as a swipe rather than a tap or a scroll. */
@@ -105,8 +106,18 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
   const multiple = count > 1;
   const visibleMounted = slidesToMount(state, preloadNext);
 
+  // The slide clock starts when the slide's entrance does (never cut the animation off), and a
+  // new slide resets it. Reduced motion has no entrance to wait for.
+  const [startedIndex, setStartedIndex] = useState<number | null>(null);
+  const [lastIndex, setLastIndex] = useState(stored.index);
+  if (stored.index !== lastIndex) {
+    setLastIndex(stored.index);
+    setStartedIndex(null);
+  }
+  const entranceStarted = reducedMotion || startedIndex === stored.index;
+
   useEffect(() => {
-    if (!autoplaying) return;
+    if (!autoplaying || !entranceStarted) return;
     const index = stored.index;
     const preload = window.setTimeout(() => setPreloadIndex(index), AUTOPLAY_INTERVAL_MS - PRELOAD_LEAD_MS);
     const tick = window.setTimeout(() => dispatch({ type: "tick" }), AUTOPLAY_INTERVAL_MS);
@@ -114,7 +125,7 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
       window.clearTimeout(preload);
       window.clearTimeout(tick);
     };
-  }, [autoplaying, stored.index]);
+  }, [autoplaying, entranceStarted, stored.index]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (!multiple || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -154,7 +165,7 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
       data-hero-under-header
       data-index={state.index}
       data-autoplay={autoplaying ? "on" : "off"}
-      className="relative -mt-14 h-[620px] w-full touch-pan-y overflow-hidden bg-surface md:h-[85vh]"
+      className="relative -mt-14 h-[620px] w-full touch-pan-y overflow-hidden bg-black md:h-[85vh]"
       onKeyDown={handleKeyDown}
       onPointerEnter={(event) => {
         if (event.pointerType === "mouse") dispatch({ type: "hold", reason: "hover" });
@@ -237,8 +248,10 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
           const light = slide.textTone === "light";
           const Heading = index === 0 ? "h1" : "h2";
           return (
-            <div
+            <HeroSlideFrame
               key={slide.id}
+              active={active}
+              onEntranceStart={() => setStartedIndex(index)}
               role={multiple ? "group" : undefined}
               aria-roledescription={multiple ? "slide" : undefined}
               aria-label={multiple ? slideLabel(index, count) : undefined}
@@ -248,12 +261,14 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
               data-active={active ? "true" : "false"}
               className={cn(
                 "absolute inset-0 transition-opacity duration-300 motion-reduce:transition-none",
-                active ? "z-10 opacity-100" : "z-0 opacity-0",
+                // The outgoing slide stays opaque until the incoming one has faded in over it, so
+                // the black carousel background never shows through mid-crossfade.
+                active ? "z-10 opacity-100" : "z-0 opacity-0 delay-300",
               )}
             >
               {/* Clipped wrapper: the zoom never spills and the box never changes size. */}
               <div className="absolute inset-0 overflow-hidden">
-                <div className={cn("absolute inset-0", active && "hero-enter-media")} data-testid="hero-media">
+                <div className="hero-media-layer absolute inset-0" data-testid="hero-media">
                   {visibleMounted.has(index) &&
                     (slide.video ? (
                       <HeroSlideVideo slide={slide} base={base} active={active} paused={!isPlayIntended(state)} priority={index === 0} />
@@ -268,7 +283,7 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
                   className={cn("absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t to-transparent", light ? "from-black/35" : "from-white/30")}
                 />
               )}
-              <div className={cn("absolute inset-0 flex flex-col justify-end gap-3 px-4 pt-20 md:px-10", active && "hero-enter-text", multiple ? "pb-16 md:pb-20" : "pb-6 md:pb-10", POSITION_CLASSES[slide.textPosition])}>
+              <div className={cn("absolute inset-0 flex flex-col justify-end gap-3 px-4 pt-20 md:px-10", "hero-text-layer", multiple ? "pb-16 md:pb-20" : "pb-6 md:pb-10", POSITION_CLASSES[slide.textPosition])}>
                 <div className={cn("flex max-w-xl flex-col gap-2", POSITION_CLASSES[slide.textPosition])}>
                   {slide.eyebrow && <Eyebrow className={cn(light && "text-white", TEXT_COLOR_CLASSES[slide.textColor])}>{slide.eyebrow}</Eyebrow>}
                   <Heading className={cn("font-serif text-[40px] leading-[1.05] font-light whitespace-pre-line md:text-[56px]", light ? "text-white" : "text-ink", TEXT_COLOR_CLASSES[slide.textColor])}>
@@ -289,7 +304,7 @@ export function HeroCarousel({ slides, base }: { slides: ResolvedHeroSlide[]; ba
                   </HeroCtaLink>
                 )}
               </div>
-            </div>
+            </HeroSlideFrame>
           );
         })}
       </div>
