@@ -83,7 +83,7 @@ function HeroSlideVideo({ slide, base, active, priority }: { slide: ResolvedHero
 
 /** The homepage hero carousel (docs/plans/hero-carousel-and-product-video.md §4). Slide 1 renders
  * on the server with its media eager and high priority (the LCP); other slides render their text
- * but no media until shortly before they show. Autoplay every 6 s; pauses on hover, focus inside,
+ * but no media until shortly before they show. Autoplay every 5 s; pauses on hover, focus inside,
  * touch, a hidden tab, and by the pause button; never autoplays under prefers-reduced-motion. */
 export function HeroCarousel({ slides, base, fallbackHeading }: { slides: ResolvedHeroSlide[]; base: string; fallbackHeading: string }) {
   const count = slides.length;

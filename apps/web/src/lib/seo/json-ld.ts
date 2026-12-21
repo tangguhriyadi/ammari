@@ -1,6 +1,8 @@
 // schema.org JSON-LD builders (docs/plans/seo.md §2). Pure: the pages pass resolved data in
 // (price for this request, absolute URLs), so every shape is unit-testable without a DB.
 
+import { largestMp4 } from "@/lib/video/video-sources";
+
 export const SITE_NAME = "Ammari";
 
 /** Used when Pengaturan Toko has no email / WhatsApp number (owner-provided, 2026-10-27). */
@@ -206,6 +208,40 @@ export interface VideoObjectJsonLdInput {
   /** ISO 8601 date-time. */
   uploadDate: string;
   durationMs: number;
+}
+
+/** The homepage "Video" section's clips as VideoObjects (docs/plans/hero-carousel-and-product-video.md
+ * §14): name and description from the clip's "Deskripsi video", thumbnail = the JPEG poster,
+ * contentUrl = the largest MP4 (1080). A clip without an MP4 rendition is left out. */
+export function buildHomeVideoObjectsJsonLd(
+  videos: readonly {
+    id: string;
+    description: string;
+    storageKey: string;
+    posterStorageKey: string;
+    renditions: readonly { file: string; mime: string; width: number; height: number }[];
+    durationMs: number;
+    uploadedAt: string;
+  }[],
+  base: string,
+): { id: string; data: JsonLd }[] {
+  return videos.flatMap((video) => {
+    const mp4 = largestMp4(video.renditions);
+    if (!mp4) return [];
+    return [
+      {
+        id: video.id,
+        data: buildVideoObjectJsonLd({
+        name: video.description,
+        description: video.description,
+        thumbnailUrl: `${base}/${video.posterStorageKey}/1600.jpg`,
+        contentUrl: `${base}/${video.storageKey}/${mp4.file}`,
+        uploadDate: video.uploadedAt,
+        durationMs: video.durationMs,
+      }),
+      },
+    ];
+  });
 }
 
 /** One product video (docs/plans/hero-carousel-and-product-video.md §5), emitted next to the

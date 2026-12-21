@@ -1,5 +1,6 @@
 import type { HomepageSectionContent } from "@ammari/db/storefront";
 import type { WhyAmmariIconKey } from "@ammari/db/why-ammari";
+import { HOME_VIDEO_MAX_VIDEOS } from "@ammari/db/storefront-settings";
 
 // Pure data-mapping from the homepage CMS's raw JSONB `HomepageSectionContent[]` (published OR
 // draft — both shapes are identical, see @ammari/db/storefront) into a render-ready view model.
@@ -81,9 +82,26 @@ export interface WhyAmmariView {
   points: WhyAmmariPointView[];
 }
 
+/** One clip of the homepage "Video" section (docs/plans/hero-carousel-and-product-video.md §14). */
+export interface HomeVideoItemView {
+  videoId: string;
+  /** Accessible name and VideoObject name/description. Never empty (a clip without one is skipped). */
+  description: string;
+  /** Wraps the clip in a link to this product page (resolved in homepage-resolve.ts). */
+  linkedProduct: HomepageProductRefView | null;
+}
+
+export interface HomeVideoView {
+  title: string;
+  subtitle: string;
+  /** 1-3 clips, in the admin's order. */
+  videos: HomeVideoItemView[];
+}
+
 export interface HomepageView {
   hero: HeroView | null;
   productGrid: ProductGridView | null;
+  homeVideo: HomeVideoView | null;
   featureBlock: FeatureBlockView | null;
   whyAmmari: WhyAmmariView | null;
 }
@@ -227,6 +245,24 @@ function buildProductGrid(content: unknown): ProductGridView | null {
   return { title: text(row.title), tiles };
 }
 
+function buildHomeVideo(content: unknown): HomeVideoView | null {
+  const row = record(content);
+  const rawVideos = Array.isArray(row.videos) ? row.videos : [];
+  const seen = new Set<string>();
+  const videos: HomeVideoItemView[] = [];
+  for (const rawVideo of rawVideos) {
+    const videoRow = record(rawVideo);
+    const description = text(videoRow.description).trim();
+    if (typeof videoRow.videoId !== "string" || videoRow.videoId.length === 0 || seen.has(videoRow.videoId) || !description) continue;
+    seen.add(videoRow.videoId);
+    const linkedProduct =
+      typeof videoRow.linkedProductId === "string" && videoRow.linkedProductId.length > 0 ? { productId: videoRow.linkedProductId, fabricColorId: null } : null;
+    videos.push({ videoId: videoRow.videoId, description, linkedProduct });
+  }
+  if (videos.length === 0) return null;
+  return { title: text(row.title).trim(), subtitle: text(row.subtitle).trim(), videos: videos.slice(0, HOME_VIDEO_MAX_VIDEOS) };
+}
+
 function buildFeatureBlock(content: unknown): FeatureBlockView | null {
   const row = record(content);
   const linkedProduct = readProductRef(row.linkedProduct);
@@ -269,10 +305,12 @@ export function buildHomepageView(sections: HomepageSectionContent[]): HomepageV
   const productGrid = byKey.get("product_grid");
   const featureBlock = byKey.get("feature_block");
   const whyAmmari = byKey.get("why_ammari");
+  const homeVideo = byKey.get("video");
 
   return {
     hero: hero?.isVisible ? buildHero(hero.content) : null,
     productGrid: productGrid?.isVisible ? buildProductGrid(productGrid.content) : null,
+    homeVideo: homeVideo?.isVisible ? buildHomeVideo(homeVideo.content) : null,
     featureBlock: featureBlock?.isVisible ? buildFeatureBlock(featureBlock.content) : null,
     whyAmmari: whyAmmari?.isVisible ? buildWhyAmmari(whyAmmari.content) : null,
   };

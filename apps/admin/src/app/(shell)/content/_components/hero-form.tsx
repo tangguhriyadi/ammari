@@ -13,6 +13,7 @@ import { ContentImageField, type ContentImageFieldValue } from "./content-image-
 import { ProductColorPicker, type ProductColorValue } from "./product-color-picker";
 import { UnpublishedChangesBanner } from "./unpublished-changes-banner";
 import { useVideoStatuses, VideoStatusBadge, VideoUploadButton } from "../../videos/_components/video-uploader";
+import { PosterReplaceButton } from "../../videos/_components/poster-replace-button";
 
 const SECTION_LABEL = HOMEPAGE_SECTION_LABELS.hero;
 
@@ -208,7 +209,7 @@ export function HeroForm({
       <Switch label="Tayang" checked={values.isVisible} onCheckedChange={(checked) => setValues((prev) => ({ ...prev, isVisible: checked }))} />
 
       <p className="text-sm text-neutral-600">
-        Slide berganti otomatis setiap 6 detik. Teks dan tombol ditampilkan di atas gambar, jadi jangan menaruh tulisan di dalam gambarnya.
+        Slide berganti otomatis setiap 5 detik. Teks dan tombol ditampilkan di atas gambar, jadi jangan menaruh tulisan di dalam gambarnya.
       </p>
 
       <ol className="flex flex-col gap-4">
@@ -282,6 +283,7 @@ export function HeroForm({
                         )}
                         <div className="flex flex-col gap-2">
                           {video ? <VideoStatusBadge video={video} /> : <span className="text-sm text-neutral-600">Memuat status...</span>}
+                          {video?.status === "ready" && <PosterReplaceButton videoId={video.id} disabled={pending} onReplaced={() => router.refresh()} />}
                           <div>
                             <Button type="button" variant="ghost" onClick={() => updateSlide(index, { videoId: null })}>
                               Ganti video

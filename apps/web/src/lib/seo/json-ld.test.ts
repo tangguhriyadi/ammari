@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { buildBreadcrumbJsonLd, buildOrganizationJsonLd, buildProductJsonLd, buildVideoObjectJsonLd, buildWebSiteJsonLd, isoDuration, serializeJsonLd, type ProductJsonLdInput } from "./json-ld";
+import { buildBreadcrumbJsonLd, buildHomeVideoObjectsJsonLd, buildOrganizationJsonLd, buildProductJsonLd, buildVideoObjectJsonLd, buildWebSiteJsonLd, isoDuration, serializeJsonLd, type ProductJsonLdInput } from "./json-ld";
 
 const ORIGIN = "https://ammari.id";
 
@@ -294,5 +294,45 @@ describe("VideoObject (product videos)", () => {
     expect(isoDuration(9_000)).toBe("PT9S");
     expect(isoDuration(60_000)).toBe("PT1M");
     expect(isoDuration(200)).toBe("PT1S");
+  });
+});
+
+describe("buildHomeVideoObjectsJsonLd (homepage Video section)", () => {
+  const base = "https://media.example.test";
+  const clip = (id: string, renditions: { file: string; mime: string; width: number; height: number }[]) => ({
+    id,
+    description: `Model memakai gamis ${id}`,
+    storageKey: `prod/videos/${id}`,
+    posterStorageKey: `prod/videos/${id}/poster-a`,
+    renditions,
+    durationMs: 12_400,
+    uploadedAt: "2026-12-20T03:00:00.000Z",
+  });
+
+  test("one VideoObject per clip: name/description from the description, JPEG poster thumbnail, 1080 MP4 contentUrl, uploadDate", () => {
+    const objects = buildHomeVideoObjectsJsonLd(
+      [
+        clip("v1", [
+          { file: "720.mp4", mime: "video/mp4", width: 720, height: 1280 },
+          { file: "1080.mp4", mime: "video/mp4", width: 1080, height: 1920 },
+          { file: "1080.webm", mime: "video/webm", width: 1080, height: 1920 },
+        ]),
+        clip("v2", [{ file: "720.webm", mime: "video/webm", width: 720, height: 1280 }]),
+      ],
+      base,
+    );
+    expect(objects.map((object) => object.id)).toEqual(["v1"]);
+    expect(objects.map((object) => object.data)).toEqual([
+      {
+        "@context": "https://schema.org",
+        "@type": "VideoObject",
+        name: "Model memakai gamis v1",
+        description: "Model memakai gamis v1",
+        thumbnailUrl: [`${base}/prod/videos/v1/poster-a/1600.jpg`],
+        contentUrl: `${base}/prod/videos/v1/1080.mp4`,
+        uploadDate: "2026-12-20T03:00:00.000Z",
+        duration: isoDuration(12_400),
+      },
+    ]);
   });
 });

@@ -11,7 +11,8 @@ import { findJustClaimedVoucherExpiry } from "@/lib/claim/claimed-notice-data";
 import { getCustomerSession } from "@/lib/auth/customer-session";
 import { VoucherClaimedNotice } from "@/components/voucher-claimed-notice";
 import { JsonLd } from "@/components/json-ld";
-import { buildOrganizationJsonLd, buildWebSiteJsonLd } from "@/lib/seo/json-ld";
+import { buildHomeVideoObjectsJsonLd, buildOrganizationJsonLd, buildWebSiteJsonLd } from "@/lib/seo/json-ld";
+import { getStoragePublicBaseUrl } from "@/lib/storage/public-url";
 import { siteOrigin } from "@/lib/site-origin";
 
 // `/` has no dynamic route segment, so without this Next would attempt to prerender it once
@@ -94,6 +95,8 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
     <>
       <JsonLd data={buildOrganizationJsonLd({ origin, supportEmail: contact.supportEmail, whatsappNumber, sameAs })} />
       <JsonLd data={buildWebSiteJsonLd({ origin, description: meta.description })} />
+      {view.homeVideo &&
+        buildHomeVideoObjectsJsonLd(view.homeVideo.videos, getStoragePublicBaseUrl()).map(({ id, data }) => <JsonLd key={id} data={data} />)}
       {/* The Hero carries the page's h1 (its first headline, or a hidden one with the site title when
           that slide has none); without a published Hero the page still gets one, the same text. */}
       {!view.hero && <h1 className="sr-only">{meta.title}</h1>}

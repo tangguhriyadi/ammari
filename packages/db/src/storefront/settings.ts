@@ -100,3 +100,7 @@ export function buildShareImageKey(keyPrefix: string, imageId: string): string {
 /** What a saved `store_settings.share_image_key` must look like (any key prefix, then the fixed
  * shape above), so the settings form can only ever point at an image it uploaded itself. */
 export const SHARE_IMAGE_KEY_PATTERN = /^[A-Za-z0-9_\-/]*content\/share\/[0-9a-f-]{36}\/og\.jpg$/;
+
+/** The homepage "Video" section holds 1 to this many clips (docs/plans/hero-carousel-and-product-video.md
+ * §14): the admin schema refuses more, the storefront renders no more. One value for both apps. */
+export const HOME_VIDEO_MAX_VIDEOS = 3;

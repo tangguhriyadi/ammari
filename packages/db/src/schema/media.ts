@@ -6,7 +6,8 @@ import { staffUsers } from "./rbac";
 
 // ---------- Videos (docs/plans/hero-carousel-and-product-video.md §2.2, migration 0079) ----------
 
-export const MEDIA_VIDEO_OWNER_KINDS = ["product", "hero"] as const;
+/** `home_video` (migration 0080): a video of the homepage "Video" section (key `video`). */
+export const MEDIA_VIDEO_OWNER_KINDS = ["product", "hero", "home_video"] as const;
 export type MediaVideoOwnerKind = (typeof MEDIA_VIDEO_OWNER_KINDS)[number];
 
 /** uploading -> processing -> ready | failed (the job's state machine, apps/admin lib/videos/state.ts). */

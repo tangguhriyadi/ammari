@@ -32,6 +32,7 @@ export function byCanonicalKey(rows: HomepageSectionRow[]): HomepageSectionRow[]
 export const HOMEPAGE_SECTION_LABELS: Record<HomepageSectionKey, string> = {
   hero: "Hero",
   product_grid: "Grid Produk",
+  video: "Video",
   feature_block: "Feature Block",
   why_ammari: "Kenapa Ammari",
 };
@@ -41,6 +42,7 @@ export const HOMEPAGE_SECTION_LABELS: Record<HomepageSectionKey, string> = {
 export const HOMEPAGE_SECTION_ROUTES: Record<HomepageSectionKey, string> = {
   hero: "/content/hero",
   product_grid: "/content/product-grid",
+  video: "/content/video",
   feature_block: "/content/feature-block",
   why_ammari: "/content/why-ammari",
 };

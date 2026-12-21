@@ -3,7 +3,7 @@ import { eq, inArray, sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { withRollback, type TestDatabase } from "@ammari/db/test-utils";
 import { insertProductVariant } from "@ammari/db/test-fixtures";
-import { auditLog, mediaVideos, productVariants, products, storefrontHomepageSections } from "@ammari/db/schema";
+import { auditLog, HOMEPAGE_SECTION_KEYS, mediaVideos, productVariants, products, storefrontHomepageSections } from "@ammari/db/schema";
 import type { HeroSlide } from "./homepage-schemas";
 import { InMemoryStorageClient } from "@ammari/storage";
 import { __setStorageClientForTests } from "@/lib/storage";
@@ -18,6 +18,7 @@ import {
   publishHomepageSections,
   saveFeatureBlockDraft,
   saveHeroDraft,
+  saveHomeVideoDraft,
   saveProductGridDraft,
   saveWhyAmmariDraft,
   sectionHasUnpublishedChanges,
@@ -287,7 +288,7 @@ describe("publishHomepageSections", () => {
         .from(auditLog)
         .where(eq(auditLog.entityType, "storefront_homepage_section"));
       const publishEntries = entries.filter((entry) => entry.action === "publish");
-      expect(publishEntries.length).toBe(4);
+      expect(publishEntries.length).toBe(HOMEPAGE_SECTION_KEYS.length);
     });
   });
 
@@ -713,6 +714,102 @@ describe("hero video cleanup", () => {
       await saveHeroDraft({ isVisible: true, content: { slides: [slide] } }, ACTOR_ID, tx);
       const left = await tx.select({ id: mediaVideos.id }).from(mediaVideos).where(inArray(mediaVideos.id, [used, unused, recent]));
       expect(left.map((row) => row.id).sort()).toEqual([used, recent].sort());
+      expect(deletedSources).toHaveLength(1);
+    });
+  });
+});
+
+describe("homepage Video section (docs/plans/hero-carousel-and-product-video.md §14)", () => {
+  afterEach(() => {
+    __setStorageClientForTests(undefined);
+    __setVideoSourceStorageForTests(undefined);
+  });
+
+  async function insertVideo(tx: TestDatabase, ownerKind: "home_video" | "hero", status: "processing" | "failed" | "ready", age = "0 minutes") {
+    const [row] = await tx
+      .insert(mediaVideos)
+      .values({
+        ownerKind,
+        status,
+        failureReason: status === "failed" ? "x" : null,
+        sourceKey: `t/video-sources/${crypto.randomUUID()}/source.mp4`,
+        sourceContentType: "video/mp4",
+        sourceBytes: 1,
+        ...(status === "ready" ? { storageKey: "t/videos/a", durationMs: 9000, posterStorageKey: "t/videos/a/poster-1" } : {}),
+      })
+      .returning({ id: mediaVideos.id });
+    await tx.execute(sql`update media_videos set created_at = now() - ${age}::interval where id = ${row!.id}`);
+    return row!.id;
+  }
+
+  const content = (videos: { videoId: string; linkedProductId?: string | null }[]) => ({
+    title: "Lihat gerakannya",
+    subtitle: "",
+    videos: videos.map((video, index) => ({ videoId: video.videoId, description: `Video ${index + 1}`, linkedProductId: video.linkedProductId ?? null })),
+  });
+
+  test("saves 1-3 home videos (processing allowed) with a publishable linked product; refuses failed, hero-owned or unpublished-product links", async () => {
+    await withRollback(async (tx) => {
+      const { product } = await insertProductVariant(tx);
+      await publishProduct(tx, product.id);
+      const processing = await insertVideo(tx, "home_video", "processing");
+      const ready = await insertVideo(tx, "home_video", "ready");
+      await saveHomeVideoDraft({ isVisible: true, content: content([{ videoId: processing }, { videoId: ready, linkedProductId: product.id }]) }, ACTOR_ID, tx);
+      const section = await getHomepageSection("video", tx);
+      expect(section?.draftContent).toMatchObject({ title: "Lihat gerakannya", videos: [{ videoId: processing }, { videoId: ready, linkedProductId: product.id }] });
+
+      const failed = await insertVideo(tx, "home_video", "failed");
+      await expect(saveHomeVideoDraft({ isVisible: true, content: content([{ videoId: failed }]) }, ACTOR_ID, tx)).rejects.toThrow(ActionError);
+      const heroVideo = await insertVideo(tx, "hero", "ready");
+      await expect(saveHomeVideoDraft({ isVisible: true, content: content([{ videoId: heroVideo }]) }, ACTOR_ID, tx)).rejects.toThrow(ActionError);
+      const { product: hidden } = await insertProductVariant(tx);
+      await expect(
+        saveHomeVideoDraft({ isVisible: true, content: content([{ videoId: ready, linkedProductId: hidden.id }]) }, ACTOR_ID, tx),
+      ).rejects.toThrow(/tidak tayang/);
+    });
+  });
+
+  test("publishing is refused while a video of the visible section is not ready; allowed once ready or when the section is hidden", async () => {
+    await withRollback(async (tx) => {
+      const processing = await insertVideo(tx, "home_video", "processing");
+      await saveHomeVideoDraft({ isVisible: true, content: content([{ videoId: processing }]) }, ACTOR_ID, tx);
+      await expect(publishHomepageSections(ACTOR_ID, tx)).rejects.toThrow('Video 1 di bagian Video belum siap. Tunggu sampai statusnya "Siap" sebelum menerbitkan.');
+      // Nothing was published (the whole publish is one transaction that never started writing).
+      expect((await getHomepageSection("video", tx))?.publishedContent).toBeNull();
+
+      await setHomepageSectionDraftVisibility("video", false, ACTOR_ID, tx);
+      await publishHomepageSections(ACTOR_ID, tx);
+      expect((await getHomepageSection("video", tx))?.publishedIsVisible).toBe(false);
+
+      await setHomepageSectionDraftVisibility("video", true, ACTOR_ID, tx);
+      await expect(publishHomepageSections(ACTOR_ID, tx)).rejects.toThrow(ActionError);
+      await tx.update(mediaVideos).set({ status: "ready", storageKey: "t/videos/a", durationMs: 9000, posterStorageKey: "t/videos/a/poster-1" }).where(eq(mediaVideos.id, processing));
+      await publishHomepageSections(ACTOR_ID, tx);
+      const published = await getHomepageSection("video", tx);
+      expect(published?.publishedIsVisible).toBe(true);
+      expect(published?.publishedContent).toMatchObject({ videos: [{ videoId: processing }] });
+    });
+  });
+
+  test("a save deletes home videos older than an hour that neither draft nor published uses; hero videos are left alone", async () => {
+    __setStorageClientForTests(new InMemoryStorageClient());
+    const deletedSources: string[] = [];
+    __setVideoSourceStorageForTests({
+      createUploadUrl: async () => ({ url: "", headers: {} }),
+      head: async () => null,
+      downloadToFile: async () => undefined,
+      delete: async (key) => {
+        deletedSources.push(key);
+      },
+    });
+    await withRollback(async (tx) => {
+      const used = await insertVideo(tx, "home_video", "ready", "2 hours");
+      const unused = await insertVideo(tx, "home_video", "ready", "2 hours");
+      const recent = await insertVideo(tx, "home_video", "processing", "5 minutes");
+      const hero = await insertVideo(tx, "hero", "ready", "2 hours");
+      await saveHomeVideoDraft({ isVisible: true, content: content([{ videoId: used }]) }, ACTOR_ID, tx);
+      const left = await tx.select({ id: mediaVideos.id }).from(mediaVideos).where(inArray(mediaVideos.id, [used, unused, recent, hero]));
+      expect(left.map((row) => row.id).sort()).toEqual([used, recent, hero].sort());
       expect(deletedSources).toHaveLength(1);
     });
   });

@@ -54,8 +54,9 @@ export const getCachedPublishedHeroOgImage = unstable_cache(
   { tags: [HOMEPAGE_CACHE_TAG], revalidate: HOMEPAGE_CACHE_REVALIDATE_SECONDS },
 );
 
-/** Ready hero videos by id (docs/plans/hero-carousel-and-product-video.md §4). Same tag as the
- * rest of the homepage: the admin revalidates it when a hero video becomes ready. */
+/** Ready homepage videos by id, hero slides and the "Video" section
+ * (docs/plans/hero-carousel-and-product-video.md §4, §14). Same tag as the rest of the homepage:
+ * the admin revalidates it when a homepage video becomes ready. */
 export const getCachedReadyHeroVideos = unstable_cache(
   (ids: string[]): Promise<StorefrontVideo[]> => getReadyVideosByIds(ids),
   ["storefront-homepage-hero-videos"],
@@ -73,6 +74,10 @@ export function readyHeroVideoMap(videos: readonly StorefrontVideo[]): ReadyHero
         posterStorageKey: video.posterStorageKey,
         posterWidth: video.posterWidth,
         posterHeight: video.posterHeight,
+        width: video.width,
+        height: video.height,
+        durationMs: video.durationMs,
+        uploadedAt: video.uploadedAt,
       },
     ]),
   );

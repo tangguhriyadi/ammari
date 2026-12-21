@@ -111,21 +111,21 @@ describe("HeroCarousel entrance transition", () => {
     expect(phases(container)).toEqual(["pending", null]);
   });
 
-  test("autoplay counts 6 s from when the entrance starts, not from the activation", async () => {
+  test("autoplay counts 5 s from when the entrance starts, not from the activation", async () => {
     vi.useFakeTimers();
     imageReady = false;
     render(<HeroCarousel slides={slides()} base={base} fallbackHeading="Ammari | Judul Situs" />);
     const carousel = screen.getByTestId("hero-carousel");
-    // The entrance starts at 2.5 s (safety timeout), so the first advance is due near 8.5 s;
-    // a clock counted from activation would have advanced at 6 s.
+    // The entrance starts at 2.5 s (safety timeout), so the first advance is due near 7.5 s;
+    // a clock counted from activation would have advanced at 5 s.
     const advance = (ms: number) =>
       act(async () => {
         await vi.advanceTimersByTimeAsync(ms);
       });
     await advance(2600);
-    await advance(5800); // 8.4 s
+    await advance(4800); // 7.4 s
     expect(carousel).toHaveAttribute("data-index", "0");
-    await advance(400); // 8.8 s
+    await advance(400); // 7.8 s
     expect(carousel).toHaveAttribute("data-index", "1");
   });
 

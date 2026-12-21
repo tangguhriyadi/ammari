@@ -32,7 +32,8 @@ export type FabricPriceUnit = (typeof FABRIC_PRICE_UNITS)[number];
 // seed.ts, per CLAUDE.md's "reference data the code depends on ships in a migration" rule — the
 // storefront can't render without these rows existing, same category as a permission key or a
 // channel id.
-export const HOMEPAGE_SECTION_KEYS = ["hero", "product_grid", "feature_block", "why_ammari"] as const;
+// "video" (migration 0080): the homepage video section, rendered right after the product grid.
+export const HOMEPAGE_SECTION_KEYS = ["hero", "product_grid", "video", "feature_block", "why_ammari"] as const;
 export type HomepageSectionKey = (typeof HOMEPAGE_SECTION_KEYS)[number];
 
 // Phase 2 (docs/plans/storefront-cms.md, session 8) — a fixed set of 5 info-page slugs, not a

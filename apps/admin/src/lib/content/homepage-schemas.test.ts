@@ -7,6 +7,9 @@ import {
   heroSlideFromLegacy,
   heroSlideSchema,
   heroVideoIds,
+  homeVideoContentSchema,
+  homeVideoIds,
+  homeVideoPublishBlocker,
   internalPathSchema,
   legacyHeroContentSchema,
   productGridContentSchema,
@@ -349,5 +352,74 @@ describe("hero carousel slides (docs/plans/hero-carousel-and-product-video.md §
     expect(heroSlideFromLegacy(legacy, id(4))).toMatchObject({ id: id(4), title: "H", media: null, textTone: "dark", textPosition: "left" });
     expect(heroVideoIds({ slides: [slide({ media: { kind: "video", videoId: "v1", altText: "a" } }), slide(), null] })).toEqual(["v1"]);
     expect(heroVideoIds("garbage")).toEqual([]);
+  });
+});
+
+describe("homeVideoContentSchema (homepage Video section)", () => {
+  const VIDEO_IDS = [
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3",
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4",
+  ];
+  const item = (index: number, overrides: Record<string, unknown> = {}) => ({
+    videoId: VIDEO_IDS[index]!,
+    description: `Model memakai gamis ${index + 1}`,
+    linkedProductId: null,
+    ...overrides,
+  });
+  const content = (videos: unknown[], overrides: Record<string, unknown> = {}) => ({ title: "", subtitle: "", videos, ...overrides });
+
+  test("accepts 1 to 3 videos, title and subtitle optional, a linked product optional", () => {
+    expect(homeVideoContentSchema.safeParse(content([item(0)])).success).toBe(true);
+    expect(homeVideoContentSchema.safeParse(content([item(0), item(1, { linkedProductId: PRODUCT_ID }), item(2)], { title: "Lihat gerakannya", subtitle: "Bahan jatuh" })).success).toBe(true);
+  });
+
+  test("refuses no video and more than 3 videos", () => {
+    const none = homeVideoContentSchema.safeParse(content([]));
+    expect(none.success).toBe(false);
+    expect(none.error?.issues[0]?.message).toBe("Minimal 1 video.");
+    const four = homeVideoContentSchema.safeParse(content([item(0), item(1), item(2), item(3)]));
+    expect(four.success).toBe(false);
+    expect(four.error?.issues[0]?.message).toBe("Maksimal 3 video.");
+  });
+
+  test("the video description is required (blank after trimming is refused) and capped at 200", () => {
+    const blank = homeVideoContentSchema.safeParse(content([item(0, { description: "   " })]));
+    expect(blank.success).toBe(false);
+    expect(blank.error?.issues[0]?.message).toBe("Deskripsi video wajib diisi.");
+    expect(homeVideoContentSchema.safeParse(content([item(0, { description: "x".repeat(201) })])).success).toBe(false);
+  });
+
+  test("refuses the same video twice, a non-uuid video or product id, and an over-long title", () => {
+    expect(homeVideoContentSchema.safeParse(content([item(0), item(0)])).success).toBe(false);
+    expect(homeVideoContentSchema.safeParse(content([item(0, { videoId: "x" })])).success).toBe(false);
+    expect(homeVideoContentSchema.safeParse(content([item(0, { linkedProductId: "x" })])).success).toBe(false);
+    expect(homeVideoContentSchema.safeParse(content([item(0)], { title: "x".repeat(101) })).success).toBe(false);
+  });
+
+  test("homeVideoIds reads ids from any shape", () => {
+    expect(homeVideoIds(content([item(0), item(1)]))).toEqual([VIDEO_IDS[0], VIDEO_IDS[1]]);
+    expect(homeVideoIds({})).toEqual([]);
+    expect(homeVideoIds(null)).toEqual([]);
+    expect(homeVideoIds({ videos: [{ videoId: 3 }, null] })).toEqual([]);
+  });
+
+  test("publishing is blocked while any video of the visible section is not ready", () => {
+    const section = { isVisible: true, content: content([item(0), item(1)]) };
+    const ready = new Map([
+      [VIDEO_IDS[0]!, "ready"],
+      [VIDEO_IDS[1]!, "ready"],
+    ]);
+    expect(homeVideoPublishBlocker(section, ready)).toBeNull();
+    for (const status of ["uploading", "processing", "failed"]) {
+      const statuses = new Map([...ready, [VIDEO_IDS[1]!, status]]);
+      expect(homeVideoPublishBlocker(section, statuses)).toBe('Video 2 di bagian Video belum siap. Tunggu sampai statusnya "Siap" sebelum menerbitkan.');
+    }
+    // A deleted video (no status at all) blocks too.
+    expect(homeVideoPublishBlocker(section, new Map([[VIDEO_IDS[0]!, "ready"]]))).toMatch(/^Video 2 /);
+    // A hidden section, or an empty (never edited) one, never blocks.
+    expect(homeVideoPublishBlocker({ ...section, isVisible: false }, new Map())).toBeNull();
+    expect(homeVideoPublishBlocker({ isVisible: true, content: {} }, new Map())).toBeNull();
   });
 });

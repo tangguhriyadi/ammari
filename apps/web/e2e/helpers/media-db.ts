@@ -121,3 +121,68 @@ export async function setVideoPosition(request: APIRequestContext, slug: string,
   await withSql((sql) => sql`update media_videos set sort_order = ${position} where id = ${id}`);
   await revalidate(request, { paths: [`/products/${slug}`], tags: [`storefront:product:${slug}`] });
 }
+
+// ---------- Homepage "Video" section (home-video.spec.ts, docs/plans/hero-carousel-and-product-video.md §14) ----------
+
+export interface PublishedHomeVideos {
+  ids: string[];
+  /** The `video` row's published columns before, to restore. */
+  previous: { content: string | null; visible: boolean | null };
+  linkedProductName: string | null;
+}
+
+/** Inserts `count` ready vertical (1080x1920) home videos and publishes the section with them; the
+ * first clip links to `linkSlug`'s product when given. Same fixture poster and (absent) video files
+ * as the product video above. */
+export async function publishHomeVideos(
+  request: APIRequestContext,
+  options: { count: number; title?: string; subtitle?: string; linkSlug?: string },
+): Promise<PublishedHomeVideos> {
+  const result = await withSql(async (sql) => {
+    const product = options.linkSlug ? (await sql`select id, name from products where slug = ${options.linkSlug}`)[0] : undefined;
+    if (options.linkSlug && !product) throw new Error(`no e2e product with slug ${options.linkSlug}`);
+    const renditions = [
+      { file: "720.mp4", mime: "video/mp4", width: 720, height: 1280, bytes: 1_200_000 },
+      { file: "1080.mp4", mime: "video/mp4", width: 1080, height: 1920, bytes: 2_400_000 },
+      { file: "720.webm", mime: "video/webm", width: 720, height: 1280, bytes: 900_000 },
+    ];
+    const ids: string[] = [];
+    for (let index = 0; index < options.count; index += 1) {
+      const [row] = await sql`
+        insert into media_videos (owner_kind, status, source_key, source_content_type, source_bytes,
+          storage_key, renditions, poster_storage_key, poster_width, poster_height, duration_ms, width, height, ready_at, created_at)
+        values ('home_video', 'ready', ${`e2e/video-sources/${crypto.randomUUID()}/source.mp4`}, 'video/mp4', 1000,
+          'api/test/fixtures/video-e2e', ${JSON.stringify(renditions)}::jsonb, 'api/test/fixtures/beige', 1080, 1920, 9000, 1080, 1920,
+          now(), '2026-12-21T03:00:00Z')
+        returning id`;
+      ids.push(row!.id as string);
+    }
+    const content = {
+      title: options.title ?? "",
+      subtitle: options.subtitle ?? "",
+      videos: ids.map((videoId, index) => ({
+        videoId,
+        description: `Video E2E ${index + 1}: model berjalan memakai gamis`,
+        linkedProductId: index === 0 && product ? (product.id as string) : null,
+      })),
+    };
+    const [before] = await sql`select published_content::text as content, published_is_visible as visible from storefront_homepage_sections where key = 'video'`;
+    if (!before) throw new Error("no `video` homepage section row: is ammari_e2e migrated to 0080?");
+    await sql`update storefront_homepage_sections set published_content = ${JSON.stringify(content)}::jsonb, published_is_visible = true where key = 'video'`;
+    return {
+      ids,
+      previous: { content: (before.content as string | null) ?? null, visible: (before.visible as boolean | null) ?? null },
+      linkedProductName: (product?.name as string | undefined) ?? null,
+    };
+  });
+  await revalidate(request, { paths: ["/"], tags: ["storefront:homepage"] });
+  return result;
+}
+
+export async function restoreHomeVideos(request: APIRequestContext, published: PublishedHomeVideos): Promise<void> {
+  await withSql(async (sql) => {
+    await sql`update storefront_homepage_sections set published_content = ${published.previous.content}::jsonb, published_is_visible = ${published.previous.visible} where key = 'video'`;
+    if (published.ids.length > 0) await sql`delete from media_videos where id in ${sql(published.ids)}`;
+  });
+  await revalidate(request, { paths: ["/"], tags: ["storefront:homepage"] });
+}

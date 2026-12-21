@@ -1,7 +1,7 @@
 "use server";
 
 import { z } from "zod";
-import { INFO_PAGE_SLUGS, type InfoPageSlug } from "@ammari/db/schema";
+import { HOMEPAGE_SECTION_KEYS, INFO_PAGE_SLUGS, type InfoPageSlug } from "@ammari/db/schema";
 import { requirePermission } from "@/lib/auth/require-permission";
 import { runAction, type ActionResult } from "@/lib/action-result";
 import * as homepage from "@/lib/content/homepage";
@@ -9,6 +9,7 @@ import * as infoPages from "@/lib/content/info-pages";
 import {
   featureBlockContentSchema,
   heroContentSchema,
+  homeVideoContentSchema,
   homepageSectionVisibilitySchema,
   productGridContentSchema,
   whyAmmariContentSchema,
@@ -33,6 +34,7 @@ const heroInputSchema = homepageSectionVisibilitySchema.extend({ content: heroCo
 const productGridInputSchema = homepageSectionVisibilitySchema.extend({ content: productGridContentSchema });
 const featureBlockInputSchema = homepageSectionVisibilitySchema.extend({ content: featureBlockContentSchema });
 const whyAmmariInputSchema = homepageSectionVisibilitySchema.extend({ content: whyAmmariContentSchema });
+const homeVideoInputSchema = homepageSectionVisibilitySchema.extend({ content: homeVideoContentSchema });
 
 export async function saveHeroDraftAction(input: z.input<typeof heroInputSchema>): Promise<ActionResult> {
   const session = await requirePermission("content.manage");
@@ -78,7 +80,18 @@ export async function saveWhyAmmariDraftAction(input: z.input<typeof whyAmmariIn
   });
 }
 
-const sectionKeySchema = z.enum(["hero", "product_grid", "feature_block", "why_ammari"]);
+export async function saveHomeVideoDraftAction(input: z.input<typeof homeVideoInputSchema>): Promise<ActionResult> {
+  const session = await requirePermission("content.manage");
+  const parsed = homeVideoInputSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Input tidak valid." };
+  return runAction(async () => {
+    await homepage.saveHomeVideoDraft(parsed.data, session.staffUser.id);
+    revalidateAdmin("/content");
+    return undefined;
+  });
+}
+
+const sectionKeySchema = z.enum(HOMEPAGE_SECTION_KEYS);
 
 export async function setHomepageSectionVisibilityAction(key: string, isVisible: boolean): Promise<ActionResult> {
   const session = await requirePermission("content.manage");
