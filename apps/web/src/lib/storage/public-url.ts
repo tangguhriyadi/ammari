@@ -18,6 +18,13 @@
 export const IMAGE_SIZES = [400, 800, 1600] as const;
 export type ImageSize = (typeof IMAGE_SIZES)[number];
 
+/** Retina widths apps/admin generates for homepage content images (hero / feature block) only,
+ * and only when the original is large enough. Whether a given image has them is recorded on its
+ * `ContentImage` JSON (`sizes`), never guessed — a missing file would be a broken srcset candidate. */
+export const RETINA_IMAGE_SIZES = [2400, 3200] as const;
+export type ContentImageSize = ImageSize | (typeof RETINA_IMAGE_SIZES)[number];
+const CONTENT_IMAGE_SIZES: readonly ContentImageSize[] = [...IMAGE_SIZES, ...RETINA_IMAGE_SIZES];
+
 /** Server-only — reads `STORAGE_PUBLIC_BASE_URL` directly. Call from a Server Component only; a
  * Client Component that needs to build image URLs itself (the PDP's colour picker) receives the
  * resolved base as a plain string prop instead (see this module's own doc comment above). */
@@ -36,7 +43,7 @@ export function getStoragePublicBaseUrl(): string {
  * prefix stored on `product_images`/a homepage section's `ContentImage`, WITHOUT a size or
  * extension (buildImageStorageKey/buildContentImageStorageKey in apps/admin); this appends the
  * one size suffix apps/admin's own `buildImageObjectKey` uses. */
-export function buildImageUrl(base: string, storageKey: string, size: ImageSize = 1600): string {
+export function buildImageUrl(base: string, storageKey: string, size: ContentImageSize = 1600): string {
   return `${base}/${storageKey}/${size}.webp`;
 }
 
@@ -52,4 +59,53 @@ export function buildImageSrcSet(base: string, storageKey: string, sizes: readon
  * call. Never call this from a Client Component (see this module's own doc comment). */
 export function storageImageUrl(storageKey: string, size: ImageSize = 1600): string {
   return buildImageUrl(getStoragePublicBaseUrl(), storageKey, size);
+}
+
+
+/** The widths that exist for a content image. `undefined`/`null` = uploaded before retina variants
+ * existed, i.e. exactly the three base sizes. Unknown numbers are dropped (the JSON is untrusted
+ * input here), and the result is ascending. */
+export function resolveContentImageSizes(sizes: readonly number[] | null | undefined): ContentImageSize[] {
+  if (!sizes) return [...IMAGE_SIZES];
+  const known = CONTENT_IMAGE_SIZES.filter((size) => sizes.includes(size));
+  return known.length > 0 ? known : [...IMAGE_SIZES];
+}
+
+export interface ContentImageDimensions {
+  width: number | null;
+  height: number | null;
+  sizes: readonly number[] | null | undefined;
+}
+
+/** Pixel width of one variant. Variant names cap the LONG edge (`fit: "inside"` in apps/admin), so
+ * a portrait crop's "1600" file is narrower than 1600 — the `w` descriptor must be the real
+ * width or the browser mis-picks. Dimensions unknown -> the nominal size. */
+export function contentVariantWidth(size: number, width: number | null, height: number | null): number {
+  if (!width || !height) return size;
+  return Math.round(width * Math.min(1, size / Math.max(width, height)));
+}
+
+/** `srcset` over only the variants that exist. Variants that resolve to the same pixel width (a
+ * small original, where several sizes are the original resized to itself) are collapsed to the
+ * smallest name. Pure, like the other builders. */
+export function buildContentImageSrcSet(base: string, storageKey: string, image: ContentImageDimensions): string {
+  const seen = new Set<number>();
+  const entries: string[] = [];
+  for (const size of resolveContentImageSizes(image.sizes)) {
+    const descriptor = contentVariantWidth(size, image.width, image.height);
+    if (seen.has(descriptor)) continue;
+    seen.add(descriptor);
+    entries.push(`${buildImageUrl(base, storageKey, size)} ${descriptor}w`);
+  }
+  return entries.join(", ");
+}
+
+/** `sizes` for a full-bleed `object-cover` image in a box of fixed height. The box is always 100vw
+ * wide, but cover scales the image to fill BOTH axes, so when the box is tall relative to the
+ * viewport (a phone) the image is rendered wider than the viewport: `height * aspect`. Report the
+ * larger, otherwise the browser under-fetches on exactly the screens that look soft. */
+export function buildCoverSizes(aspectRatio: number | null, height: { value: number; unit: "px" | "vh" }): string {
+  if (!aspectRatio || !Number.isFinite(aspectRatio) || aspectRatio <= 0) return "100vw";
+  const rendered = Math.round(height.value * aspectRatio * 10) / 10;
+  return `max(100vw, ${rendered}${height.unit})`;
 }

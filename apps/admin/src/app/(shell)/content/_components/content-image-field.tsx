@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { Button, Input, Label } from "@ammari/ui";
-import { downscaleImageForUpload } from "@/lib/products/client-image-resize";
+import { CONTENT_MAX_LONG_EDGE, downscaleImageForUpload } from "@/lib/products/client-image-resize";
 import { uploadContentImageAction } from "../actions";
 
 // ---------- Content image upload field (docs/plans/storefront-cms.md, session 5) ----------
@@ -26,6 +26,8 @@ export interface ContentImageCropValue {
   width: number;
   height: number;
   previewUrl: string;
+  /** Widths that exist in storage; absent on images uploaded before retina variants existed. */
+  sizes?: number[];
 }
 
 export interface ContentImageFieldValue extends ContentImageCropValue {
@@ -154,7 +156,7 @@ export function ContentImageField({
     setStatus("Memproses foto...");
 
     try {
-      const resized = await downscaleImageForUpload(file);
+      const resized = await downscaleImageForUpload(file, CONTENT_MAX_LONG_EDGE);
       if (process.env.NODE_ENV !== "production") {
         const mb = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
         setStatus(`Memproses foto... (${mb(resized.inputBytes)}MB → ${mb(resized.outputBytes)}MB, ${resized.timingMs}ms)`);

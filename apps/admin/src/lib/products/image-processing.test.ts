@@ -5,6 +5,7 @@ import {
   ImageValidationError,
   MAX_UPLOAD_FILE_SIZE_BYTES,
   processUploadedImage,
+  selectRetinaSizes,
   sniffImageContentType,
 } from "./image-processing";
 
@@ -103,5 +104,37 @@ describe("processUploadedImage", () => {
       expect(meta.exif).toBeUndefined();
       expect(meta.orientation).toBeUndefined();
     }
+  });
+});
+
+describe("selectRetinaSizes", () => {
+  test("skips every retina width larger than the original (never upscales)", () => {
+    expect(selectRetinaSizes(1800, 1200)).toEqual([]);
+    expect(selectRetinaSizes(2399, 1000)).toEqual([]);
+  });
+  test("includes a width the original exactly matches or exceeds", () => {
+    expect(selectRetinaSizes(2400, 1600)).toEqual([2400]);
+    expect(selectRetinaSizes(3199, 2000)).toEqual([2400]);
+    expect(selectRetinaSizes(4000, 2667)).toEqual([2400, 3200]);
+  });
+  test("uses the long edge, since sizes cap it (portrait crop)", () => {
+    expect(selectRetinaSizes(2400, 3200)).toEqual([2400, 3200]);
+  });
+});
+
+describe("processUploadedImage retina variants", () => {
+  test("only produced when asked for, and never past the original", async () => {
+    const jpeg = await makeJpeg(2600, 1300);
+    const plain = await processUploadedImage(jpeg);
+    expect(plain.retina).toEqual({});
+    const withRetina = await processUploadedImage(jpeg, { includeRetina: true });
+    expect(Object.keys(withRetina.retina)).toEqual(["2400"]);
+    const meta = await sharp(withRetina.retina[2400]!).metadata();
+    expect(meta.width).toBe(2400);
+    expect(meta.format).toBe("webp");
+  });
+  test("a small original gets no retina files", async () => {
+    const result = await processUploadedImage(await makeJpeg(1400, 900), { includeRetina: true });
+    expect(result.retina).toEqual({});
   });
 });

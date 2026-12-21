@@ -22,7 +22,7 @@ function block(overrides: Partial<ResolvedFeatureBlock> = {}): ResolvedFeatureBl
     title: "Haura Dress",
     subtitle: "Koleksi terbaru",
     ctaLabel: "LIHAT",
-    image: { storageKey: "content/feature", altText: "Haura Dress", mobileStorageKey: null },
+    image: { storageKey: "content/feature", altText: "Haura Dress", mobileStorageKey: null, width: 3000, height: 3000, mobileWidth: null, mobileHeight: null, sizes: [400, 800, 1600, 2400], mobileSizes: null },
     linkedProduct,
     href: "/products/haura-dress?color=c1",
     ...overrides,
@@ -57,5 +57,26 @@ describe("FeatureBlockSection image link", () => {
     const { container } = render(<FeatureBlockSection block={block({ href: "" })} />);
     expect(container.querySelectorAll("a")).toHaveLength(0);
     expect(container.querySelector("img")).not.toBeNull();
+  });
+});
+
+describe("FeatureBlockSection image", () => {
+  test("is a lazy srcset image over only the variants that exist, sized for the cover crop", () => {
+    const { container } = render(<FeatureBlockSection block={block()} />);
+    const img = container.querySelector("img")!;
+    expect(img.getAttribute("loading")).toBe("lazy");
+    expect(img.getAttribute("srcset")).toBe(
+      "https://cdn.example.test/content/feature/400.webp 400w, https://cdn.example.test/content/feature/800.webp 800w, " +
+        "https://cdn.example.test/content/feature/1600.webp 1600w, https://cdn.example.test/content/feature/2400.webp 2400w",
+    );
+    // 1:1 photo in a 600px-tall box: on a phone it renders 600px wide, not 100vw.
+    expect(img.getAttribute("sizes")).toBe("max(100vw, 600px)");
+    expect(img.getAttribute("width")).toBe("3000");
+    expect(img.getAttribute("height")).toBe("3000");
+  });
+
+  test("an image uploaded before retina variants existed keeps the three base widths", () => {
+    const { container } = render(<FeatureBlockSection block={block({ image: { ...block().image!, sizes: null } })} />);
+    expect(container.querySelector("img")!.getAttribute("srcset")).not.toContain("2400");
   });
 });

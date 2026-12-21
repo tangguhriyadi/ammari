@@ -4,7 +4,7 @@ import type { HomepageSectionKey } from "@ammari/db/schema";
 import { getStorageClient, getStorageKeyPrefix } from "@/lib/storage";
 import { buildHeroOgImageKey } from "@ammari/db/storefront-settings";
 import { buildImageObjectKey } from "@/lib/products/image-keys";
-import { IMAGE_SIZES, logUploadTiming, processUploadedImage, type ImageSize } from "@/lib/products/image-processing";
+import { IMAGE_SIZES, RETINA_IMAGE_SIZES, logUploadTiming, processUploadedImage, type ContentImageSize } from "@/lib/products/image-processing";
 import { ActionError } from "@/lib/errors";
 import { buildContentImageStorageKey } from "./content-image-keys";
 
@@ -62,9 +62,15 @@ export interface UploadedContentImage {
    * itself, same split apps/admin/src/lib/products/image-queries.ts's buildImageUrls draws for
    * product photos. */
   previewUrl: string;
+  /** Every width that now exists in storage (long-edge caps, ascending) — the storefront builds its
+   * srcset from this instead of guessing which retina files were generated. */
+  sizes: number[];
 }
 
-/** Processes + uploads one content image's 3 WebP sizes under a brand-new `imageId` — replacing
+/** Every size a content image can have, for deletion (a size that was never written is a no-op). */
+const ALL_CONTENT_IMAGE_SIZES: readonly ContentImageSize[] = [...IMAGE_SIZES, ...RETINA_IMAGE_SIZES];
+
+/** Processes + uploads one content image's 3 base WebP sizes (+ 2400/3200 retina when the original is that large) under a brand-new `imageId` — replacing
  * an image is always a NEW upload, never an overwrite of the old objects (docs/plans/
  * storefront-cms.md's "Image uploads": "replacing an image means uploading a new one (new
  * imageId, new objects in the bucket) and only then overwriting the old storageKey in the draft
@@ -76,7 +82,7 @@ export async function uploadContentImage(input: {
   fileBuffer: Buffer;
 }): Promise<UploadedContentImage> {
   const sharpStarted = performance.now();
-  const processed = await processUploadedImage(input.fileBuffer);
+  const processed = await processUploadedImage(input.fileBuffer, { includeRetina: true });
   const sharpMs = performance.now() - sharpStarted;
   assertMinDimensions(input.variant, processed.width, processed.height);
 
@@ -88,11 +94,18 @@ export async function uploadContentImage(input: {
     imageId,
   });
 
-  const putSizes: ImageSize[] = [];
+  const buffers: [ContentImageSize, Buffer][] = [
+    ...IMAGE_SIZES.map((size): [ContentImageSize, Buffer] => [size, processed.sizes[size]]),
+    ...RETINA_IMAGE_SIZES.flatMap((size): [ContentImageSize, Buffer][] => {
+      const buffer = processed.retina[size];
+      return buffer ? [[size, buffer]] : [];
+    }),
+  ];
+  const putSizes: ContentImageSize[] = [];
   const s3Started = performance.now();
   try {
-    for (const size of IMAGE_SIZES) {
-      await storage.put(buildImageObjectKey(storageKey, size), processed.sizes[size], "image/webp");
+    for (const [size, buffer] of buffers) {
+      await storage.put(buildImageObjectKey(storageKey, size), buffer, "image/webp");
       putSizes.push(size);
     }
   } catch {
@@ -103,7 +116,7 @@ export async function uploadContentImage(input: {
     sharpMs,
     s3Ms: performance.now() - s3Started,
     inputBytes: input.fileBuffer.length,
-    outputBytes: IMAGE_SIZES.reduce((sum, size) => sum + processed.sizes[size].length, 0),
+    outputBytes: buffers.reduce((sum, [, buffer]) => sum + buffer.length, 0),
   });
 
   return {
@@ -111,6 +124,7 @@ export async function uploadContentImage(input: {
     width: processed.width,
     height: processed.height,
     previewUrl: storage.publicUrl(buildImageObjectKey(storageKey, 800)),
+    sizes: putSizes,
   };
 }
 
@@ -120,7 +134,7 @@ export async function uploadContentImage(input: {
  * logged (never silently swallowed) rather than failing the caller's own save/publish/discard. */
 export async function deleteContentImageObjects(
   storageKey: string,
-  sizes: readonly ImageSize[] = IMAGE_SIZES,
+  sizes: readonly ContentImageSize[] = ALL_CONTENT_IMAGE_SIZES,
 ): Promise<void> {
   const storage = getStorageClient();
   await Promise.allSettled(

@@ -33,6 +33,10 @@ export const contentImageSchema = z
     mobileStorageKey: z.string().min(1).nullable(),
     mobileWidth: z.number().int().positive().nullable(),
     mobileHeight: z.number().int().positive().nullable(),
+    // Widths that exist in storage for each crop (long-edge caps). Optional: images uploaded before
+    // retina variants existed have none, and the storefront treats absent as 400/800/1600.
+    sizes: z.array(z.number().int().positive()).optional(),
+    mobileSizes: z.array(z.number().int().positive()).optional(),
   })
   .refine(
     (image) =>

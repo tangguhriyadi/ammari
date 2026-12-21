@@ -11,6 +11,24 @@ sharp.concurrency(1);
 export const IMAGE_SIZES = [400, 800, 1600] as const;
 export type ImageSize = (typeof IMAGE_SIZES)[number];
 
+/** Extra retina widths, generated ONLY for content images (homepage hero / feature block) and
+ * only when the original is at least that large — product photos keep IMAGE_SIZES alone. */
+export const RETINA_IMAGE_SIZES = [2400, 3200] as const;
+export type RetinaImageSize = (typeof RETINA_IMAGE_SIZES)[number];
+export type ContentImageSize = ImageSize | RetinaImageSize;
+/** WebP quality per size. Default (80) for the base widths; the two big ones trade a little
+ * fidelity for bytes — at 2-3x the pixel count the artefacts are below the display's resolving
+ * power, and a 3200px file at q80 would be several MB on a mobile connection. */
+const WEBP_QUALITY: Record<number, number> = { 2400: 70, 3200: 62 };
+
+/** Which retina widths to generate for an original of this (post-rotation) size. Sizes cap the
+ * LONG edge (`fit: "inside"`), so compare against it; a width larger than the original is
+ * skipped rather than upscaled. */
+export function selectRetinaSizes(width: number, height: number): RetinaImageSize[] {
+  const longEdge = Math.max(width, height);
+  return RETINA_IMAGE_SIZES.filter((size) => size <= longEdge);
+}
+
 export const MAX_UPLOAD_FILE_SIZE_BYTES = 10 * 1024 * 1024;
 // 40 megapixels — comfortably above any real product photo, well below what would risk
 // exhausting the VPS's 2 GB RAM during decode (libvips' peak memory scales with pixel count).
@@ -61,6 +79,8 @@ export interface ProcessedImage {
   height: number;
   /** One WebP buffer per size in IMAGE_SIZES, never upscaled past the (rotated) original. */
   sizes: Record<ImageSize, Buffer>;
+  /** Only populated when `includeRetina` was requested, and only for widths the original covers. */
+  retina: Partial<Record<RetinaImageSize, Buffer>>;
 }
 
 /** Full pipeline for one uploaded file: validate (size, then real content type via magic
@@ -69,7 +89,10 @@ export interface ProcessedImage {
  * per IMAGE_SIZES entry, each capped with `withoutEnlargement: true` so a smaller original is
  * never upscaled. `limitInputPixels` + `failOn: "error"` guard the VPS's limited RAM against an
  * oversized or corrupt file; both turn into the same friendly `ImageValidationError`. */
-export async function processUploadedImage(buffer: Buffer): Promise<ProcessedImage> {
+export async function processUploadedImage(
+  buffer: Buffer,
+  options: { includeRetina?: boolean } = {},
+): Promise<ProcessedImage> {
   if (buffer.length > MAX_UPLOAD_FILE_SIZE_BYTES) {
     throw new ImageValidationError("Ukuran file maksimal 10 MB.");
   }
@@ -105,7 +128,17 @@ export async function processUploadedImage(buffer: Buffer): Promise<ProcessedIma
       .toBuffer();
   }
 
-  return { width, height, sizes: sizes as Record<ImageSize, Buffer> };
+  const retina: Partial<Record<RetinaImageSize, Buffer>> = {};
+  if (options.includeRetina) {
+    for (const size of selectRetinaSizes(width, height)) {
+      retina[size] = await sharp(rotated, { limitInputPixels: MAX_INPUT_PIXELS })
+        .resize({ width: size, height: size, fit: "inside", withoutEnlargement: true })
+        .webp({ quality: WEBP_QUALITY[size] })
+        .toBuffer();
+    }
+  }
+
+  return { width, height, sizes: sizes as Record<ImageSize, Buffer>, retina };
 }
 
 /** Logs one line per upload with ms spent in sharp processing vs. the S3 PUT loop, plus input/

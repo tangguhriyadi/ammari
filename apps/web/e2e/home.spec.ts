@@ -1,6 +1,25 @@
 import { expect, test } from "@playwright/test";
 import { E2E_FEATURE_BLOCK_TITLE, E2E_HOMEPAGE_TITLE, E2E_WHY_AMMARI_HEADING } from "./storefront-fixtures";
 
+// Pixel dimensions of the seeded fixtures (storefront-fixtures.ts). Variants are named by their LONG
+// edge, so a variant's srcset `w` descriptor is its real pixel width, not its file name — e.g. the
+// 750x1000 mobile crop's 1600.webp is 750w. Fixtures are legacy images: the three base sizes only.
+const BASE_SIZES = [400, 800, 1600];
+const HERO_MOBILE_FIXTURE = { width: 750, height: 1000 };
+const HERO_DESKTOP_FIXTURE = { width: 1600, height: 2400 };
+const FEATURE_FIXTURE = { width: 1600, height: 1600 };
+
+/** The descriptors a srcset must carry: one per existing variant, real width, ascending, no dupes. */
+function expectedWidths({ width, height }: { width: number; height: number }): number[] {
+  const widths = BASE_SIZES.map((size) => Math.round(width * Math.min(1, size / Math.max(width, height))));
+  return [...new Set(widths)].sort((a, b) => a - b);
+}
+
+/** Parses "<url> <n>w, ..." into its widths, in document order (so order is asserted too). */
+function realWidthDescriptors(srcset: string | null): number[] {
+  return (srcset ?? "").split(",").map((entry) => Number(/(\d+)w\s*$/.exec(entry.trim())?.[1]));
+}
+
 // docs/plans/storefront-cms.md session 7's own testing plan: "homepage renders the published
 // sections in order ... hidden sections don't render" — at both 390px (CLAUDE.md's mobile list-
 // page rule) and the Playwright project default desktop viewport.
@@ -41,6 +60,28 @@ test.describe("/ renders the published homepage", () => {
     await expect(page.getByRole("heading", { level: 2, name: E2E_HOMEPAGE_TITLE })).toBeVisible();
     await expect(page.getByRole("heading", { level: 2, name: E2E_WHY_AMMARI_HEADING })).toBeVisible();
     await expect(page.getByRole("heading", { level: 3, name: E2E_FEATURE_BLOCK_TITLE })).toBeVisible();
+  });
+
+  test("hero is the eager high-priority LCP image and the feature block is lazy, both with srcset + sizes, at 390px and 1280px", async ({ page }) => {
+    for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
+      await page.setViewportSize(viewport);
+      await page.goto("/");
+
+      const heroImg = page.locator("section picture img").first();
+      await expect(heroImg).toHaveAttribute("fetchpriority", "high");
+      await expect(heroImg).toHaveAttribute("loading", "eager");
+      await expect(heroImg).toHaveAttribute("sizes", /max\(100vw, /);
+      // The <img> carries the mobile crop; the desktop crop is the <source>.
+      expect(realWidthDescriptors(await heroImg.getAttribute("srcset"))).toEqual(expectedWidths(HERO_MOBILE_FIXTURE));
+      const heroSource = page.locator("section picture source").first();
+      expect(realWidthDescriptors(await heroSource.getAttribute("srcset"))).toEqual(expectedWidths(HERO_DESKTOP_FIXTURE));
+
+      const section = page.locator("section").filter({ has: page.getByRole("heading", { level: 3, name: E2E_FEATURE_BLOCK_TITLE }) });
+      const featureImg = section.locator("img").first();
+      await expect(featureImg).toHaveAttribute("loading", "lazy");
+      await expect(featureImg).toHaveAttribute("sizes", "max(100vw, 600px)");
+      expect(realWidthDescriptors(await featureImg.getAttribute("srcset"))).toEqual(expectedWidths(FEATURE_FIXTURE));
+    }
   });
 
   test("Hero CTA is outlined by default and fills to the solid brand colour on hover, at 390px and 1280px", async ({ page }) => {
