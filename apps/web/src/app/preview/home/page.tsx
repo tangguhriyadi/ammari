@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { getDraftHomepageContent, getStorefrontProductTiles } from "@ammari/db/storefront";
+import { getDraftHomepageContent, getReadyVideosByIds, getStorefrontProductTiles } from "@ammari/db/storefront";
 import { verifyHomepagePreviewToken } from "@/lib/preview/token";
 import { buildHomepageView } from "@/lib/content/homepage-view";
-import { collectHomepageProductRefs, resolveHomepageView } from "@/lib/content/homepage-resolve";
+import { collectHomepageProductRefs, collectHomepageVideoIds, resolveHomepageView } from "@/lib/content/homepage-resolve";
+import { readyHeroVideoMap } from "@/lib/content/homepage-data";
 import { priceTiles } from "@/lib/content/storefront-price";
 import { HomepageSections } from "@/components/homepage/homepage-sections";
 
@@ -32,7 +33,8 @@ export default async function PreviewHomePage({
   const draftView = buildHomepageView(sections);
   const refs = collectHomepageProductRefs(draftView);
   const tiles = refs.length > 0 ? await getStorefrontProductTiles(refs) : [];
-  const view = resolveHomepageView(draftView, priceTiles(tiles, new Date()));
+  const videos = await getReadyVideosByIds(collectHomepageVideoIds(draftView));
+  const view = resolveHomepageView(draftView, priceTiles(tiles, new Date()), readyHeroVideoMap(videos));
 
   return (
     <div className="flex flex-col">

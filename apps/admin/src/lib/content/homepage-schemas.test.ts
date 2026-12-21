@@ -1,8 +1,14 @@
 import { describe, expect, test } from "vitest";
 import {
+  buildLegacyHeroMirror,
   contentImageSchema,
   featureBlockContentSchema,
   heroContentSchema,
+  heroSlideFromLegacy,
+  heroSlideSchema,
+  heroVideoIds,
+  internalPathSchema,
+  legacyHeroContentSchema,
   productGridContentSchema,
   whyAmmariContentSchema,
 } from "./homepage-schemas";
@@ -51,9 +57,9 @@ describe("contentImageSchema", () => {
   });
 });
 
-describe("heroContentSchema", () => {
+describe("legacyHeroContentSchema (pre-carousel shape)", () => {
   test("accepts an anchor CTA with no product reference", () => {
-    const result = heroContentSchema.safeParse({
+    const result = legacyHeroContentSchema.safeParse({
       eyebrow: "Koleksi Terbaru",
       headline: "Gamis Syar'i\nuntuk Setiap Momen",
       ctaLabel: "Belanja Sekarang",
@@ -64,7 +70,7 @@ describe("heroContentSchema", () => {
   });
 
   test("accepts a product CTA with a color reference", () => {
-    const result = heroContentSchema.safeParse({
+    const result = legacyHeroContentSchema.safeParse({
       eyebrow: "",
       headline: "Headline",
       ctaLabel: "Lihat",
@@ -75,7 +81,7 @@ describe("heroContentSchema", () => {
   });
 
   test("rejects a blank headline", () => {
-    const result = heroContentSchema.safeParse({
+    const result = legacyHeroContentSchema.safeParse({
       eyebrow: "",
       headline: "   ",
       ctaLabel: "Lihat",
@@ -86,7 +92,7 @@ describe("heroContentSchema", () => {
   });
 
   test("rejects a product CTA missing a productId", () => {
-    const result = heroContentSchema.safeParse({
+    const result = legacyHeroContentSchema.safeParse({
       eyebrow: "",
       headline: "Headline",
       ctaLabel: "Lihat",
@@ -97,7 +103,7 @@ describe("heroContentSchema", () => {
   });
 
   test("rejects an unknown ctaTarget type", () => {
-    const result = heroContentSchema.safeParse({
+    const result = legacyHeroContentSchema.safeParse({
       eyebrow: "",
       headline: "Headline",
       ctaLabel: "Lihat",
@@ -108,7 +114,7 @@ describe("heroContentSchema", () => {
   });
 
   test("accepts a real uploaded image", () => {
-    const result = heroContentSchema.safeParse({
+    const result = legacyHeroContentSchema.safeParse({
       eyebrow: "",
       headline: "Headline",
       ctaLabel: "Lihat",
@@ -119,7 +125,7 @@ describe("heroContentSchema", () => {
   });
 
   test("rejects an image missing required alt text", () => {
-    const result = heroContentSchema.safeParse({
+    const result = legacyHeroContentSchema.safeParse({
       eyebrow: "",
       headline: "Headline",
       ctaLabel: "Lihat",
@@ -260,5 +266,68 @@ describe("whyAmmariContentSchema", () => {
       points: [point("syari_design", "")],
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe("hero carousel slides (docs/plans/hero-carousel-and-product-video.md §2.1)", () => {
+  const slide = (overrides: Record<string, unknown> = {}) => ({
+    id: "11111111-1111-4111-8111-111111111111",
+    isActive: true,
+    media: null,
+    eyebrow: "",
+    title: "Koleksi Raya",
+    subtitle: "",
+    ctaLabel: "",
+    ctaTarget: { type: "anchor" },
+    textTone: "dark",
+    textPosition: "left",
+    ...overrides,
+  });
+  const id = (n: number) => `11111111-1111-4111-8111-11111111111${n}`;
+
+  test("accepts 1 to 6 slides with at least one active, refuses 0, 7, all inactive and duplicate ids", () => {
+    expect(heroContentSchema.safeParse({ slides: [slide()] }).success).toBe(true);
+    expect(heroContentSchema.safeParse({ slides: Array.from({ length: 6 }, (_, n) => slide({ id: id(n) })) }).success).toBe(true);
+    expect(heroContentSchema.safeParse({ slides: [] }).success).toBe(false);
+    expect(heroContentSchema.safeParse({ slides: Array.from({ length: 7 }, (_, n) => slide({ id: id(n) })) }).success).toBe(false);
+    expect(heroContentSchema.safeParse({ slides: [slide({ isActive: false })] }).success).toBe(false);
+    expect(heroContentSchema.safeParse({ slides: [slide(), slide()] }).success).toBe(false);
+  });
+
+  test("text tone, position and media kinds are closed sets; a video needs a description", () => {
+    expect(heroSlideSchema.safeParse(slide({ textTone: "red" })).success).toBe(false);
+    expect(heroSlideSchema.safeParse(slide({ textPosition: "top" })).success).toBe(false);
+    expect(heroSlideSchema.safeParse(slide({ media: { kind: "video", videoId: id(2), altText: "Model berjalan" } })).success).toBe(true);
+    expect(heroSlideSchema.safeParse(slide({ media: { kind: "video", videoId: id(2), altText: " " } })).success).toBe(false);
+    expect(heroSlideSchema.safeParse(slide({ media: { kind: "gif", url: "x" } })).success).toBe(false);
+  });
+
+  test("a button path must stay on this site", () => {
+    for (const path of ["/", "/products/cyra", "/products/cyra?color=abc#ukuran", "/about-us"]) {
+      expect(internalPathSchema.safeParse(path).success, path).toBe(true);
+    }
+    for (const path of ["//evil.example", "/\\evil.example", "https://evil.example", "javascript:alert(1)", "products/cyra", "/a b", `/${"a".repeat(200)}`]) {
+      expect(internalPathSchema.safeParse(path).success, path).toBe(false);
+    }
+  });
+
+  test("the legacy mirror follows the first ACTIVE slide; path targets mirror as the anchor, video slides as no image", () => {
+    const image = { storageKey: "k", altText: "a", width: 10, height: 10, mobileStorageKey: null, mobileWidth: null, mobileHeight: null };
+    const slides = heroContentSchema.parse({
+      slides: [
+        slide({ id: id(1), isActive: false, title: "Hidden" }),
+        slide({ id: id(2), title: "Shown", eyebrow: "E", ctaLabel: "Lihat", ctaTarget: { type: "path", path: "/about" }, media: { kind: "image", image } }),
+      ],
+    }).slides;
+    expect(buildLegacyHeroMirror(slides)).toEqual({ eyebrow: "E", headline: "Shown", ctaLabel: "Lihat", ctaTarget: { type: "anchor" }, image });
+    const videoOnly = heroContentSchema.parse({ slides: [slide({ media: { kind: "video", videoId: id(3), altText: "v" } })] }).slides;
+    expect(buildLegacyHeroMirror(videoOnly).image).toBeNull();
+  });
+
+  test("a pre-carousel hero becomes one dark, left-aligned slide; video ids are collected from any shape", () => {
+    const legacy = legacyHeroContentSchema.parse({ eyebrow: "", headline: "H", ctaLabel: "L", ctaTarget: { type: "anchor" }, image: null });
+    expect(heroSlideFromLegacy(legacy, id(4))).toMatchObject({ id: id(4), title: "H", media: null, textTone: "dark", textPosition: "left" });
+    expect(heroVideoIds({ slides: [slide({ media: { kind: "video", videoId: "v1", altText: "a" } }), slide(), null] })).toEqual(["v1"]);
+    expect(heroVideoIds("garbage")).toEqual([]);
   });
 });

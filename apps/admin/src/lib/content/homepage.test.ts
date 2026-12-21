@@ -1,11 +1,13 @@
 import sharp from "sharp";
-import { eq } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { withRollback, type TestDatabase } from "@ammari/db/test-utils";
 import { insertProductVariant } from "@ammari/db/test-fixtures";
-import { auditLog, productVariants, products, storefrontHomepageSections } from "@ammari/db/schema";
+import { auditLog, mediaVideos, productVariants, products, storefrontHomepageSections } from "@ammari/db/schema";
+import type { HeroSlide } from "./homepage-schemas";
 import { InMemoryStorageClient } from "@ammari/storage";
 import { __setStorageClientForTests } from "@/lib/storage";
+import { __setVideoSourceStorageForTests } from "@/lib/videos/runtime";
 import { ActionError } from "@/lib/errors";
 import { uploadContentImage } from "./content-image-queries";
 import {
@@ -615,6 +617,103 @@ describe("publishHomepageSections: Hero OG image", () => {
       expect(await publishedOgKey(tx)).toBeNull();
       const section = await getHomepageSection("hero", tx);
       expect(section?.publishedContent).toMatchObject({ headline: "Hero" });
+    });
+  });
+});
+
+describe("saveHeroDraft: carousel slides (docs/plans/hero-carousel-and-product-video.md §2.1)", () => {
+  const slide = (overrides: Partial<HeroSlide> = {}): HeroSlide => ({
+    id: crypto.randomUUID(),
+    isActive: true,
+    media: null,
+    eyebrow: "",
+    title: "Slide",
+    subtitle: "",
+    ctaLabel: "",
+    ctaTarget: { type: "anchor" },
+    textTone: "dark",
+    textPosition: "left",
+    ...overrides,
+  });
+
+  test("stores the slides plus the legacy keys mirrored from the first ACTIVE slide", async () => {
+    await withRollback(async (tx) => {
+      await saveHeroDraft(
+        {
+          isVisible: true,
+          content: {
+            slides: [slide({ isActive: false, title: "Hidden" }), slide({ title: "Shown", ctaLabel: "Lihat", ctaTarget: { type: "path", path: "/about" } })],
+          },
+        },
+        ACTOR_ID,
+        tx,
+      );
+      const section = await getHomepageSection("hero", tx);
+      expect(section?.draftContent).toMatchObject({ headline: "Shown", ctaLabel: "Lihat", ctaTarget: { type: "anchor" }, image: null });
+      expect((section?.draftContent as { slides: unknown[] }).slides).toHaveLength(2);
+    });
+  });
+
+  test("a slide may only use a hero video that has not failed", async () => {
+    await withRollback(async (tx) => {
+      const insertVideo = async (ownerKind: "hero" | "product", status: "processing" | "failed", productId: string | null = null) => {
+        const [row] = await tx
+          .insert(mediaVideos)
+          .values({ ownerKind, productId, status, failureReason: status === "failed" ? "x" : null, sourceKey: `t/video-sources/${crypto.randomUUID()}/source.mp4`, sourceContentType: "video/mp4", sourceBytes: 1 })
+          .returning({ id: mediaVideos.id });
+        return row!.id;
+      };
+      const ok = await insertVideo("hero", "processing");
+      await saveHeroDraft({ isVisible: true, content: { slides: [slide({ media: { kind: "video", videoId: ok, altText: "Model" } })] } }, ACTOR_ID, tx);
+
+      const failed = await insertVideo("hero", "failed");
+      await expect(
+        saveHeroDraft({ isVisible: true, content: { slides: [slide({ media: { kind: "video", videoId: failed, altText: "Model" } })] } }, ACTOR_ID, tx),
+      ).rejects.toThrow(ActionError);
+
+      const { product } = await insertProductVariant(tx);
+      const productVideo = await insertVideo("product", "processing", product.id);
+      await expect(
+        saveHeroDraft({ isVisible: true, content: { slides: [slide({ media: { kind: "video", videoId: productVideo, altText: "Model" } })] } }, ACTOR_ID, tx),
+      ).rejects.toThrow(ActionError);
+    });
+  });
+});
+
+describe("hero video cleanup", () => {
+  afterEach(() => {
+    __setStorageClientForTests(undefined);
+    __setVideoSourceStorageForTests(undefined);
+  });
+
+  test("a save deletes hero videos older than an hour that neither draft nor published uses; used and recent ones stay", async () => {
+    __setStorageClientForTests(new InMemoryStorageClient());
+    const deletedSources: string[] = [];
+    __setVideoSourceStorageForTests({
+      createUploadUrl: async () => ({ url: "", headers: {} }),
+      head: async () => null,
+      downloadToFile: async () => undefined,
+      delete: async (key) => {
+        deletedSources.push(key);
+      },
+    });
+    await withRollback(async (tx) => {
+      const insert = async (age: string) => {
+        const [row] = await tx
+          .insert(mediaVideos)
+          .values({ ownerKind: "hero", status: "processing", sourceKey: `t/video-sources/${crypto.randomUUID()}/source.mp4`, sourceContentType: "video/mp4", sourceBytes: 1 })
+          .returning({ id: mediaVideos.id });
+        await tx.execute(sql`update media_videos set created_at = now() - ${age}::interval where id = ${row!.id}`);
+        return row!.id;
+      };
+      const used = await insert("2 hours");
+      const unused = await insert("2 hours");
+      const recent = await insert("5 minutes");
+      const slide = { id: crypto.randomUUID(), isActive: true, media: { kind: "video" as const, videoId: used, altText: "Model" }, eyebrow: "", title: "T", subtitle: "", ctaLabel: "", ctaTarget: { type: "anchor" as const }, textTone: "dark" as const, textPosition: "left" as const };
+      await saveHeroDraft({ isVisible: true, content: { slides: [slide] } }, ACTOR_ID, tx);
+      const left = await tx.select({ id: mediaVideos.id }).from(mediaVideos).where(inArray(mediaVideos.id, [used, unused, recent]));
+      expect(left.map((row) => row.id).sort()).toEqual([used, recent].sort());
+      expect(deletedSources).toHaveLength(1);
     });
   });
 });

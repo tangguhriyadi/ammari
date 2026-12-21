@@ -144,6 +144,9 @@ import active-upstream.caddy
 }
 
 :8081 {
+	@adminInternal path /api/internal/* /api/video-uploads/*
+	respond @adminInternal 404
+	request_header X-Ammari-Proxy caddy
 	import active_upstream_admin
 }
 
@@ -233,6 +236,12 @@ admin.ammari.id {
 	# Same reasoning as web's own /api/test/* block above — apps/admin's e2e sign-in backdoor
 	# (/api/test/login) must never be reachable from the public internet regardless of what its
 	# own code-level gate currently evaluates to.
+	# The admin image's internal route (the video worker's queue, called by the cron service on the
+	# internal network) and the local-dev-only video upload route are never public
+	# (docs/plans/hero-carousel-and-product-video.md §3). Both also refuse in code.
+	@adminInternal path /api/internal/* /api/video-uploads/*
+	respond @adminInternal 404
+	request_header X-Ammari-Proxy caddy
 	@apitest path /api/test/*
 	respond @apitest 404
 	import active_upstream_admin

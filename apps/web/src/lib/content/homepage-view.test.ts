@@ -71,16 +71,63 @@ describe("buildHomepageView", () => {
     const withProduct = buildHomepageView(
       sections({ hero: { content: { headline: "x", eyebrow: "x", ctaLabel: "x", ctaTarget: { type: "product", productId: "p1", fabricColorId: null }, image: null } } }),
     );
-    expect(withProduct.hero?.ctaTarget).toEqual({ type: "product", ref: { productId: "p1", fabricColorId: null } });
+    expect(withProduct.hero?.slides[0]?.ctaTarget).toEqual({ type: "product", ref: { productId: "p1", fabricColorId: null } });
 
     const malformed = buildHomepageView(
       sections({ hero: { content: { headline: "x", eyebrow: "x", ctaLabel: "x", ctaTarget: { type: "product" }, image: null } } }),
     );
-    expect(malformed.hero?.ctaTarget).toEqual({ type: "anchor" });
+    expect(malformed.hero?.slides[0]?.ctaTarget).toEqual({ type: "anchor" });
   });
 
   test("completely malformed content (wrong type) never throws — treated as empty", () => {
     expect(() => buildHomepageView(sections({ hero: { content: "not an object" as never } }))).not.toThrow();
     expect(buildHomepageView(sections({ hero: { content: "not an object" as never } })).hero).toBeNull();
+  });
+});
+
+describe("hero carousel slides", () => {
+  const slide = (overrides: Record<string, unknown> = {}) => ({
+    id: "s1",
+    isActive: true,
+    media: null,
+    eyebrow: "",
+    title: "Judul",
+    subtitle: "Sub",
+    ctaLabel: "Lihat",
+    ctaTarget: { type: "anchor" },
+    textTone: "light",
+    textPosition: "center",
+    ...overrides,
+  });
+
+  test("reads active slides in order, skipping inactive and title-less ones", () => {
+    const view = buildHomepageView(
+      sections({ hero: { content: { headline: "legacy", slides: [slide({ id: "a" }), slide({ id: "b", isActive: false }), slide({ id: "c", title: "" }), slide({ id: "d" })] } } }),
+    );
+    expect(view.hero?.slides.map((item) => item.id)).toEqual(["a", "d"]);
+    expect(view.hero?.slides[0]).toMatchObject({ textTone: "light", textPosition: "center", subtitle: "Sub" });
+  });
+
+  test("an unsafe path target falls back to the page anchor", () => {
+    for (const path of ["//evil.example", "/\\evil.example", "https://evil.example", "javascript:alert(1)"]) {
+      const view = buildHomepageView(sections({ hero: { content: { slides: [slide({ ctaTarget: { type: "path", path } })] } } }));
+      expect(view.hero?.slides[0]?.ctaTarget).toEqual({ type: "anchor" });
+    }
+    const ok = buildHomepageView(sections({ hero: { content: { slides: [slide({ ctaTarget: { type: "path", path: "/products/cyra?color=x" } })] } } }));
+    expect(ok.hero?.slides[0]?.ctaTarget).toEqual({ type: "path", path: "/products/cyra?color=x" });
+  });
+
+  test("a video slide keeps its video id; a hero whose slides are all inactive is not rendered", () => {
+    const view = buildHomepageView(
+      sections({ hero: { content: { slides: [slide({ media: { kind: "video", videoId: "v1", altText: "Model" } })] } } }),
+    );
+    expect(view.hero?.slides[0]).toMatchObject({ video: { videoId: "v1", altText: "Model" }, image: null });
+    expect(buildHomepageView(sections({ hero: { content: { slides: [slide({ isActive: false })] } } })).hero).toBeNull();
+  });
+
+  test("a pre-carousel hero (no slides key) renders as one slide, as it looked", () => {
+    const view = buildHomepageView(sections({}));
+    expect(view.hero?.slides).toHaveLength(1);
+    expect(view.hero?.slides[0]).toMatchObject({ title: "Graceful in every thread", eyebrow: "Koleksi", textTone: "dark", textPosition: "left" });
   });
 });

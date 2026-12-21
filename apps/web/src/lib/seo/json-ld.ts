@@ -187,3 +187,38 @@ export function buildBreadcrumbJsonLd(items: readonly { name: string; url: strin
 }
 
 export const HOME_BREADCRUMB_NAME = "Beranda";
+
+/** ISO 8601 duration for a video length ("PT1M5S", "PT9S"), whole seconds (at least 1). */
+export function isoDuration(durationMs: number): string {
+  const total = Math.max(1, Math.round(durationMs / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `PT${minutes > 0 ? `${minutes}M` : ""}${seconds > 0 || minutes === 0 ? `${seconds}S` : ""}`;
+}
+
+export interface VideoObjectJsonLdInput {
+  name: string;
+  description: string;
+  /** Absolute JPEG poster URL. */
+  thumbnailUrl: string;
+  /** Absolute URL of a playable file (the largest MP4). */
+  contentUrl: string;
+  /** ISO 8601 date-time. */
+  uploadDate: string;
+  durationMs: number;
+}
+
+/** One product video (docs/plans/hero-carousel-and-product-video.md §5), emitted next to the
+ * ProductGroup rather than nested in it: Google's video rich results read standalone VideoObjects. */
+export function buildVideoObjectJsonLd(input: VideoObjectJsonLdInput): JsonLd {
+  return {
+    "@context": "https://schema.org",
+    "@type": "VideoObject",
+    name: input.name,
+    description: input.description,
+    thumbnailUrl: [input.thumbnailUrl],
+    contentUrl: input.contentUrl,
+    uploadDate: input.uploadDate,
+    duration: isoDuration(input.durationMs),
+  };
+}

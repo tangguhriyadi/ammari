@@ -11,7 +11,8 @@ import { siteOrigin } from "@/lib/site-origin";
 import { productMetaDescription } from "@/lib/seo/descriptions";
 import { publicPageRobots } from "@/lib/seo/indexing";
 import { htmlToPlainText } from "@/lib/seo/text";
-import { buildBreadcrumbJsonLd, buildProductJsonLd, HOME_BREADCRUMB_NAME, SITE_NAME, type ProductVariantJsonLdInput } from "@/lib/seo/json-ld";
+import { buildBreadcrumbJsonLd, buildProductJsonLd, buildVideoObjectJsonLd, HOME_BREADCRUMB_NAME, SITE_NAME, type ProductVariantJsonLdInput } from "@/lib/seo/json-ld";
+import { largestMp4 } from "@/lib/video/video-sources";
 import { JsonLd } from "@/components/json-ld";
 import { isCartEnabled } from "@/lib/cart-flag";
 import { getStoreContact, getWhatsappNumber } from "@/lib/store-settings";
@@ -75,6 +76,25 @@ function productVariantsForJsonLd(view: ReturnType<typeof buildProductView>): Pr
     return sku
       ? [{ sku, colorId: color.id, colorName: color.name, size: null, image, available: view.allsizeAvailableByColor?.[color.id] ?? false }]
       : [];
+  });
+}
+
+/** One VideoObject per ready product video: the poster JPEG and the largest MP4, absolute. */
+function productVideosJsonLd(view: ReturnType<typeof buildProductView>, description: string) {
+  const base = view.videos.length > 0 ? getStoragePublicBaseUrl() : "";
+  return view.videos.flatMap((video) => {
+    const mp4 = largestMp4(video.video.renditions);
+    if (!mp4) return [];
+    return [
+      buildVideoObjectJsonLd({
+        name: video.altText,
+        description: description || `${view.name} | ${SITE_NAME}`,
+        thumbnailUrl: `${base}/${video.storageKey}/1600.jpg`,
+        contentUrl: `${base}/${video.video.storageKey}/${mp4.file}`,
+        uploadDate: video.uploadedAt,
+        durationMs: video.video.durationMs,
+      }),
+    ];
   });
 }
 
@@ -225,6 +245,7 @@ export default async function ProductPage({
     priceValidUntil: priceValidUntil(price),
     variants: productVariantsForJsonLd(view),
   });
+  const videoJsonLd = productVideosJsonLd(view, sanitizedDescription ? htmlToPlainText(sanitizedDescription).slice(0, 500) : "");
   const breadcrumbJsonLd = buildBreadcrumbJsonLd([
     { name: HOME_BREADCRUMB_NAME, url: `${siteOrigin()}/` },
     { name: product.name, url: canonicalUrl },
@@ -233,6 +254,9 @@ export default async function ProductPage({
   return (
     <>
       <JsonLd data={productJsonLd} />
+      {videoJsonLd.map((data, index) => (
+        <JsonLd key={index} data={data} />
+      ))}
       <JsonLd data={breadcrumbJsonLd} />
       <Container className="flex flex-col gap-10 py-6 md:py-10">
         <ProductPurchasePanel

@@ -1,0 +1,336 @@
+# Hero carousel and product video
+
+Status: **implemented 2026-12-21 (one session); transcode timings not yet measured (§8).** Builds on `d09040b` (retina variants
+for hero and feature images). Storefront rules (docs/design/storefront.md §2) apply throughout:
+Indonesian copy, no gateway or shipping-origin city names, brand colours only.
+
+Parts: **A** homepage hero carousel, **B** product page video, **C** the video upload and transcode
+pipeline that A and B share.
+
+## 1. What exists today
+
+- Hero = one row of `storefront_homepage_sections` (key `hero`), JSONB `draft_content` /
+  `published_content` validated by `heroContentSchema` (apps/admin `lib/content/homepage-schemas.ts`):
+  `eyebrow`, `headline`, `ctaLabel`, `ctaTarget` (`anchor` | `product`), `image` (`ContentImage`,
+  optional separate mobile crop, retina `sizes`). Draft/publish is atomic across all 4 sections.
+- The published Hero image also drives the site OG JPEG (`hero-og-image.ts`, reads `content.image`)
+  and orphan cleanup (`content-image-diff.ts`, reads `content.image`).
+- apps/web reads the JSONB defensively (`homepage-view.ts`) and renders one `<picture>` with the
+  retina srcset helpers (`public-url.ts`: `buildContentImageSrcSet`, `buildCoverSizes`).
+- Product photos: `product_images` (general when `fabric_color_id` is null, `sort_order` per group),
+  uploaded through a server action (the bytes pass through admin, then sharp writes 400/800/1600
+  WebP to the public media bucket). PDP gallery: `components/pdp/product-gallery.tsx` +
+  `gallery-lightbox.tsx`; JSON-LD `ProductGroup` in `lib/seo/json-ld.ts`.
+- Storage: public media bucket (`StorageClient.put/get/delete`, immutable cache headers) and a
+  private bucket (`ammari-{dev,prod}-private`, write-once proofs, drivers memory / fs / S3).
+- Background work: the `cron` container (curl) POSTs to `web:3000/api/internal/*` with
+  `INTERNAL_CRON_SECRET`; Caddy 404s `/api/internal/*` on every public host.
+- No carousel library in the repo, no video anywhere, no ffmpeg in any image.
+
+## 2. Data model
+
+### 2.1 Hero slides (JSONB, no new table)
+
+`heroContentSchema` gains `slides: HeroSlide[]` (1 to 6). A slide:
+
+| field | type | notes |
+|---|---|---|
+| `id` | uuid | stable React key / reorder identity |
+| `isActive` | boolean | inactive slides are kept but never rendered |
+| `media` | `{ kind: "image", image: ContentImage }` \| `{ kind: "video", videoId: uuid, altText }` | image = desktop + optional mobile crop (falls back to desktop); video = a `media_videos` row (§2.2), its poster is the still |
+| `eyebrow` | string ≤ 60 | kept so the backfilled slide 1 loses nothing |
+| `title` | string 1–120 | slide 1's is the page `<h1>`, others `<h2>`; CMS line breaks kept |
+| `subtitle` | string ≤ 200 | |
+| `ctaLabel` | string ≤ 40 | empty = no button |
+| `ctaTarget` | `anchor` \| `product` \| `{ type: "path", path }` | `path` must be an internal path: starts with `/`, not `//`, no scheme, no backslash, ≤ 200 chars |
+| `textTone` | `light` \| `dark` | light = white text (for dark media), dark = ink |
+| `textPosition` | `left` \| `center` \| `right` | |
+
+At least one slide must be active to save. Text and button are HTML over the media, never baked
+into the image (the schema has no "text in image" option).
+
+**Expand-only compatibility.** The legacy top-level fields stay in the JSON and are **mirrored from
+the first active slide on every save** (`eyebrow`, `headline` = title, `ctaLabel`, `ctaTarget` with
+`path` mapped to `anchor`, `image` = the slide's image or `null` for a video slide). So:
+
+- the previous web release (rollback) still renders a correct single hero from the legacy fields;
+- `hero-og-image.ts` keeps cutting the OG JPEG from `content.image` without a change;
+- `content-image-diff.ts` is extended to collect keys from `slides[*].media.image` too (otherwise
+  replacing slide 1 could delete a key still used by slide 3).
+
+### 2.2 `media_videos` (new table, migration 0079)
+
+One row per uploaded video, product or hero.
+
+| column | notes |
+|---|---|
+| `id` uuid pk | |
+| `owner_kind` text CHECK in (`product`,`hero`) | |
+| `product_id` uuid FK products ON DELETE CASCADE, null for hero | CHECK: `product` ⇔ not null |
+| `sort_order` int default 0 | product videos sit in the **general** photo group; the value is the video's "Posisi": how many general photos come before it (0 = first in the gallery, clamped to the end). Independent of photo `sort_order` values, so reordering photos never needs to renumber videos |
+| `status` text CHECK in (`uploading`,`processing`,`ready`,`failed`) default `uploading` | |
+| `failure_reason` text | Indonesian, shown in admin; CHECK: set ⇔ `failed` |
+| `source_key` text not null unique | private bucket, `{prefix}video-sources/{id}/source.{ext}` |
+| `source_content_type`, `source_bytes` bigint | declared at upload start, verified by HEAD |
+| `storage_key` text | public prefix `{prefix}videos/{id}`; files `720.mp4`, `1080.mp4`, `720.webm`, `1080.webm` |
+| `renditions` jsonb default `[]` | `[{ file, height, width, bytes, mime }]`, only files that exist |
+| `poster_storage_key` text, `poster_width`, `poster_height` int, `poster_sizes` int[] | poster prefix with `{400,800,1600}.webp` + `1600.jpg`; a replaced poster gets a **new** key (immutable caching) |
+| `poster_is_custom` boolean default false | |
+| `duration_ms`, `width`, `height` int | after rotation |
+| `attempts` int default 0, `processing_started_at` timestamptz | job lease (§3.3) |
+| `ready_at`, `created_at`, `updated_at` timestamptz | `created_at` = VideoObject `uploadDate` |
+| `created_by_staff_user_id` uuid FK staff_users | |
+
+CHECK: `ready` ⇒ `storage_key`, `duration_ms`, `poster_storage_key` not null.
+Indexes: `(product_id, sort_order)`; partial `(created_at) WHERE status IN ('uploading','processing')`
+for the job picker.
+
+Limit 0–3 videos per product: enforced in the insert itself — a transaction that locks the product
+row (`SELECT … FOR UPDATE`) and inserts with `INSERT … SELECT … WHERE (count of non-failed videos) < 3`
+(no check-then-write race). Hero videos are limited by the 6-slide cap.
+
+### 2.3 Migration 0079 (expand-only)
+
+1. `CREATE TABLE media_videos` with the constraints and indexes above.
+2. Backfill the hero row: for `draft_content` and (when not null) `published_content` that have a
+   non-empty `headline` and no `slides` key, add `slides = [one slide built from the legacy
+   fields]` (`id` = `gen_random_uuid()`, `isActive` true, `media.kind` `image` when `image` is set;
+   `textTone` `dark` and `textPosition` `left`, which is how the single hero looks today). The legacy
+   keys are left untouched. A hero with no image stays slide-less: the save form then starts with
+   one empty slide.
+3. Nothing is dropped or renamed. The previous release ignores `slides` and `media_videos`.
+
+Migration test (`packages/db/test/migration-0079.test.ts`): upgrade a database at 0078 holding a
+published hero, check the backfilled slide, the legacy keys still present, published = draft
+slide id stays independent, a hero without image/headline left alone, the table's CHECKs, and that a
+second migrator run is a no-op.
+
+## 3. Video pipeline (Part C)
+
+### 3.1 Upload (direct to storage)
+
+1. Admin calls `startVideoUploadAction({ owner, fileName, contentType, bytes })`. Server checks
+   permission (`products.manage` for product, `content.manage` for hero), type (`video/mp4`,
+   `video/quicktime`, `video/webm`, plus extension `mp4/mov/webm`), size (1 B – 300 MB), product
+   limit (atomic insert, §2.2), then returns a **presigned PUT** URL for the **private** bucket
+   (15 min expiry) that signs `Content-Type` and `Content-Length`, so the browser cannot send a
+   larger or different file than it declared.
+2. The browser PUTs the file straight to storage with `XMLHttpRequest` (`upload.onprogress` for the
+   progress bar). The admin server never sees the bytes.
+3. `completeVideoUploadAction({ videoId })`: HEAD the source; size must equal the declared size;
+   conditional `UPDATE … SET status='processing' WHERE id=$1 AND status='uploading' RETURNING`.
+   Then schedules an in-process queue kick with `after()` (response already sent; the job is not
+   part of the request).
+4. Duration (≤ 60 s) is unknown until ffprobe runs, so it is checked by the job: a longer video
+   ends `failed` with "Durasi video maksimal 60 detik." The client also pre-checks duration from
+   the file's metadata before uploading, so the common case never uploads at all.
+
+Why the private bucket for the source: the media buckets are public as a whole, and an un-transcoded
+upload (with its audio track, location metadata) must never be fetchable. Outputs go to the public
+media bucket like images. The video-source client is a separate, narrow interface
+(`createUploadUrl`, `head`, `downloadToFile`, `delete`) whose `delete` refuses any key outside
+`…video-sources/`, so the proof objects' write-once rule is untouched.
+
+Local dev / e2e (private driver `fs` / `memory`): presigning is impossible, so the source client
+returns an admin URL, `PUT /api/video-uploads/{videoId}`, which streams the body to the fs driver
+(staff session + permission + row in `uploading` + exact length required; refused unless
+`NODE_ENV` is `development`/`test`).
+
+### 3.2 Transcode (ffmpeg, background)
+
+Per video, one at a time, under `nice -n 10`, `-threads 2`:
+
+| output | codec | size cap (short edge, never upscaled) | target |
+|---|---|---|---|
+| `720.mp4` | H.264 main, CRF 26, `maxrate 1.6M`, `bufsize 3.2M`, `preset veryfast`, yuv420p | 720 | ~1–2 MB per 10 s |
+| `1080.mp4` | H.264 high, CRF 24, `maxrate 3.5M`, `preset veryfast` | 1080 | |
+| `720.webm` | VP9, CRF 36, `b:v 0`, `deadline good`, `cpu-used 5`, `row-mt 1` | 720 | |
+| `1080.webm` | VP9, CRF 34, same speed settings | 1080 | |
+
+All outputs: `-an` (no audio track), `-map_metadata -1`, `-movflags +faststart` (MP4). AV1 was
+considered and rejected for now: SVT-AV1 at a usable preset on 2 vCPU is several times slower than
+VP9 for a small size win, and Safari/iOS (most visitors) plays the H.264 file anyway. The
+WebM step is skippable by config (`VIDEO_WEBM=off`) if the VPS turns out too slow.
+
+Poster: one frame at `min(1 s, duration/3)` extracted as PNG, then sharp writes WebP 400/800/1600
+plus a 1600 JPEG (JSON-LD `thumbnailUrl`, crawlers that skip WebP). A custom poster replaces it
+through the same image pipeline (new key, old poster objects deleted after the DB update).
+
+Sizes/timings: see §8, measured with `scripts/video-bench.sh` (not yet run, see §8).
+
+### 3.3 Job design and state machine
+
+```
+uploading --complete(size ok)--> processing --transcode ok--> ready
+    |                                 |--permanent error / attempts >= 3--> failed(reason)
+    '--abandoned > 24 h--> failed     '--transient error--> processing (lease cleared, retried)
+failed --admin "Coba lagi" (source still there)--> processing
+```
+
+- Pure transition function `nextVideoState(state, event)` (unit-tested) decides every move; the DB
+  writes are conditional updates on the expected current status (`WHERE status = …`), never
+  read-then-write.
+- Claim: `UPDATE media_videos SET processing_started_at = now(), attempts = attempts + 1 WHERE id =
+  (SELECT id … WHERE status='processing' AND (processing_started_at IS NULL OR
+  processing_started_at < now() - interval '20 minutes') AND attempts < 3 ORDER BY created_at
+  LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING …`. Finishing writes are fenced on the same
+  `processing_started_at`, so a job that lost its lease cannot overwrite a newer run.
+- One transcode at a time per server: the queue runner holds a Postgres advisory lock (its own key,
+  not the web cron lock) and runs up to 8 minutes per call.
+- Triggers: (a) `after()` in `completeVideoUploadAction` POSTs to the worker (`VIDEO_WORKER_URL`)
+  and returns at once (fast path), (b) the cron container every 60 s → `POST
+  video-worker:3000/api/internal/videos/process` (recovery after a restart/crash, retries). Same
+  bearer secret (`INTERNAL_CRON_SECRET`) and proxy-header refusal as web's cron routes; Caddy 404s
+  `/api/internal/*` on the admin host (added, §7). The route answers 503 unless `VIDEO_WORKER=on`,
+  so the admin server itself never transcodes in a deploy. Locally (no `VIDEO_WORKER_URL`, not
+  production) the job runs inside `next dev`.
+- Permanent errors (Indonesian reason): not a video / unsupported container, longer than 60 s, no
+  video stream, larger than 300 MB, source missing. Transient: storage/network errors, ffmpeg
+  killed by a signal (OOM) — retried up to 3 attempts, then `failed` "Gagal memproses video. Coba
+  lagi."
+- Ready ⇒ the source object is deleted (best effort; the row is already ready).
+- Deleting a video row deletes its public objects after commit (same "DB first, storage second"
+  order as images); a product delete cascades the rows (objects then orphan, acceptable, same as
+  product images today).
+
+### 3.4 Where ffmpeg runs: a `video-worker` service on the admin image
+
+Options considered:
+
+1. ffmpeg inside the admin container. Simplest on paper, but prod's admin slots run with
+   `mem_limit: 450m` and a 320 MB Node heap (deploy-prod/docker-compose.yml, sized in
+   docs/plans/prod-deploy.md §1): a 1080p x264 + VP9 encode beside the Next server would hit that
+   cgroup cap and could get the admin server itself OOM-killed. Rejected.
+2. A separate worker with its own image: full isolation, but a second image to build in CI, push,
+   pull, roll back and keep in sync with the admin code. More moving parts than needed.
+3. **Chosen: the admin image run a second time as `video-worker`** (no new image, no new build):
+   same env file, `VIDEO_WORKER=on`, its own `mem_limit: 768m` and a 256 MB heap, not routed by
+   Caddy, not blue-green (it serves no traffic; a restart only re-queues the video in progress). It
+   idles at about one Next server's RSS (~120-180 MB). Peak memory during a prod blue-green admin
+   flip grows from the plan's ~2.25 GB budget to ~3.0 GB of caps, and only if a transcode overlaps a
+   deploy; the caps are limits, not reservations.
+
+Inside the worker: one ffmpeg at a time (advisory lock), `nice -n 10`, `-threads 2`, 720/1080
+only, ≤ 60 s input, a 10-minute hard timeout per encode. ffmpeg is a child process, so an ffmpeg
+killed by the cgroup leaves the worker's Node process running and the job retries (3 attempts).
+
+ffmpeg comes from **Debian bookworm's own package** (`apt-get install --no-install-recommends
+ffmpeg`), the same distro the image is already based on, no third-party binary or image. Image
+size impact is estimated at +250-350 MB (libavcodec and its codec libraries) and shared by both
+services (same image); measure with `docker image ls` after the first CI build and record it here.
+
+## 4. Storefront (Part A)
+
+- **Server-rendered slide 1** (LCP): `<picture>` with `fetchpriority="high"`, `loading="eager"`,
+  same art-direction + retina srcset/sizes helpers as today. A video slide 1 renders its poster as
+  that LCP image and the `<video>` mounts after hydration.
+- Other slides: rendered as empty boxes; their `<picture>`/`<video>` is mounted only when the slide
+  is current or next (≈ 1 s before it shows), so nothing else downloads up front.
+- Fixed aspect boxes: mobile 620 px tall, desktop 85vh (unchanged), so no layout shift.
+- Autoplay every 6 s, dots at the bottom, prev/next arrows from `md`, swipe on touch, keyboard
+  Left/Right when the carousel has focus. Pauses on hover, focus inside, touch, hidden tab; a pause
+  button toggles; `prefers-reduced-motion` disables autoplay entirely (and video autoplay; the poster
+  shows with a play control).
+- Accessibility: `<section aria-roledescription="carousel" aria-label="Sorotan">`, each slide
+  `role="group" aria-roledescription="slide" aria-label="Slide 1 dari 3"`, inactive slides
+  `aria-hidden` + `inert`, live region `polite` only while paused (off while autoplaying), the
+  pause button first in tab order.
+- State machine (pure, unit-tested): `{ index, count, playing, pausedBy: Set<reason> }` with
+  events `next`, `prev`, `goTo`, `tick`, `pause(reason)`, `resume(reason)`, `toggle`; autoplay runs
+  only when `playing && pausedBy` is empty and count > 1.
+- One active slide: no dots, arrows or autoplay; renders exactly like today's hero.
+- Hero video: `<video muted playsinline loop autoplay preload="none" poster=…>` with `<source
+  type="video/webm">` then `<source type="video/mp4">`, the 720 file below `md`, 1080 from `md`
+  (`media` on source is not reliable, so the component picks by `matchMedia`). Save-Data or reduced
+  motion: poster only, no play control (decided at implementation: a hero video is ambient, the
+  poster carries the slide). The pause button stops the video as well as the slide timer.
+
+## 5. PDP (Part B)
+
+- `getStorefrontProduct` returns ready product videos (allowlisted fields only); the gallery merges
+  them into the general group by `sort_order`.
+- Gallery item gains `kind: "image" | "video"`. A video item in the main box shows its poster with a
+  play button; tap/click plays muted inline, loop, `controls`. Never with sound unless the shopper
+  unmutes through the native controls. If the video is the first item and in view, it autoplays
+  muted, except with reduced motion or Save-Data (poster until tapped). Swiping and the thumbnail
+  strip work as for photos (video thumbnails = poster + small play glyph). The full-screen viewer
+  stays photos-only; tapping a video plays it instead of opening the viewer.
+- JSON-LD: one `VideoObject` per ready video (`name`, `description`, `thumbnailUrl` (JPEG),
+  `contentUrl` (1080 MP4), `uploadDate` (ISO), `duration` (ISO 8601 `PT#S`)), emitted next to the
+  existing `ProductGroup` (`subjectOf` is avoided: separate objects are what Google's video
+  guidelines read).
+
+## 6. Admin
+
+- **Konten > Beranda > Hero**: list of 1–6 slide cards, "Tambah slide", "Naik"/"Turun" to reorder
+  (buttons, keyboard-accessible, same idiom as the photo "Geser"), "Hapus slide", per slide: media
+  type (Gambar / Video), image field (existing `ContentImageField` with mobile crop), or video
+  uploader with status, title, subtitle, eyebrow, button text + target (Jangkar / Produk / Halaman),
+  text colour (Terang / Gelap), text position (Kiri / Tengah / Kanan), Aktif switch.
+- **Produk > Foto**: a "Video" block under the general photos: upload (progress bar), list with
+  status badge (Diproses / Siap / Gagal: reason), poster thumbnail, "Ganti poster", "Geser"
+  left/right among general photos and videos, "Hapus", "Coba lagi" on failed. Status refreshes by
+  polling every 5 s while any video is processing.
+
+## 7. Deploy changes
+
+- `apps/admin/Dockerfile`: `apt-get install --no-install-recommends ffmpeg` in the runner stage
+  (build fails if libx264/libvpx-vp9 are missing).
+- `deploy/docker-compose.yml`: new `video-worker` service (admin image at `ADMIN_IMAGE_TAG`), cron
+  `depends_on` it. `deploy-prod/docker-compose.yml`: same service at `VIDEO_WORKER_IMAGE_TAG`;
+  `deploy-prod/remote-deploy.sh` writes that tag (= the deployed SHA) and `up -d`s the worker after
+  the admin/web flips (a rollback deploy does the same with the older SHA).
+- `deploy*/cron/cron.sh` (kept identical): a background loop POSTs
+  `http://video-worker:3000/api/internal/videos/process` every 60 s, logging only work or errors.
+- `deploy*/env/admin.env` (on each server): `VIDEO_WORKER_URL=http://video-worker:3000` and
+  `INTERNAL_CRON_SECRET` (same value as web/cron); optional `VIDEO_WEBM=off`.
+- Caddy (both): `/api/internal/*` and `/api/video-uploads/*` 404 on the admin host (and prod's
+  `:8081` check block), plus the `X-Ammari-Proxy` marker the internal route refuses.
+- R2 (owner, Cloudflare dashboard): CORS rule on `ammari-{dev,prod}-private` allowing `PUT` from
+  the admin origin(s) with header `content-type` (and exposing `etag`); optional lifecycle rule
+  deleting `video-sources/` objects older than 7 days (backstop for abandoned uploads). Nothing
+  else changes on the media buckets: outputs use the same keys/prefix scheme and cache headers as
+  images.
+
+## 8. Measurements
+
+`pnpm --filter @ammari/admin exec tsx scripts/video-bench.ts <sample>` runs the exact ffprobe/ffmpeg
+arguments the job uses (`src/lib/videos/ffmpeg-args.ts`) and reports each output's size, MB per
+10 s and wall time. **Not run in this session**: the machine
+had no ffmpeg and pulling an ffmpeg image was not permitted. Run it on the VPS-like CPU (or in the
+built admin image) with a real 10 s and a 60 s clip and paste the numbers here before enabling
+video for the owner. Expectation from the encoder settings: 720p H.264 ≈ 1.2–1.6 Mbps (1.5–2 MB
+per 10 s), VP9 720p ≈ 30–40% smaller.
+
+## 9. Risks
+
+| risk | mitigation |
+|---|---|
+| ffmpeg OOM / CPU starvation on the 2 vCPU box | separate `video-worker` with its own memory cap; one encode at a time, `nice`, `-threads 2`, 1080 cap, 60 s cap; WebM can be switched off |
+| R2 CORS not configured | upload fails at once with "Gagal mengunggah video." and the row is reaped after 24 h; called out in §7 |
+| Abandoned uploads | reaped to `failed` after 24 h; optional R2 lifecycle rule |
+| Rollback | expand-only: old release ignores `slides` and `media_videos`; legacy hero fields stay mirrored |
+| Public exposure of raw uploads | sources only ever in the private bucket |
+| Untrusted file content | ffprobe validates container/streams/duration; the client-declared type is only a hint; outputs are re-encoded, metadata stripped |
+| Hero LCP regression | slide 1 server-rendered exactly as today; others lazy |
+
+## 10. Tests (scoped)
+
+Unit: slide schema (+ internal path rules, legacy mirror), carousel state machine, srcset/sizes for
+slides, VideoObject builder, upload validation, ffmpeg args, job transitions + queue runner with a
+stubbed ffmpeg/storage, content-image-diff with slides. Migration test 0079. E2E: carousel at 390
+and 1280 (autoplay advances then pauses on hover/focus, swipe / keyboard, reduced motion = no
+autoplay), PDP video (poster, play, JSON-LD).
+
+## 11. Review outcome (2026-12-21)
+
+/code-review (typescript, react, security, database): no Critical. One High fixed (admin video list
+kept stale rows after a refresh). Mediums fixed: ffmpeg/ffprobe read the local file only with the
+demuxer forced from the validated extension; hero video cleanup is one locked transaction with the
+reference check in the DELETE (save/publish take the same hero-row lock); retry respects the
+3-video limit; a missing ffmpeg binary is retried, not "unreadable file"; WebM DURATION tag
+fallback; sources above 4096 px refused; upload lands on its slide by id; a tap on one PDP video no
+longer starts the next; the pause button stops the hero video. Open (owner decision / later):
+give `video-worker` a reduced env file and container hardening (`cap_drop`, `no-new-privileges`,
+read-only root with a tmpfs) instead of the full `admin.env`; per-owner cap on unreferenced hero
+uploads.

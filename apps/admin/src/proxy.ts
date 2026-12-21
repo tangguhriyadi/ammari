@@ -34,6 +34,9 @@ export async function proxy(request: NextRequest) {
     // The Cloudflare Email Worker's Midtrans payout ingest (docs/plans/midtrans-payout-email.md §3.3). Exact
     // path, never a prefix: the route's HMAC + timestamp check is its authorization, not a staff session.
     pathname === "/api/inbound/midtrans-payout-email" ||
+    // The video worker's queue route (docs/plans/hero-carousel-and-product-video.md §3.3). Exact
+    // path: the cron bearer secret + proxy-header refusal in the route is its authorization.
+    pathname === "/api/internal/videos/process" ||
     pathname.startsWith("/logos/")
   ) {
     return NextResponse.next();

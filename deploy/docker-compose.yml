@@ -58,6 +58,23 @@ services:
     networks:
       - internal
 
+  # The video transcode worker (docs/plans/hero-carousel-and-product-video.md §3.4): the SAME admin
+  # image and env, run as its own service so ffmpeg never competes with the admin server for
+  # memory. Not routed by Caddy: only the cron service (every minute) and the admin container
+  # (right after an upload, VIDEO_WORKER_URL in env/admin.env) call it, on the internal network.
+  video-worker:
+    image: ghcr.io/tangguhriyadi/ammari-admin:${ADMIN_IMAGE_TAG}
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 768m
+    env_file:
+      - ./env/admin.env
+    environment:
+      VIDEO_WORKER: "on"
+      NODE_OPTIONS: --max-old-space-size=256
+    networks:
+      - internal
+
   web:
     image: ghcr.io/tangguhriyadi/ammari-web:${WEB_IMAGE_TAG}
     restart: unless-stopped
@@ -87,6 +104,7 @@ services:
       - internal
     depends_on:
       - web
+      - video-worker
 
 networks:
   internal:

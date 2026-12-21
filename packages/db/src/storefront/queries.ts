@@ -4,6 +4,7 @@ import {
   fabricColors,
   fabrics,
   infoPages,
+  mediaVideos,
   productImages,
   products,
   productVariants,
@@ -122,6 +123,74 @@ export interface StorefrontProductImage {
   height: number;
 }
 
+/** A transcoded, ready video (docs/plans/hero-carousel-and-product-video.md). Allowlisted fields
+ * only: never the private source key, the uploader or the failure reason. */
+export interface StorefrontVideo {
+  id: string;
+  /** Public prefix; renditions are `${storageKey}/${file}`. */
+  storageKey: string;
+  renditions: { file: string; mime: string; width: number; height: number; bytes: number }[];
+  /** Public prefix with {400,800,1600}.webp and 1600.jpg. */
+  posterStorageKey: string;
+  posterWidth: number | null;
+  posterHeight: number | null;
+  durationMs: number;
+  width: number | null;
+  height: number | null;
+  /** Product videos: general photos before it. Hero videos: 0. */
+  position: number;
+  /** ISO 8601 (a string so it survives the storefront's JSON data cache unchanged). */
+  uploadedAt: string;
+}
+
+const STOREFRONT_VIDEO_COLUMNS = {
+  id: mediaVideos.id,
+  storageKey: mediaVideos.storageKey,
+  renditions: mediaVideos.renditions,
+  posterStorageKey: mediaVideos.posterStorageKey,
+  posterWidth: mediaVideos.posterWidth,
+  posterHeight: mediaVideos.posterHeight,
+  durationMs: mediaVideos.durationMs,
+  width: mediaVideos.width,
+  height: mediaVideos.height,
+  position: mediaVideos.sortOrder,
+  uploadedAt: mediaVideos.createdAt,
+};
+
+function toStorefrontVideo(row: {
+  id: string;
+  storageKey: string | null;
+  renditions: StorefrontVideo["renditions"];
+  posterStorageKey: string | null;
+  posterWidth: number | null;
+  posterHeight: number | null;
+  durationMs: number | null;
+  width: number | null;
+  height: number | null;
+  position: number;
+  uploadedAt: Date;
+}): StorefrontVideo | null {
+  // The ready CHECK guarantees these, the guard keeps the type honest.
+  if (!row.storageKey || !row.posterStorageKey || !row.durationMs) return null;
+  return {
+    ...row,
+    storageKey: row.storageKey,
+    posterStorageKey: row.posterStorageKey,
+    durationMs: row.durationMs,
+    uploadedAt: row.uploadedAt.toISOString(),
+  };
+}
+
+/** Ready hero videos by id (the published hero's slides reference them). */
+export async function getReadyVideosByIds(ids: readonly string[], db: Database = defaultDb): Promise<StorefrontVideo[]> {
+  if (ids.length === 0) return [];
+  const rows = await db
+    .select(STOREFRONT_VIDEO_COLUMNS)
+    .from(mediaVideos)
+    .where(and(inArray(mediaVideos.id, [...ids]), eq(mediaVideos.status, "ready")));
+  return rows.map(toStorefrontVideo).filter((video): video is StorefrontVideo => video !== null);
+}
+
 export interface StorefrontFabricColor {
   id: string;
   name: string;
@@ -162,6 +231,8 @@ export interface StorefrontProduct {
   allsizeFitNote: string | null;
   careInstructions: string | null;
   images: StorefrontProductImage[];
+  /** Ready videos only, in "position" order (how many general photos come before each). */
+  videos: StorefrontVideo[];
   colors: StorefrontFabricColor[];
   variants: StorefrontVariant[];
   sizeChart: StorefrontSizeChartRow[] | null;
@@ -204,6 +275,13 @@ export async function getStorefrontProductBySlug(slug: string, db: Database = de
     .from(productImages)
     .where(eq(productImages.productId, productRow.id))
     .orderBy(productImages.fabricColorId, productImages.sortOrder);
+
+  const videoRows = await db
+    .select(STOREFRONT_VIDEO_COLUMNS)
+    .from(mediaVideos)
+    .where(and(eq(mediaVideos.productId, productRow.id), eq(mediaVideos.status, "ready")))
+    .orderBy(mediaVideos.sortOrder, mediaVideos.createdAt);
+  const videos = videoRows.map(toStorefrontVideo).filter((video): video is StorefrontVideo => video !== null);
 
   // `available` is a boolean derived from qty-only SUMs (physical stock minus active holds, see
   // ../stock-availability.ts) — never the raw stock number, and never any other column off
@@ -275,6 +353,7 @@ export async function getStorefrontProductBySlug(slug: string, db: Database = de
     allsizeFitNote: productRow.allsizeFitNote,
     careInstructions: productRow.careInstructions,
     images,
+    videos,
     colors,
     variants,
     sizeChart,

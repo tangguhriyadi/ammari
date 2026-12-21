@@ -542,6 +542,19 @@ process_app() {
 process_app admin
 process_app web
 
+# The video worker (docker-compose.yml `video-worker`, docs/plans/hero-carousel-and-product-video.md
+# §3.4) runs the admin image at the SHA just deployed. Not blue-green (it serves no traffic); a
+# recreate only interrupts a transcode in progress, which the job retries. Failing to start it only
+# warns: uploads then wait in "Diproses" until the next deploy or a manual `up -d video-worker`.
+echo "==> (re)starting the video worker at $TARGET_SHA"
+tmp_env=".env.tmp.$$"
+if [ -f .env ]; then grep -v "^VIDEO_WORKER_IMAGE_TAG=" .env > "$tmp_env" || true; else : > "$tmp_env"; fi
+echo "VIDEO_WORKER_IMAGE_TAG=${TARGET_SHA}" >> "$tmp_env"
+mv "$tmp_env" .env
+if ! docker compose up -d --no-deps video-worker; then
+  echo "==> WARNING: the video worker did not start; uploaded videos stay in processing until it runs" >&2
+fi
+
 # The internal cron service (docker-compose.yml `cron`): started or recreated after the web flip,
 # so its first call reaches the new slot through the `web` alias, and so a changed cron/cron.sh
 # or env/cron.env takes effect. A tiny curl container; failing to start it only warns: the deploy

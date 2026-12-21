@@ -1,0 +1,124 @@
+import { expect, test, type Page } from "@playwright/test";
+import { E2E_SLIDE_TITLES, publishHeroSlides, restoreHero } from "./helpers/media-db";
+
+// Homepage hero carousel (docs/plans/hero-carousel-and-product-video.md §4), at 390px and 1280px:
+// slide 1 is server-rendered as the LCP with only its own media loaded, autoplay advances and
+// pauses on hover/focus/the pause button, swipe (390) and keyboard/arrows (1280) navigate, and
+// prefers-reduced-motion never autoplays.
+
+const VIEWPORTS = [
+  { name: "390", width: 390, height: 844 },
+  { name: "1280", width: 1280, height: 900 },
+] as const;
+
+let previousHero: string | null;
+
+test.beforeAll(async ({ request }) => {
+  previousHero = await publishHeroSlides(request);
+});
+
+test.afterAll(async ({ request }) => {
+  await restoreHero(request, previousHero);
+});
+
+function activeSlide(page: Page) {
+  return page.locator('[data-testid="hero-slide"][data-active="true"]');
+}
+
+for (const viewport of VIEWPORTS) {
+  test.describe(`at ${viewport.name}px`, () => {
+    test.use({ viewport: { width: viewport.width, height: viewport.height } });
+
+    test("slide 1 is server-rendered as the LCP; the other slides' media is not loaded up front; carousel semantics", async ({ page }) => {
+      const response = await page.request.get("/");
+      const html = await response.text();
+      // Server HTML: the first slide's title (as the page h1) and its image, eager + high priority.
+      expect(html).toContain(E2E_SLIDE_TITLES[0]);
+      expect(html).toMatch(/<img[^>]*fetchPriority="high"[^>]*api\/test\/fixtures\/hero\/1600\.webp|<img[^>]*api\/test\/fixtures\/hero\/1600\.webp[^>]*fetchPriority="high"/i);
+
+      await page.goto("/");
+      const carousel = page.getByTestId("hero-carousel");
+      await expect(carousel).toHaveAttribute("aria-roledescription", "carousel");
+      await expect(page.getByRole("heading", { level: 1, name: E2E_SLIDE_TITLES[0] })).toBeVisible();
+      await expect(page.getByRole("group", { name: "Slide 1 dari 3" })).toHaveAttribute("aria-roledescription", "slide");
+      // Inactive slides are hidden from assistive tech and the tab order.
+      await expect(page.locator('[data-testid="hero-slide"][data-active="false"]').first()).toHaveAttribute("aria-hidden", "true");
+      await expect(page.getByTestId("hero-dot")).toHaveCount(3);
+      // Slides 2 and 3 carry no <img> yet, so nothing downloads for them before they are due.
+      await expect(page.getByTestId("hero-slide").nth(0).locator("img")).toHaveCount(1);
+      await expect(page.getByTestId("hero-slide").nth(1).locator("img")).toHaveCount(0);
+      await expect(page.getByTestId("hero-slide").nth(2).locator("img")).toHaveCount(0);
+    });
+
+    test("autoplay advances, then pauses while hovered or focused and with the pause button", async ({ page }) => {
+      await page.goto("/");
+      const carousel = page.getByTestId("hero-carousel");
+      await expect(carousel).toHaveAttribute("data-autoplay", "on");
+      await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[1], { timeout: 9000 });
+
+      if (viewport.width >= 1280) {
+        await carousel.hover();
+        await expect(carousel).toHaveAttribute("data-autoplay", "off");
+        await page.mouse.move(0, viewport.height - 1);
+        await expect(carousel).toHaveAttribute("data-autoplay", "on");
+      }
+
+      await page.getByTestId("hero-pause").focus();
+      await expect(carousel).toHaveAttribute("data-autoplay", "off");
+      await page.getByTestId("hero-pause").click();
+      await expect(page.getByTestId("hero-pause")).toHaveAttribute("aria-label", "Putar slide otomatis");
+      await page.locator("body").focus();
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      if (viewport.width >= 1280) await page.mouse.move(0, viewport.height - 1);
+      const indexWhilePaused = await carousel.getAttribute("data-index");
+      await page.waitForTimeout(6500);
+      await expect(carousel).toHaveAttribute("data-index", indexWhilePaused ?? "");
+      await expect(carousel).toHaveAttribute("data-autoplay", "off");
+    });
+
+    test("manual navigation: swipe on phones, arrow buttons and keyboard on desktop, dots everywhere", async ({ page }) => {
+      await page.goto("/");
+      const carousel = page.getByTestId("hero-carousel");
+      await page.getByTestId("hero-pause").click(); // hold still while navigating
+
+      if (viewport.width < 768) {
+        const box = (await carousel.boundingBox())!;
+        const y = box.y + box.height / 2;
+        await carousel.dispatchEvent("touchstart", { touches: [{ identifier: 1, clientX: box.x + 300, clientY: y }], changedTouches: [{ identifier: 1, clientX: box.x + 300, clientY: y }] });
+        await carousel.dispatchEvent("touchend", { touches: [], changedTouches: [{ identifier: 1, clientX: box.x + 80, clientY: y + 5 }] });
+        await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[1]);
+        await expect(page.getByRole("button", { name: "Slide berikutnya" })).toBeHidden();
+      } else {
+        await page.getByRole("button", { name: "Slide berikutnya" }).click();
+        await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[1]);
+        await page.keyboard.press("ArrowRight");
+        await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[2]);
+        // Slide 3's button links inside the site; its text sits on the right.
+        await expect(activeSlide(page).getByRole("link", { name: "LIHAT 3" })).toHaveAttribute("href", "/about-e2e");
+        await page.keyboard.press("ArrowRight");
+        await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[0]);
+        await page.keyboard.press("ArrowLeft");
+        await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[2]);
+      }
+
+      await page.getByRole("button", { name: "Tampilkan slide 1 dari 3" }).click();
+      await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[0]);
+      await expect(page.getByRole("button", { name: "Tampilkan slide 1 dari 3" })).toHaveAttribute("aria-current", "true");
+      // Light text tone on slide 2.
+      await page.getByRole("button", { name: "Tampilkan slide 2 dari 3" }).click();
+      await expect(activeSlide(page).getByRole("heading", { level: 2, name: E2E_SLIDE_TITLES[1] })).toHaveCSS("color", "rgb(255, 255, 255)");
+    });
+
+    test("prefers-reduced-motion: no autoplay and no pause control, manual navigation still works", async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.goto("/");
+      const carousel = page.getByTestId("hero-carousel");
+      await expect(carousel).toHaveAttribute("data-autoplay", "off");
+      await expect(page.getByTestId("hero-pause")).toBeHidden();
+      await page.waitForTimeout(6500);
+      await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[0]);
+      await page.getByRole("button", { name: "Tampilkan slide 2 dari 3" }).click();
+      await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[1]);
+    });
+  });
+}

@@ -1,5 +1,5 @@
 import type { PricedProductTile } from "./storefront-price";
-import type { FeatureBlockView, HeroView, HomepageProductRefView, HomepageView, ProductGridView, WhyAmmariView } from "./homepage-view";
+import type { FeatureBlockView, HeroSlideView, HomepageProductRefView, HomepageView, ProductGridView, WhyAmmariView } from "./homepage-view";
 
 // Merges a (pure, DB-free) HomepageView with already-resolved, priced tiles (the result of calling
 // @ammari/db/storefront's getStorefrontProductTiles against the refs this module itself collects,
@@ -19,7 +19,9 @@ function refKey(ref: { productId: string; fabricColorId: string | null }): strin
  * result into `resolveHomepageView` below. */
 export function collectHomepageProductRefs(view: HomepageView): HomepageProductRefView[] {
   const refs: HomepageProductRefView[] = [];
-  if (view.hero?.ctaTarget.type === "product") refs.push(view.hero.ctaTarget.ref);
+  for (const slide of view.hero?.slides ?? []) {
+    if (slide.ctaTarget.type === "product") refs.push(slide.ctaTarget.ref);
+  }
   if (view.productGrid) refs.push(...view.productGrid.tiles);
   if (view.featureBlock) refs.push(view.featureBlock.linkedProduct);
 
@@ -32,11 +34,35 @@ export function collectHomepageProductRefs(view: HomepageView): HomepageProductR
   });
 }
 
-export interface ResolvedHero extends Omit<HeroView, "ctaTarget"> {
+/** Every hero video id the view references (resolve them with getReadyVideosByIds). */
+export function collectHomepageVideoIds(view: HomepageView): string[] {
+  return Array.from(new Set((view.hero?.slides ?? []).flatMap((slide) => (slide.video ? [slide.video.videoId] : []))));
+}
+
+/** A ready hero video, as the carousel needs it. */
+export interface ResolvedHeroVideo {
+  altText: string;
+  storageKey: string;
+  renditions: { file: string; mime: string; width: number; height: number }[];
+  posterStorageKey: string;
+  posterWidth: number | null;
+  posterHeight: number | null;
+}
+
+export interface ResolvedHeroSlide extends Omit<HeroSlideView, "ctaTarget" | "video"> {
   /** "#koleksi" for an anchor target, or an unresolved/dangling product target (never a dead
    * link to a since-deleted product). */
   ctaHref: string;
+  video: ResolvedHeroVideo | null;
 }
+
+export interface ResolvedHero {
+  /** Never empty: a hero whose every slide dropped out is not rendered at all. */
+  slides: ResolvedHeroSlide[];
+}
+
+/** The ready video data `resolveHomepageView` needs, keyed by video id. */
+export type ReadyHeroVideos = ReadonlyMap<string, Omit<ResolvedHeroVideo, "altText">>;
 
 export interface ResolvedProductGrid extends Omit<ProductGridView, "tiles"> {
   tiles: PricedProductTile[];
@@ -65,14 +91,30 @@ function productHref(tile: PricedProductTile): string {
  * the "#koleksi" anchor; a grid with zero resolvable tiles, or a feature block whose one linked
  * product didn't resolve, is treated as empty and not rendered at all — same "hidden/empty
  * sections not rendered" rule `buildHomepageView` already applies to the raw CMS content. */
-export function resolveHomepageView(view: HomepageView, resolvedTiles: PricedProductTile[]): ResolvedHomepageView {
+export function resolveHomepageView(view: HomepageView, resolvedTiles: PricedProductTile[], readyVideos: ReadyHeroVideos = new Map()): ResolvedHomepageView {
   const tileByKey = new Map(resolvedTiles.map((tile) => [refKey({ productId: tile.productId, fabricColorId: tile.fabricColorId }), tile]));
 
   let hero: ResolvedHero | null = null;
   if (view.hero) {
-    const { ctaTarget, ...rest } = view.hero;
-    const resolvedTarget = ctaTarget.type === "product" ? tileByKey.get(refKey(ctaTarget.ref)) : undefined;
-    hero = { ...rest, ctaHref: resolvedTarget ? productHref(resolvedTarget) : "#koleksi" };
+    const slides = view.hero.slides.flatMap((slide): ResolvedHeroSlide[] => {
+      const { ctaTarget, video, ...rest } = slide;
+      let resolvedVideo: ResolvedHeroVideo | null = null;
+      if (video) {
+        const ready = readyVideos.get(video.videoId);
+        // Still processing, failed or deleted: the slide waits (never an empty box).
+        if (!ready) return [];
+        resolvedVideo = { ...ready, altText: video.altText };
+      }
+      let ctaHref = "#koleksi";
+      if (ctaTarget.type === "product") {
+        const resolvedTarget = tileByKey.get(refKey(ctaTarget.ref));
+        if (resolvedTarget) ctaHref = productHref(resolvedTarget);
+      } else if (ctaTarget.type === "path") {
+        ctaHref = ctaTarget.path;
+      }
+      return [{ ...rest, video: resolvedVideo, ctaHref }];
+    });
+    if (slides.length > 0) hero = { slides };
   }
 
   let productGrid: ResolvedProductGrid | null = null;

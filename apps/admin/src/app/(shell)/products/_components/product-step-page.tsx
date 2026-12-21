@@ -27,6 +27,8 @@ import { ProductForm } from "./product-form";
 import { VariantBuilder } from "./variant-builder";
 import { BatasHppCard } from "./batas-hpp-card";
 import { ProductPhotosSection } from "./product-photos-section";
+import { ProductVideosSection } from "./product-videos-section";
+import { listProductVideos } from "@/lib/videos/queries";
 import { ProductThumbnail } from "./product-thumbnail";
 import { AccessoryRecipeSection } from "./accessory-recipe-section";
 import { StorefrontSection } from "./storefront-section";
@@ -184,8 +186,17 @@ export async function ProductStepPage({ id, mode, searchParams }: { id: string; 
       }
       case "foto": {
         if (!canManageProducts) return <NoAccess />;
-        const colorGroups = await listProductColorGroups(product.id);
-        return <ProductPhotosSection productId={product.id} thumbnailImageId={product.thumbnailImageId} colorGroups={colorGroups} images={images} />;
+        const [colorGroups, videos] = await Promise.all([listProductColorGroups(product.id), listProductVideos(product.id)]);
+        return (
+          <div className="flex flex-col gap-8">
+            <ProductPhotosSection productId={product.id} thumbnailImageId={product.thumbnailImageId} colorGroups={colorGroups} images={images} />
+            <ProductVideosSection
+              productId={product.id}
+              generalPhotoCount={images.filter((image) => image.fabricColorId === null).length}
+              videos={videos}
+            />
+          </div>
+        );
       }
       case "toko": {
         if (!canManageContent) return <NoAccess />;

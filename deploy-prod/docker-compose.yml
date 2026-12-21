@@ -168,6 +168,28 @@ services:
   # mounted whole (rsync-inode reason, see caddy above). env/cron.env holds only
   # INTERNAL_CRON_SECRET; remote-deploy.sh creates it empty if missing, and an empty secret just
   # idles the loop.
+  # The video transcode worker (docs/plans/hero-carousel-and-product-video.md §3.4): the admin
+  # image, run as its own single service (not blue-green: it serves no traffic, only the cron
+  # service and admin's post-upload kick call it on the internal network, and a restart just
+  # re-queues the video being processed). Its tag is the admin's deployed SHA, written by
+  # remote-deploy.sh after the admin flip. Its own mem_limit keeps ffmpeg away from the admin
+  # slots' 450m caps; it idles at roughly one Next server's RSS.
+  video-worker:
+    image: ghcr.io/tangguhriyadi/ammari-admin:${VIDEO_WORKER_IMAGE_TAG:-bootstrap}
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: 768m
+    env_file:
+      - ./env/admin.env
+    environment:
+      VIDEO_WORKER: "on"
+      NODE_OPTIONS: --max-old-space-size=256
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - internal
+
   cron:
     image: curlimages/curl:8.22.0
     restart: unless-stopped

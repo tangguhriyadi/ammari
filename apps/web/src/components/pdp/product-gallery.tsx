@@ -2,7 +2,7 @@
 
 import { useEffect, useEffectEvent, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
 import dynamic from "next/dynamic";
-import { ChevronLeft, ChevronRight, ZoomIn } from "lucide-react";
+import { ChevronLeft, ChevronRight, Play, ZoomIn } from "lucide-react";
 import { cn } from "@ammari/ui";
 import type { ProductGallery, ProductGalleryItem } from "@/lib/content/product-view";
 import { colorJumpIndex, nextIndex, prevIndex } from "@/lib/gallery/index-math";
@@ -11,6 +11,7 @@ import { prefersReducedMotion, useSlideTrack } from "@/lib/gallery/use-slide-tra
 import { buildImageSrcSet, buildImageUrl } from "@/lib/storage/public-url";
 import { liveRegionText } from "@/lib/cart/count-event";
 import { ProductImage } from "@/components/product-image";
+import { GalleryVideo } from "./gallery-video";
 
 // The full-screen viewer (gesture code included) loads on first open, prefetched when the shopper
 // points at or focuses the main photo, so it costs nothing on first paint (docs/plans/pdp-gallery.md §5).
@@ -102,6 +103,10 @@ export function ProductGallery({ productName, gallery, initialIndex, storageBase
   const thumbRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const suppressClickRef = useRef(false);
   const warmedRef = useRef(new Set<string>());
+  // Tap on a video's poster plays it (never the viewer); the player listens for the bump.
+  const [playSignal, setPlaySignal] = useState(0);
+  // Only the item the page landed on may start by itself, and only while the shopper hasn't moved.
+  const [landedIndex] = useState(index);
 
   // Landing on a colour's photo (`?color=`): bring its thumbnail into view once, after mount.
   // Only the strip's own scroll position changes, never the page's or any layout.
@@ -219,6 +224,10 @@ export function ProductGallery({ productName, gallery, initialIndex, storageBase
     suppressClickRef.current = false;
     // Mid-slide: no viewer at a photo that is still moving in.
     if (endsSwipe || track.sliding) return;
+    if (images[index]?.video) {
+      setPlaySignal((value) => value + 1);
+      return;
+    }
     setViewerIndex(index);
   }
 
@@ -293,8 +302,16 @@ export function ProductGallery({ productName, gallery, initialIndex, storageBase
           ref={mainRef}
           type="button"
           data-testid="gallery-main"
-          aria-label={count > 1 ? `Perbesar foto ${index + 1} dari ${count}` : "Perbesar foto"}
-          aria-haspopup="dialog"
+          aria-label={
+            images[index]?.video
+              ? count > 1
+                ? `Putar video ${index + 1} dari ${count}`
+                : "Putar video"
+              : count > 1
+                ? `Perbesar foto ${index + 1} dari ${count}`
+                : "Perbesar foto"
+          }
+          aria-haspopup={images[index]?.video ? undefined : "dialog"}
           onClick={handleMainClick}
           onPointerEnter={prefetchViewer}
           onFocus={prefetchViewer}
@@ -334,15 +351,31 @@ export function ProductGallery({ productName, gallery, initialIndex, storageBase
               </span>
             ))}
           </span>
-          <span aria-hidden="true" className="absolute top-3 right-3 flex size-8 items-center justify-center bg-bg text-ink">
-            <ZoomIn className="size-4" strokeWidth={1.4} />
-          </span>
+          {!images[index]?.video && (
+            <span aria-hidden="true" className="absolute top-3 right-3 flex size-8 items-center justify-center bg-bg text-ink">
+              <ZoomIn className="size-4" strokeWidth={1.4} />
+            </span>
+          )}
           {count > 1 && (
             <span aria-hidden="true" data-testid="gallery-counter" className="absolute right-3 bottom-3 bg-bg px-2 py-1 text-[15px] text-ink">
               {index + 1} / {count}
             </span>
           )}
         </button>
+
+        {(() => {
+          const current = images[index];
+          if (!current?.video || track.sliding) return null;
+          return (
+            <GalleryVideo
+              key={current.id}
+              item={{ ...current, video: current.video }}
+              storageBaseUrl={storageBaseUrl}
+              autoplayWhenVisible={index === landedIndex && index === 0}
+              playSignal={playSignal}
+            />
+          );
+        })()}
 
         {count > 1 &&
           (
@@ -389,7 +422,7 @@ export function ProductGallery({ productName, gallery, initialIndex, storageBase
                 thumbRefs.current[thumbIndex] = element;
               }}
               type="button"
-              aria-label={`Lihat foto ${thumbIndex + 1} dari ${count}`}
+              aria-label={image.video ? `Lihat video ${thumbIndex + 1} dari ${count}` : `Lihat foto ${thumbIndex + 1} dari ${count}`}
               aria-current={thumbIndex === index ? "true" : undefined}
               tabIndex={thumbIndex === (focusIndex ?? index) ? 0 : -1}
               onClick={() => {
@@ -399,6 +432,11 @@ export function ProductGallery({ productName, gallery, initialIndex, storageBase
               className={cn("relative aspect-[2/3] w-16 shrink-0 bg-image-bg md:w-20", thumbIndex === index && "outline-1 outline-offset-2 outline-ink outline-solid")}
             >
               <ProductImage src={buildImageUrl(storageBaseUrl, image.storageKey, 400)} alt="" placeholderAlt="" placeholderSize={800} sizes="80px" className="object-cover" />
+              {image.video && (
+                <span aria-hidden="true" className="absolute right-1 bottom-1 flex size-5 items-center justify-center bg-bg/90 text-ink">
+                  <Play className="size-3" strokeWidth={1.6} />
+                </span>
+              )}
             </button>
           ))}
         </div>

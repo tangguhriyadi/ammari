@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { buildBreadcrumbJsonLd, buildOrganizationJsonLd, buildProductJsonLd, buildWebSiteJsonLd, serializeJsonLd, type ProductJsonLdInput } from "./json-ld";
+import { buildBreadcrumbJsonLd, buildOrganizationJsonLd, buildProductJsonLd, buildVideoObjectJsonLd, buildWebSiteJsonLd, isoDuration, serializeJsonLd, type ProductJsonLdInput } from "./json-ld";
 
 const ORIGIN = "https://ammari.id";
 
@@ -264,5 +264,35 @@ describe("serializeJsonLd", () => {
     const serialized = serializeJsonLd({ name: "a b c" });
     expect(serialized).toBe('{"name":"a\\u2028b\\u2029c"}');
     expect(JSON.parse(serialized)).toEqual({ name: "a b c" });
+  });
+});
+
+describe("VideoObject (product videos)", () => {
+  test("has every field Google reads, with an ISO 8601 duration", () => {
+    expect(
+      buildVideoObjectJsonLd({
+        name: "Video Cyra 1",
+        description: "Gamis syar'i",
+        thumbnailUrl: "https://img.example/v/poster-a/1600.jpg",
+        contentUrl: "https://img.example/v/1080.mp4",
+        uploadDate: "2026-12-21T03:00:00.000Z",
+        durationMs: 65_400,
+      }),
+    ).toEqual({
+      "@context": "https://schema.org",
+      "@type": "VideoObject",
+      name: "Video Cyra 1",
+      description: "Gamis syar'i",
+      thumbnailUrl: ["https://img.example/v/poster-a/1600.jpg"],
+      contentUrl: "https://img.example/v/1080.mp4",
+      uploadDate: "2026-12-21T03:00:00.000Z",
+      duration: "PT1M5S",
+    });
+  });
+
+  test("isoDuration", () => {
+    expect(isoDuration(9_000)).toBe("PT9S");
+    expect(isoDuration(60_000)).toBe("PT1M");
+    expect(isoDuration(200)).toBe("PT1S");
   });
 });
