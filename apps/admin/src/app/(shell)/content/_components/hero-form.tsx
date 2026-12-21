@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { Button, Input, Label, Select, Switch, Textarea, useToast } from "@ammari/ui";
 import type { PublishableProductOption } from "@/lib/content/homepage";
-import { FIRST_SLIDE_TITLE_MESSAGE, HERO_MAX_SLIDES } from "@/lib/content/homepage-schemas";
+import { HERO_MAX_SLIDES } from "@/lib/content/homepage-schemas";
 import { HOMEPAGE_SECTION_LABELS, unpublishedSectionsBannerText } from "@/lib/content/homepage-types";
 import type { AdminVideoRow } from "@/lib/videos/queries";
 import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
@@ -138,8 +138,6 @@ export function HeroForm({
   const [savedValues, setSavedValues] = useState(initialValues);
   const [unpublishedSectionLabels, setUnpublishedSectionLabels] = useState(initialUnpublishedSectionLabels);
   const [formError, setFormError] = useState<string | null>(null);
-  // The slide the "Slide pertama wajib punya judul." message sits on, until its title is filled.
-  const [titleErrorId, setTitleErrorId] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const [publishPending, startPublishTransition] = useTransition();
   const videoIds = values.slides.flatMap((slide) => (slide.videoId ? [slide.videoId] : []));
@@ -172,13 +170,6 @@ export function HeroForm({
     setFormError(null);
     const missing = missingMediaMessage(values.slides);
     if (missing) return setFormError(missing);
-    // Same rule as heroContentSchema, checked here so the message sits on the slide itself.
-    const needsTitle = [values.slides[0], values.slides.find((slide) => slide.isActive)].find((slide) => slide && slide.title.trim().length === 0);
-    if (needsTitle) {
-      setTitleErrorId(needsTitle.id);
-      return setFormError(FIRST_SLIDE_TITLE_MESSAGE);
-    }
-    setTitleErrorId(null);
     startTransition(async () => {
       const result = await saveHeroDraftAction({ isVisible: values.isVisible, content: { slides: values.slides.map(toSlidePayload) } });
       if (!result.ok) {
@@ -326,7 +317,7 @@ export function HeroForm({
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor={`${prefix}-title`} required={index === 0}>
+                <Label htmlFor={`${prefix}-title`}>
                   Judul
                 </Label>
                 <Textarea
@@ -336,18 +327,8 @@ export function HeroForm({
                   placeholder={"Gamis Syar'i\nuntuk Setiap Momen"}
                   rows={2}
                   maxLength={120}
-                  required={index === 0}
-                  aria-invalid={(titleErrorId === slide.id && slide.title.trim().length === 0) || undefined}
-                  aria-describedby={(titleErrorId === slide.id && slide.title.trim().length === 0) ? `${prefix}-title-error` : undefined}
                 />
-                <p className="text-sm text-neutral-600">
-                  {index === 0 ? "Tekan Enter untuk baris baru." : "Boleh dikosongkan. Tekan Enter untuk baris baru."}
-                </p>
-                {(titleErrorId === slide.id && slide.title.trim().length === 0) && (
-                  <p id={`${prefix}-title-error`} role="alert" className="text-sm text-red-700">
-                    {FIRST_SLIDE_TITLE_MESSAGE}
-                  </p>
-                )}
+                <p className="text-sm text-neutral-600">Boleh dikosongkan. Tekan Enter untuk baris baru.</p>
               </div>
 
               <div className="flex flex-col gap-1.5">

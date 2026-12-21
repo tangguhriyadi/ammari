@@ -11,7 +11,7 @@ export function FeatureBlockSection({ block }: { block: ResolvedFeatureBlock }) 
   const image = block.image;
   const picture = image ? buildFeatureBlockPicture(getStoragePublicBaseUrl(), image) : null;
   return (
-    <section>
+    <section id="fitur-unggulan" className="scroll-mt-14">
       <div className="group/media relative h-[600px] w-full bg-image-bg">
         {image && picture && (
           // Below the fold, so lazy. The box is a fixed size (absolute fill, 600px tall at every

@@ -59,11 +59,11 @@ const finishDecode = () => act(async () => decodeResolvers.splice(0).forEach((re
 
 describe("HeroCarousel entrance transition", () => {
   test("the server HTML carries no entrance state, so a no-JS visitor sees the plain image", () => {
-    expect(renderToString(<HeroCarousel slides={slides()} base={base} />)).not.toContain("data-entrance");
+    expect(renderToString(<HeroCarousel slides={slides()} base={base} fallbackHeading="Ammari | Judul Situs" />)).not.toContain("data-entrance");
   });
 
   test("starts only once the active slide's image is decoded; inactive slides stay out of it", async () => {
-    const { container } = render(<HeroCarousel slides={slides()} base={base} />);
+    const { container } = render(<HeroCarousel slides={slides()} base={base} fallbackHeading="Ammari | Judul Situs" />);
     await flush();
     expect(phases(container)).toEqual(["pending", null]);
     await finishDecode();
@@ -72,7 +72,7 @@ describe("HeroCarousel entrance transition", () => {
 
   test("an image that is not loaded yet starts on its load event", async () => {
     imageReady = false;
-    const { container } = render(<HeroCarousel slides={slides()} base={base} />);
+    const { container } = render(<HeroCarousel slides={slides()} base={base} fallbackHeading="Ammari | Judul Situs" />);
     await flush();
     expect(phases(container)[0]).toBe("pending");
     imageReady = true;
@@ -86,7 +86,7 @@ describe("HeroCarousel entrance transition", () => {
   test("starts anyway after 2.5 s when the media never becomes ready", async () => {
     vi.useFakeTimers();
     imageReady = false;
-    const { container } = render(<HeroCarousel slides={slides()} base={base} />);
+    const { container } = render(<HeroCarousel slides={slides()} base={base} fallbackHeading="Ammari | Judul Situs" />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2400);
     });
@@ -98,7 +98,7 @@ describe("HeroCarousel entrance transition", () => {
   });
 
   test("a newly activated slide restarts its own entrance; the old one is cleared", async () => {
-    const { container } = render(<HeroCarousel slides={slides()} base={base} />);
+    const { container } = render(<HeroCarousel slides={slides()} base={base} fallbackHeading="Ammari | Judul Situs" />);
     await flush();
     await finishDecode();
     fireEvent.click(screen.getByRole("button", { name: "Slide 2 dari 2" }));
@@ -114,7 +114,7 @@ describe("HeroCarousel entrance transition", () => {
   test("autoplay counts 6 s from when the entrance starts, not from the activation", async () => {
     vi.useFakeTimers();
     imageReady = false;
-    render(<HeroCarousel slides={slides()} base={base} />);
+    render(<HeroCarousel slides={slides()} base={base} fallbackHeading="Ammari | Judul Situs" />);
     const carousel = screen.getByTestId("hero-carousel");
     // The entrance starts at 2.5 s (safety timeout), so the first advance is due near 8.5 s;
     // a clock counted from activation would have advanced at 6 s.
@@ -131,13 +131,13 @@ describe("HeroCarousel entrance transition", () => {
 
   test("prefers-reduced-motion: no entrance state at all, and the clock is not held back", async () => {
     reduced = true;
-    const { container } = render(<HeroCarousel slides={slides()} base={base} />);
+    const { container } = render(<HeroCarousel slides={slides()} base={base} fallbackHeading="Ammari | Judul Situs" />);
     await flush();
     expect(phases(container)).toEqual([null, null]);
   });
 
   test("the media wrapper clips (overflow hidden) and animates no opacity", () => {
-    const { container } = render(<HeroCarousel slides={[slide("a", "Satu")]} base={base} />);
+    const { container } = render(<HeroCarousel slides={[slide("a", "Satu")]} base={base} fallbackHeading="Ammari | Judul Situs" />);
     const media = container.querySelector(".hero-media-layer")!;
     expect(media.parentElement!.className).toMatch(/\boverflow-hidden\b/);
     expect(within(media as HTMLElement).getByRole("img", { name: "Satu" })).toBeTruthy();
@@ -145,7 +145,7 @@ describe("HeroCarousel entrance transition", () => {
   });
 
   test("the hero marks the page for the transparent header, pulls up under it, and has a click-through scrim", () => {
-    const { container } = render(<HeroCarousel slides={[slide("a", "Satu")]} base={base} />);
+    const { container } = render(<HeroCarousel slides={[slide("a", "Satu")]} base={base} fallbackHeading="Ammari | Judul Situs" />);
     const section = screen.getByTestId("hero-carousel");
     expect(section).toHaveAttribute("data-hero-under-header");
     expect(section.className).toMatch(/(^|\s)-mt-14(\s|$)/);
@@ -157,14 +157,14 @@ describe("HeroCarousel entrance transition", () => {
 
 describe("HeroCarousel controls", () => {
   test("no arrow buttons and no pause button, on any width", () => {
-    const { container } = render(<HeroCarousel slides={slides()} base={base} />);
+    const { container } = render(<HeroCarousel slides={slides()} base={base} fallbackHeading="Ammari | Judul Situs" />);
     expect(screen.queryByRole("button", { name: /sebelumnya|berikutnya|jeda|putar/i })).toBeNull();
     expect(container.querySelector('[data-testid="hero-pause"]')).toBeNull();
     expect(screen.getAllByRole("button")).toHaveLength(2); // the dots only
   });
 
   test("dots are 8px circles with a 24px hit area, labelled and marking the current one", () => {
-    render(<HeroCarousel slides={slides()} base={base} />);
+    render(<HeroCarousel slides={slides()} base={base} fallbackHeading="Ammari | Judul Situs" />);
     const dots = screen.getAllByTestId("hero-dot");
     expect(dots.map((dot) => dot.getAttribute("aria-label"))).toEqual(["Slide 1 dari 2", "Slide 2 dari 2"]);
     expect(dots[0]).toHaveAttribute("aria-current", "true");
@@ -181,7 +181,7 @@ describe("HeroCarousel controls", () => {
   });
 
   test("autoplay stops for good after a dot click", async () => {
-    render(<HeroCarousel slides={slides()} base={base} />);
+    render(<HeroCarousel slides={slides()} base={base} fallbackHeading="Ammari | Judul Situs" />);
     const carousel = screen.getByTestId("hero-carousel");
     expect(carousel).toHaveAttribute("data-autoplay", "on");
     fireEvent.click(screen.getByRole("button", { name: "Slide 2 dari 2" }));
@@ -190,7 +190,7 @@ describe("HeroCarousel controls", () => {
   });
 
   test("keyboard ArrowRight/ArrowLeft move the carousel and end autoplay", () => {
-    render(<HeroCarousel slides={slides()} base={base} />);
+    render(<HeroCarousel slides={slides()} base={base} fallbackHeading="Ammari | Judul Situs" />);
     const carousel = screen.getByTestId("hero-carousel");
     fireEvent.keyDown(screen.getAllByTestId("hero-dot")[0]!, { key: "ArrowRight" });
     expect(carousel).toHaveAttribute("data-index", "1");
@@ -202,7 +202,7 @@ describe("HeroCarousel controls", () => {
 
 describe("HeroCarousel optional slide text", () => {
   test("a slide with no eyebrow, headline or body has no text block and no heading, but keeps its button", () => {
-    const { container } = render(<HeroCarousel slides={[slide("a", "Satu"), bare("b", { ctaLabel: "LIHAT", ctaHref: "/x" })]} base={base} />);
+    const { container } = render(<HeroCarousel slides={[slide("a", "Satu"), bare("b", { ctaLabel: "LIHAT", ctaHref: "/x" })]} base={base} fallbackHeading="Ammari | Judul Situs" />);
     const [first, second] = [...container.querySelectorAll('[data-testid="hero-slide"]')];
     expect(first!.querySelector('[data-testid="hero-text-block"]')).not.toBeNull();
     expect(second!.querySelector('[data-testid="hero-text-block"]')).toBeNull();
@@ -211,14 +211,31 @@ describe("HeroCarousel optional slide text", () => {
   });
 
   test("only the first slide is an h1; later headlines are h2", () => {
-    const { container } = render(<HeroCarousel slides={[slide("a", "Satu"), slide("b", "Dua")]} base={base} />);
+    const { container } = render(<HeroCarousel slides={[slide("a", "Satu"), slide("b", "Dua")]} base={base} fallbackHeading="Ammari | Judul Situs" />);
     expect(container.querySelectorAll("h1")).toHaveLength(1);
     expect(container.querySelector("h1")).toHaveTextContent("Satu");
     expect(container.querySelector("h2")).toHaveTextContent("Dua");
   });
 
+  test("first slide without a headline: a hidden h1 with the site title, and every visible headline is an h2", () => {
+    const { container } = render(<HeroCarousel slides={[bare("a", { ctaLabel: "LIHAT", ctaHref: "/x" }), slide("b", "Dua")]} base={base} fallbackHeading="Ammari | Judul Situs" />);
+    const h1s = container.querySelectorAll("h1");
+    expect(h1s).toHaveLength(1);
+    expect(h1s[0]).toHaveTextContent("Ammari | Judul Situs");
+    expect(h1s[0]!.className).toMatch(/\bsr-only\b/);
+    expect(container.querySelector("h2")).toHaveTextContent("Dua");
+    expect(container.querySelector('[data-testid="hero-slide"] [data-testid="hero-text-block"]')).not.toBeNull();
+  });
+
+  test("first slide with a headline: no hidden h1, its headline is the one h1", () => {
+    const { container } = render(<HeroCarousel slides={[slide("a", "Satu")]} base={base} fallbackHeading="Ammari | Judul Situs" />);
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
+    expect(container.querySelector("h1")).toHaveTextContent("Satu");
+    expect(container.querySelector("h1")!.className).not.toMatch(/sr-only/);
+  });
+
   test("a slide with only a body renders no empty heading", () => {
-    const { container } = render(<HeroCarousel slides={[slide("a", "Satu"), bare("b", { subtitle: "Hanya isi" })]} base={base} />);
+    const { container } = render(<HeroCarousel slides={[slide("a", "Satu"), bare("b", { subtitle: "Hanya isi" })]} base={base} fallbackHeading="Ammari | Judul Situs" />);
     const second = container.querySelectorAll('[data-testid="hero-slide"]')[1]!;
     expect(second.querySelector("h2")).toBeNull();
     expect(second.querySelector("p")).toHaveTextContent("Hanya isi");

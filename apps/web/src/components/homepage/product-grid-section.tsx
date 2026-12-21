@@ -6,7 +6,7 @@ import { ProductTileGrid } from "@/components/product-tile-grid";
  * is the hero's anchor-CTA scroll target. */
 export function ProductGridSection({ grid }: { grid: ResolvedProductGrid }) {
   return (
-    <section id="koleksi" className="py-10 md:py-14">
+    <section id="koleksi" className="scroll-mt-14 py-10 md:py-14">
       <Container>
         <div className="mb-6 flex items-baseline justify-between gap-4">
           <h2 className="font-serif text-2xl font-normal text-ink">{grid.title}</h2>

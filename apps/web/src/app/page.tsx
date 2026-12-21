@@ -94,9 +94,10 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
     <>
       <JsonLd data={buildOrganizationJsonLd({ origin, supportEmail: contact.supportEmail, whatsappNumber, sameAs })} />
       <JsonLd data={buildWebSiteJsonLd({ origin, description: meta.description })} />
-      {/* The Hero carries the page's h1; without a published Hero the page still gets one. */}
-      {!view.hero && <h1 className="sr-only">Ammari, busana syar&apos;i</h1>}
-      <HomepageSections view={view} />
+      {/* The Hero carries the page's h1 (its first headline, or a hidden one with the site title when
+          that slide has none); without a published Hero the page still gets one, the same text. */}
+      {!view.hero && <h1 className="sr-only">{meta.title}</h1>}
+      <HomepageSections view={view} siteTitle={meta.title} />
       {claimedMessage && <VoucherClaimedNotice message={claimedMessage} />}
     </>
   );

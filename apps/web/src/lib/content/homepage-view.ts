@@ -194,9 +194,6 @@ function buildHero(content: unknown): HeroView | null {
       .slice(0, 6)
       .map(readSlide)
       .filter((slide): slide is HeroSlideView => slide !== null);
-    // The first slide shown carries the page's h1, so it must have a headline (the editor enforces
-    // this on save; this guards stored JSON that predates or bypasses it).
-    while (slides.length > 0 && slides[0]!.title.length === 0) slides.shift();
     return slides.length > 0 ? { slides } : null;
   }
 

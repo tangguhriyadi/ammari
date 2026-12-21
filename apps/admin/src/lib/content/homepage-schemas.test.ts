@@ -285,27 +285,18 @@ describe("hero carousel slides (docs/plans/hero-carousel-and-product-video.md §
   });
   const id = (n: number) => `11111111-1111-4111-8111-11111111111${n}`;
 
-  test("slide 1 needs a headline; slides after it may have no text at all", () => {
-    const first = heroContentSchema.safeParse({ slides: [slide({ title: "  " })] });
-    expect(first.success).toBe(false);
-    expect(first.error?.issues[0]).toMatchObject({ message: "Slide pertama wajib punya judul.", path: ["slides", 0, "title"] });
+  test("headline, eyebrow and body are optional on every slide, including slide 1", () => {
     const empty = { title: "", eyebrow: "", subtitle: "", ctaLabel: "" };
-    expect(heroContentSchema.safeParse({ slides: [slide(), slide({ id: id(2), ...empty })] }).success).toBe(true);
+    expect(heroContentSchema.safeParse({ slides: [slide(empty)] }).success).toBe(true);
+    expect(heroContentSchema.safeParse({ slides: [slide({ title: "   " }), slide({ id: id(2), ...empty })] }).success).toBe(true);
+    // Reordering or deleting so a titleless slide is first is fine too.
+    expect(heroContentSchema.safeParse({ slides: [slide({ id: id(2), title: "" }), slide()] }).success).toBe(true);
   });
 
-  test("moving or deleting so a titleless slide becomes slide 1 fails on that slide", () => {
-    const titled = slide();
-    const bare = slide({ id: id(2), title: "" });
-    const reordered = heroContentSchema.safeParse({ slides: [bare, titled] });
-    expect(reordered.success).toBe(false);
-    expect(reordered.error?.issues[0]).toMatchObject({ message: "Slide pertama wajib punya judul.", path: ["slides", 0, "title"] });
-    // Deleting slide 1 of [titled, bare] leaves [bare].
-    expect(heroContentSchema.safeParse({ slides: [bare] }).success).toBe(false);
-    // An inactive titled slide on top does not make a titleless first ACTIVE slide acceptable.
-    const hidden = slide({ id: id(3), isActive: false });
-    const result = heroContentSchema.safeParse({ slides: [hidden, bare] });
-    expect(result.success).toBe(false);
-    expect(result.error?.issues[0]?.path).toEqual(["slides", 1, "title"]);
+  test("the video description stays required on a video slide", () => {
+    const media = { kind: "video", videoId: id(3), altText: " " };
+    expect(heroContentSchema.safeParse({ slides: [slide({ title: "", media })] }).success).toBe(false);
+    expect(heroContentSchema.safeParse({ slides: [slide({ title: "", media: { ...media, altText: "Gamis berputar" } })] }).success).toBe(true);
   });
 
   test("accepts 1 to 6 slides with at least one active, refuses 0, 7, all inactive and duplicate ids", () => {
