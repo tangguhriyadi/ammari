@@ -444,6 +444,31 @@ your Mac over ssh):
 
 Rotating: change both files, then step 3. Turning it off: empty `env/cron.env` and recreate `cron`.
 
+### Video worker (`env/video-worker.env`)
+
+The `video-worker` service (docs/plans/hero-carousel-and-product-video.md §3.4, §7) runs the admin
+image with **its own** env file, never `env/admin.env`: it parses uploaded videos with ffmpeg, so
+it holds only `DATABASE_URL` (its own database role), the public and private bucket variables
+(`S3_*`, `STORAGE_PUBLIC_BASE_URL`, `PRIVATE_S3_*`), `INTERNAL_CRON_SECRET`, `WEB_INTERNAL_URL`,
+`REVALIDATE_SECRET` and optionally `VIDEO_WEBM` (template: `deploy/env/video-worker.env.example`).
+`remote-deploy.sh` creates the file empty if it is missing and warns; until it is filled in the
+worker is unhealthy and uploaded videos wait in "Diproses". `env/admin.env` additionally needs
+`VIDEO_WORKER_URL` and `INTERNAL_CRON_SECRET`.
+
+1. Database role, once (as `deploy`, in `/opt/ammari`): put a role name in the shell
+   (`VIDEO_WORKER_DB_ROLE`, e.g. a name like the app role's with a `_video_worker` suffix) and a
+   32+ character alphanumeric password in an owner-only file, then run
+   `src/ops/setup-video-worker-role.ts` through the migrator image exactly like
+   `setup-app-role.ts` (`--env-file env/migrator.env -e VIDEO_WORKER_DB_ROLE -e
+   VIDEO_WORKER_DB_PASSWORD`). It must end with `PASS`.
+2. Fill `env/video-worker.env` with `./set-env-var.sh env/video-worker.env <NAME> < <file>` for
+   each variable above (`DATABASE_URL` uses the new role and password); check the shared ones
+   with `./set-env-var.sh --same env/admin.env env/video-worker.env INTERNAL_CRON_SECRET` (expect
+   `MATCH`), likewise `REVALIDATE_SECRET`, `S3_BUCKET`, `PRIVATE_S3_BUCKET`.
+3. `docker compose up -d --force-recreate video-worker admin cron`.
+4. Check: `docker compose ps video-worker` is `healthy`; `docker compose logs --tail 20 cron` has no
+   `ERROR /api/internal/videos/process` line.
+
 ## Troubleshooting
 
 Real failures hit during the first dev rollout, and their fixes:

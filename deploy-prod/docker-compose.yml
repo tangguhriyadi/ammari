@@ -178,11 +178,30 @@ services:
     image: ghcr.io/tangguhriyadi/ammari-admin:${VIDEO_WORKER_IMAGE_TAG:-bootstrap}
     restart: unless-stopped
     logging: *default-logging
+    # Hardening (plan §3.4): it parses untrusted uploaded media, so it gets only what the job needs.
+    # Its own env file (env/video-worker.env: a database role limited to media_videos + products
+    # (id, slug), the two buckets, the cron secret; no auth, payment, email or TikTok secrets), the
+    # image's non-root user, a read-only root filesystem, no capabilities, no privilege escalation, a
+    # process cap. Writable: /tmp (small tmpfs) and the job's scratch volume (disk, not tmpfs: a
+    # tmpfs would count the up-to-300 MB source against the memory cap below).
+    user: "1001:1001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /app/apps/admin/.next/cache:size=16m,uid=1001,gid=1001,mode=0700
+    volumes:
+      - video_scratch:/scratch
     mem_limit: 768m
     env_file:
-      - ./env/admin.env
+      - ./env/video-worker.env
     environment:
       VIDEO_WORKER: "on"
+      VIDEO_SCRATCH_DIR: /scratch
       NODE_OPTIONS: --max-old-space-size=256
     depends_on:
       db:
@@ -211,3 +230,4 @@ volumes:
   caddy_data:
   caddy_config:
   db_data:
+  video_scratch:

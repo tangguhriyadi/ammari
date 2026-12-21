@@ -210,6 +210,23 @@ Options considered:
    flip grows from the plan's ~2.25 GB budget to ~3.0 GB of caps, and only if a transcode overlaps a
    deploy; the caps are limits, not reservations.
 
+Hardening (the worker parses untrusted media):
+
+- **Own env file** `env/video-worker.env`, never `admin.env`: `DATABASE_URL` as its own Postgres
+  role (`setup-video-worker-role.ts`: SELECT/UPDATE on `media_videos`, SELECT (id, slug) on
+  `products`, nothing else, no default privileges, connection limit 6: the pool's 5 plus one), the public and private
+  bucket variables, `INTERNAL_CRON_SECRET`, `WEB_INTERNAL_URL` + `REVALIDATE_SECRET` (storefront
+  refresh when a video is ready), optional `VIDEO_WEBM`. No auth, payment, email, courier or
+  TikTok secret. The admin middleware loads staff auth lazily and, in the worker
+  (`VIDEO_WORKER=on`), answers only `/api/health` and the queue route (404 elsewhere), so the
+  worker needs no auth configuration at all. R2 tokens stay the existing per-bucket ones.
+- **Container:** the image's non-root user (`1001:1001`), `read_only: true`, `cap_drop: [ALL]`,
+  `no-new-privileges`, `pids_limit: 128`, `mem_limit: 768m` kept. Writable: `/tmp` (64 MB tmpfs),
+  Next's cache dir (16 MB tmpfs) and the job scratch dir `/scratch`, a named volume
+  (`video_scratch`, seeded from the image's `nextjs`-owned `/scratch`). The scratch space is on
+  disk rather than tmpfs on purpose: tmpfs pages count against the container's memory cap, and a
+  300 MB source plus ffmpeg would not fit in 768 MB.
+
 Inside the worker: one ffmpeg at a time (advisory lock), `nice -n 10`, `-threads 2`, 720/1080
 only, ≤ 60 s input, a 10-minute hard timeout per encode. ffmpeg is a child process, so an ffmpeg
 killed by the cgroup leaves the worker's Node process running and the job retries (3 attempts).
@@ -283,7 +300,15 @@ services (same image); measure with `docker image ls` after the first CI build a
 - `deploy*/cron/cron.sh` (kept identical): a background loop POSTs
   `http://video-worker:3000/api/internal/videos/process` every 60 s, logging only work or errors.
 - `deploy*/env/admin.env` (on each server): `VIDEO_WORKER_URL=http://video-worker:3000` and
-  `INTERNAL_CRON_SECRET` (same value as web/cron); optional `VIDEO_WEBM=off`.
+  `INTERNAL_CRON_SECRET` (same value as web/cron).
+- `deploy*/env/video-worker.env` (new, on each server; templates `deploy*/env/video-worker.env.example`):
+  `DATABASE_URL` (worker role), `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`,
+  `S3_SECRET_ACCESS_KEY`, `S3_KEY_PREFIX`, `STORAGE_PUBLIC_BASE_URL`, `PRIVATE_S3_BUCKET`,
+  `PRIVATE_S3_ACCESS_KEY_ID`, `PRIVATE_S3_SECRET_ACCESS_KEY`, `INTERNAL_CRON_SECRET`,
+  `WEB_INTERNAL_URL`, `REVALIDATE_SECRET`, optional `VIDEO_WEBM`. Both `remote-deploy.sh` create it
+  empty (and warn) when missing; prod's `upload-prod-env.sh` uploads `prod-video-worker.env`.
+- The worker's database role, once per database (`src/ops/setup-video-worker-role.ts` through the
+  migrator image, like the app role). Owner steps: docs/deploy.md "Video worker", docs/deploy-prod.md §3.5.
 - Caddy (both): `/api/internal/*` and `/api/video-uploads/*` 404 on the admin host (and prod's
   `:8081` check block), plus the `X-Ammari-Proxy` marker the internal route refuses.
 - R2 (owner, Cloudflare dashboard): CORS rule on `ammari-{dev,prod}-private` allowing `PUT` from
@@ -330,7 +355,5 @@ demuxer forced from the validated extension; hero video cleanup is one locked tr
 reference check in the DELETE (save/publish take the same hero-row lock); retry respects the
 3-video limit; a missing ffmpeg binary is retried, not "unreadable file"; WebM DURATION tag
 fallback; sources above 4096 px refused; upload lands on its slide by id; a tap on one PDP video no
-longer starts the next; the pause button stops the hero video. Open (owner decision / later):
-give `video-worker` a reduced env file and container hardening (`cap_drop`, `no-new-privileges`,
-read-only root with a tmpfs) instead of the full `admin.env`; per-owner cap on unreferenced hero
-uploads.
+longer starts the next; the pause button stops the hero video. The worker hardening it asked for followed in its own change (§3.4). Still open: a per-owner cap
+on unreferenced hero uploads.

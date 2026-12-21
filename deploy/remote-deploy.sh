@@ -34,6 +34,17 @@ if [ ! -e env/cron.env ]; then
   echo "==> env/cron.env missing: creating it empty (the cron service idles until INTERNAL_CRON_SECRET is set)"
   (umask 077 && : > env/cron.env)
 fi
+# The video worker's own env file (docker-compose.yml `video-worker`,
+# docs/plans/hero-carousel-and-product-video.md §7): never admin.env, see the plan for its
+# variables. Same reasoning as env/cron.env above: created empty (owner-only) if missing so the
+# project still loads; the worker then fails its health check and uploaded videos wait in
+# "Diproses" until the owner fills it in. Never overwrites an existing file.
+if [ ! -e env/video-worker.env ]; then
+  echo "==> WARNING: env/video-worker.env missing: creating it empty; the video worker cannot run until it is filled in (plan §7)" >&2
+  (umask 077 && : > env/video-worker.env)
+elif ! grep -q '^DATABASE_URL=.' env/video-worker.env; then
+  echo "==> WARNING: env/video-worker.env has no DATABASE_URL; the video worker cannot run until it is filled in (plan §7)" >&2
+fi
 
 echo "==> Verifying images exist before touching anything (admin=$ADMIN_IMAGE_TAG web=$WEB_IMAGE_TAG migrator=$MIGRATOR_IMAGE_TAG)"
 missing=0

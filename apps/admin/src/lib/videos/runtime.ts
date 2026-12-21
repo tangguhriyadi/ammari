@@ -98,6 +98,7 @@ export function getVideoJobDeps(): VideoJobDeps {
     renderPoster,
     keyPrefix: getStorageKeyPrefix(),
     renditions: selectRenditions({ VIDEO_WEBM: process.env.VIDEO_WEBM }),
+    scratchDir: process.env.VIDEO_SCRATCH_DIR?.trim() || undefined,
     onReady: async (videoId) => {
       const [row] = await defaultDb
         .select({ productId: mediaVideos.productId })

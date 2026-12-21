@@ -28,7 +28,8 @@ local_to_remote_names="prod-admin.env:admin.env prod-web.env:web.env prod-db.env
 # server until then, which only idles the cron service.
 # Optional (docs/plans/accounting.md Session 12, runbook R1): the migrator's own env file (the
 # table owner's DATABASE_URL + APP_DB_ROLE), once the apps connect as their own role.
-optional_local_to_remote_names="prod-cron.env:cron.env prod-migrator.env:migrator.env"
+# Optional (docs/plans/hero-carousel-and-product-video.md §7): the video worker's own minimal env file.
+optional_local_to_remote_names="prod-cron.env:cron.env prod-migrator.env:migrator.env prod-video-worker.env:video-worker.env"
 
 remote_paths=""
 for pair in $local_to_remote_names; do

@@ -55,6 +55,10 @@ export interface VideoJobDeps {
   renderPoster(png: Buffer): Promise<RenderedPoster>;
   keyPrefix: string;
   renditions: readonly RenditionSpec[];
+  /** Where a job's temp files go (the source, renditions, poster frame); the OS temp dir when
+   * unset. The deployed worker points this at a disk-backed volume, because its root filesystem
+   * is read-only and a tmpfs would count the up-to-300 MB source against its memory cap. */
+  scratchDir?: string;
   now?: () => Date;
   /** Called after a video became ready (storefront revalidation). Failures are logged, never fatal. */
   onReady?: (videoId: string) => Promise<void>;
@@ -149,7 +153,7 @@ export async function failStuckVideos(db: Database, now: Date): Promise<number> 
 export async function processClaimedVideo(claim: ClaimedVideo, deps: VideoJobDeps): Promise<"ready" | "failed" | "retry" | "lost"> {
   const log = deps.log ?? console;
   const started = Date.now();
-  const workDir = await mkdtemp(path.join(tmpdir(), "ammari-video-"));
+  const workDir = await mkdtemp(path.join(deps.scratchDir ?? tmpdir(), "ammari-video-"));
   const storageKey = buildVideoStorageKey({ keyPrefix: deps.keyPrefix, videoId: claim.id });
   const written: string[] = [];
   try {

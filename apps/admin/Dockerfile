@@ -84,6 +84,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && ffmpeg -hide_banner -encoders | grep -E "libx264|libvpx-vp9" >/dev/null
+# The video worker's scratch directory: deploy*/docker-compose.yml mounts a named volume here (its
+# root filesystem is read-only); Docker seeds a new volume from this directory, so the volume
+# starts owned by the non-root user the worker runs as.
+RUN mkdir -p /scratch && chown nextjs:nodejs /scratch && chmod 0700 /scratch
 WORKDIR /app
 # Next's standalone server.js binds to $HOSTNAME if set (default "0.0.0.0" otherwise) — but
 # Docker itself exports HOSTNAME as the container ID unless the image's own ENV HOSTNAME takes

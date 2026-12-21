@@ -143,7 +143,7 @@ video_loop() {
         ;;
       *)
         failures=$((failures + 1))
-        log "ERROR /api/internal/videos/process -> ${code:-no answer} $answer (is the video-worker service running, with INTERNAL_CRON_SECRET in env/admin.env?)"
+        log "ERROR /api/internal/videos/process -> ${code:-no answer} $answer (is the video-worker service running, with INTERNAL_CRON_SECRET in env/video-worker.env?)"
         if [ "$failures" -ge "$VIDEO_ALERT_AFTER" ]; then
           log "ALERT: the video queue has failed $failures times in a row; uploaded videos stay in processing"
         fi

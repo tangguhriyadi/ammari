@@ -384,6 +384,26 @@ CA/leaf, the backup encryption key). Losing this directory with no other copy me
 every secret from scratch and re-deploying — and **permanently losing every existing encrypted
 Postgres backup**, since `PG_BACKUP_ENCRYPTION_KEY` has no recovery path.
 
+### 3.5 Video worker (`env/video-worker.env`)
+
+The `video-worker` service (docs/plans/hero-carousel-and-product-video.md §3.4, §7, runbook §12)
+runs the admin image at the deployed SHA (`remote-deploy.sh` sets `VIDEO_WORKER_IMAGE_TAG` and
+starts it after the flips) with **its own** env file: `DATABASE_URL` (its own role, below), the
+`S3_*`, `STORAGE_PUBLIC_BASE_URL` and `PRIVATE_S3_*` bucket variables, `INTERNAL_CRON_SECRET`,
+`WEB_INTERNAL_URL`, `REVALIDATE_SECRET`, optionally `VIDEO_WEBM`. Never `admin.env`'s auth,
+payment, email, courier or TikTok secrets (template `deploy-prod/env/video-worker.env.example`).
+`prod-admin.env` additionally needs `VIDEO_WORKER_URL` and `INTERNAL_CRON_SECRET`.
+
+1. Create the worker's database role once, on the VPS, through the migrator image exactly as for
+   the app role, with `src/ops/setup-video-worker-role.ts`, `VIDEO_WORKER_DB_ROLE` and
+   `VIDEO_WORKER_DB_PASSWORD` (password read from an owner-only file); it must end with `PASS`.
+2. On your Mac, build `~/ammari-secrets/prod-video-worker.env` with `deploy/set-env-var.sh` for each
+   name above, and compare the shared ones with `deploy/set-env-var.sh --same` against
+   `prod-admin.env` (`INTERNAL_CRON_SECRET`, `REVALIDATE_SECRET`, `S3_BUCKET`, `PRIVATE_S3_BUCKET`).
+3. `deploy-prod/upload-prod-env.sh` (uploads `prod-video-worker.env` when it exists), then on the
+   VPS `docker compose up -d --no-deps video-worker` and `./recreate-active-slot.sh admin`.
+4. Check `docker compose ps video-worker` (healthy) and `docker compose logs --tail 20 cron`.
+
 ### 4.1 Create the encrypted archive
 
 ```bash

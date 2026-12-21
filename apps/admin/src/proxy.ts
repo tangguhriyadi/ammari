@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { staffAuth } from "@/lib/auth/staff";
 
 // Next.js 16 renamed `middleware.ts` to `proxy.ts` and defaults it to the Node.js runtime, which
 // is what makes a real, database-backed session check (not just an optimistic cookie decode)
@@ -14,8 +13,16 @@ import { staffAuth } from "@/lib/auth/staff";
 // it would get the /login redirect instead of the rule.
 const PUBLIC_PATHS = ["/login", "/robots.txt"];
 
+/** The only paths the `video-worker` service (this image with VIDEO_WORKER=on, its own minimal env
+ * with no auth secrets) answers: the container health check and the queue route. Everything else
+ * is not found there, so the worker never serves the admin UI or a sign-in. */
+const VIDEO_WORKER_PATHS = ["/api/health", "/api/internal/videos/process"];
+
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  if (process.env.VIDEO_WORKER?.trim() === "on" && !VIDEO_WORKER_PATHS.includes(pathname)) {
+    return new NextResponse("not found", { status: 404 });
+  }
   // "/api/test" is the e2e-only sign-in backdoor (app/api/test/login/route.ts) — proxy merely
   // lets the request reach the handler; the real fail-closed gate (NODE_ENV, an explicit opt-in
   // flag, an @e2e.ammari.test email suffix, and a localhost-only check) lives there, not here.
@@ -42,6 +49,10 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // Loaded here, not at module top: the video worker has no staff auth config at all
+  // (BETTER_AUTH_URL / STAFF_BETTER_AUTH_SECRET are not in env/video-worker.env), and every path it
+  // answers returned above.
+  const { staffAuth } = await import("@/lib/auth/staff");
   const session = await staffAuth.api.getSession({ headers: request.headers });
   if (!session) {
     const response = NextResponse.redirect(new URL("/login", request.url));
