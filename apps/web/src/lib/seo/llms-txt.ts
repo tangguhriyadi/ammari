@@ -51,6 +51,10 @@ export interface LlmsTxtInput {
   shoppingPages: readonly LlmsTxtInfoPage[];
   /** /privacy-policy, /terms-of-service. */
   policyPages: readonly { path: string; title: string }[];
+  /** /about, only while published (it is a 404 before that): its first paragraph is the summary. */
+  aboutPage?: LlmsTxtInfoPage | null;
+  /** The published /faq list, plain text; absent or empty = no FAQ section. */
+  faq?: readonly { question: string; answer: string }[];
   /** wa.me digits and email from store settings; null = not listed. */
   whatsappNumber: string | null;
   supportEmail: string | null;
@@ -137,6 +141,19 @@ export function infoPageSummary(bodyHtml: string | null): string | null {
   return null;
 }
 
+/** One FAQ entry as plain text, or null when nothing safe is left of it. A question naming the
+ * shipping origin or the payment gateway drops the whole entry; in an answer only those lines go. */
+function faqEntry(item: { question: string; answer: string }): string[] | null {
+  const question = item.question.replace(/\s+/g, " ").trim();
+  if (!question || containsForbiddenText(question)) return null;
+  const answerLines = item.answer
+    .split(/\r?\n/)
+    .map((line) => safeText(line.trim()))
+    .filter((line) => line.length > 0);
+  if (answerLines.length === 0) return null;
+  return [`### ${question}`, "", ...answerLines];
+}
+
 export function buildLlmsTxt(input: LlmsTxtInput): string {
   const host = new URL(input.origin).host;
   const out: string[] = [
@@ -163,6 +180,17 @@ export function buildLlmsTxt(input: LlmsTxtInput): string {
   for (const page of input.shoppingPages) {
     const summary = infoPageSummary(page.bodyHtml);
     out.push(`- ${link(page.title, `${input.origin}${page.path}`)}${summary ? `: ${summary}` : ""}`);
+  }
+
+  if (input.aboutPage) {
+    const summary = infoPageSummary(input.aboutPage.bodyHtml);
+    out.push("", "## Tentang Ammari", "", `- ${link(input.aboutPage.title, `${input.origin}${input.aboutPage.path}`)}${summary ? `: ${summary}` : ""}`);
+  }
+
+  const faqEntries = (input.faq ?? []).map(faqEntry).filter((entry): entry is string[] => entry !== null);
+  if (faqEntries.length > 0) {
+    out.push("", "## FAQ", "", `Selengkapnya di ${input.origin}/faq`);
+    for (const entry of faqEntries) out.push("", ...entry);
   }
 
   const contact: string[] = [];

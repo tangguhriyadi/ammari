@@ -22,11 +22,17 @@ export function InfoPageForm({
   initialValues,
   isPublished,
   initialHasUnpublishedChanges,
+  hiddenUntilPublished = false,
+  neverSaved = false,
 }: {
   slug: InfoPageSlug;
   initialValues: InfoPageFormValues;
   isPublished: boolean;
   initialHasUnpublishedChanges: boolean;
+  /** Pages without a "sedang disiapkan" stub (Tentang Ammari): not shown at all until published. */
+  hiddenUntilPublished?: boolean;
+  /** No row exists yet (Tentang Ammari): Terbitkan needs a first draft save. */
+  neverSaved?: boolean;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -34,6 +40,7 @@ export function InfoPageForm({
   const [publishedState, setPublishedState] = useState(isPublished);
   const [savedValues, setSavedValues] = useState(initialValues);
   const [hasUnpublishedChanges, setHasUnpublishedChanges] = useState(initialHasUnpublishedChanges);
+  const [stillNeverSaved, setStillNeverSaved] = useState(neverSaved);
   const [error, setError] = useState<string | null>(null);
   const [savePending, startSave] = useTransition();
   const [publishPending, startPublish] = useTransition();
@@ -57,6 +64,7 @@ export function InfoPageForm({
         return;
       }
       setSavedValues(values);
+      setStillNeverSaved(false);
       if (publishedState) setHasUnpublishedChanges(true);
       // Stays on the editor (no redirect to /content/pages): save draft -> Terbitkan and the
       // unpublished-changes banner all live on this page, so leaving it would break that flow.
@@ -104,7 +112,11 @@ export function InfoPageForm({
 
       {!publishedState && (
         <Card className="border-brand bg-brand/5">
-          <p className="text-base text-neutral-900">Halaman ini belum pernah diterbitkan. Pengunjung melihat status &quot;sedang disiapkan&quot;.</p>
+          <p className="text-base text-neutral-900">
+            {hiddenUntilPublished
+              ? "Halaman ini belum pernah diterbitkan, jadi belum tampil di toko online."
+              : "Halaman ini belum pernah diterbitkan. Pengunjung melihat status \"sedang disiapkan\"."}
+          </p>
         </Card>
       )}
 
@@ -145,11 +157,11 @@ export function InfoPageForm({
         <Button type="button" variant="secondary" onClick={handleSave} loading={savePending}>
           Simpan draf
         </Button>
-        <Button type="button" onClick={handlePublish} loading={publishPending} disabled={hasUnsavedEdits}>
+        <Button type="button" onClick={handlePublish} loading={publishPending} disabled={hasUnsavedEdits || stillNeverSaved}>
           Terbitkan
         </Button>
       </div>
-      {hasUnsavedEdits && <p className="text-right text-sm text-neutral-600">Simpan draf dulu sebelum menerbitkan.</p>}
+      {(hasUnsavedEdits || stillNeverSaved) && <p className="text-right text-sm text-neutral-600">Simpan draf dulu sebelum menerbitkan.</p>}
     </div>
   );
 }

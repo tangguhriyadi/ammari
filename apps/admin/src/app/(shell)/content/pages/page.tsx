@@ -13,7 +13,7 @@ export default async function ContentPagesPage() {
       <Breadcrumb items={rootCrumbs("/content/pages")} />
       <PageHeader
         title="Halaman Info"
-        description="Kelola isi Syarat & ketentuan, Kebijakan privasi, Cara pemesanan, Pengiriman, dan Pengembalian & penukaran."
+        description="Kelola isi Tentang Ammari, FAQ, Cara pemesanan, Pengiriman, Pengembalian & penukaran, Syarat & ketentuan, dan Kebijakan privasi."
       />
       <InfoPagesOverview initialPages={pages} />
     </>

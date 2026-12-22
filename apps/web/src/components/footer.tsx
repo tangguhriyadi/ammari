@@ -13,6 +13,9 @@ import { Wordmark } from "./wordmark";
 // and a size guide only makes sense in a specific product's context (the PDP's own "Ukuran"
 // accordion) — so it's left out of this list rather than linking somewhere misleading. See the
 // session 7 implementation report for this scoping call.
+const ABOUT_LINK = { href: "/about", label: "Tentang Ammari" };
+const FAQ_LINK = { href: "/faq", label: "FAQ" };
+
 const HELP_LINKS: { href: string; label: string }[] = [
   { href: "/how-to-order", label: "Cara pemesanan" },
   { href: "/shipping", label: "Pengiriman" },
@@ -54,7 +57,13 @@ export interface FooterContact {
  * spec's own "hide until it exists" rule, just no longer permanently true. Never names the
  * payment gateway (CLAUDE.md / design spec §2) — the chips below are generic payment-method
  * labels, not a provider name. */
-export function Footer({ contact }: { contact: FooterContact }) {
+export function Footer({ contact, publishedExtraPages = [] }: { contact: FooterContact; publishedExtraPages?: readonly ("about" | "faq")[] }) {
+  // "Tentang Ammari" and "FAQ" answer 404 until published, so they are linked only once live.
+  const helpLinks = [
+    ...(publishedExtraPages.includes("about") ? [ABOUT_LINK] : []),
+    ...(publishedExtraPages.includes("faq") ? [FAQ_LINK] : []),
+    ...HELP_LINKS,
+  ];
   const year = new Date().getFullYear();
   const hasContact = Boolean(contact.whatsappNumber || contact.supportEmail || contact.businessAddress);
 
@@ -67,7 +76,7 @@ export function Footer({ contact }: { contact: FooterContact }) {
         </div>
 
         <nav aria-label="Tautan bantuan" className="flex flex-col gap-3 border-t border-footer-line pt-6">
-          {HELP_LINKS.map((link) => (
+          {helpLinks.map((link) => (
             <Link key={link.href} href={link.href} className="w-fit text-[15px] text-footer-text hover:text-footer-text/80">
               {link.label}
             </Link>

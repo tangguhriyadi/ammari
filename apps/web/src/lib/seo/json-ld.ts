@@ -190,6 +190,43 @@ export function buildBreadcrumbJsonLd(items: readonly { name: string; url: strin
 
 export const HOME_BREADCRUMB_NAME = "Beranda";
 
+/** /about: an AboutPage whose subject is the Organization the homepage describes (same `@id`). */
+export function buildAboutPageJsonLd(params: { origin: string; name: string; description: string; datePublished?: Date | null }): JsonLd {
+  return {
+    "@context": "https://schema.org",
+    "@type": "AboutPage",
+    "@id": `${params.origin}/about#webpage`,
+    url: `${params.origin}/about`,
+    name: params.name,
+    description: params.description,
+    inLanguage: "id-ID",
+    isPartOf: { "@id": `${params.origin}/#website` },
+    about: { "@id": `${params.origin}/#organization` },
+    publisher: { "@id": `${params.origin}/#organization` },
+    ...(params.datePublished ? { datePublished: params.datePublished.toISOString() } : {}),
+  };
+}
+
+/** /faq: a FAQPage with every Q&A the page shows. `answer` is the same plain text the accordion
+ * renders (line breaks kept), so the markup never claims more than the visitor can read. */
+export function buildFaqPageJsonLd(params: { origin: string; name: string; items: readonly { question: string; answer: string }[] }): JsonLd {
+  return {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "@id": `${params.origin}/faq#webpage`,
+    url: `${params.origin}/faq`,
+    name: params.name,
+    inLanguage: "id-ID",
+    isPartOf: { "@id": `${params.origin}/#website` },
+    publisher: { "@id": `${params.origin}/#organization` },
+    mainEntity: params.items.map((item) => ({
+      "@type": "Question",
+      name: item.question,
+      acceptedAnswer: { "@type": "Answer", text: item.answer },
+    })),
+  };
+}
+
 /** ISO 8601 duration for a video length ("PT1M5S", "PT9S"), whole seconds (at least 1). */
 export function isoDuration(durationMs: number): string {
   const total = Math.max(1, Math.round(durationMs / 1000));
