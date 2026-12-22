@@ -1,8 +1,8 @@
 # Plan: Visitor analytics (Pengunjung)
 
 Status (2026-12-22): **Approved.** Owner answers to the open questions are recorded in §12 and
-written into the sections below. **S1 built and committed; S2 built** (not yet committed). S3 to S6
-are not started.
+written into the sections below. **S1 to S4 built and committed; S5 built** (not yet committed). S6 is
+not started.
 
 Owner decisions: first-party only (no GA, no third-party script or service), and the dashboard
 shows visitors and page views, traffic sources, the sales funnel, and device and city.
@@ -103,6 +103,24 @@ S2 notes (where the build differs from or adds to the text below):
   fixes, which had no global limit, measured p95 10.8 ms at 20 concurrent with all 3,000 accepted.
 - Collection must not start before S4's hourly cron exists: until then yesterday's salt is deleted
   only by the first request of the next day (security review).
+
+S5 notes (where the build differs from or adds to the text below):
+- Page `apps/admin/src/app/(shell)/visitors/`, loaders and pure helpers in `apps/admin/src/lib/visitors/`
+  (`range.ts`, `metrics.ts`, `queries.ts`, `access.ts`). `analytics.view` is checked in the page and again
+  in `loadVisitorReport`. Nav item "Pengunjung" is in group "Pertumbuhan".
+- **Today is the rollup's own SQL, run live and rolled back.** `packages/commerce` got
+  `previewRollupDay(db, day, read)`: it runs `rebuildDay` (the body `rollupDay` always had) in a
+  transaction, lets `read` select the rebuilt rows through that transaction, then throws to roll back.
+  Nothing is persisted, and "Hari ini" can never disagree with what the hourly rollup stores.
+- Ranges: `today` / `7d` (default, bare `/visitors`) / `30d` / `custom`. The comparison period is the same
+  number of days right before. A chart over fewer than 7 days is drawn with the days before it as context.
+- Conversion delta compares the rates (bps), not the counts. A step with an empty previous step shows "-".
+- Rows are aggregated in SQL (pages top 200, products top 100, cities top 300 per query), then the page
+  shows top 10 and sums the rest of the cities as "Lainnya". Sources expand to their campaigns with a native
+  `<details>` (no client JS).
+- The opt-out buttons use `MAIN_SITE_URL` (so dev points at the dev site, prod at ammari.id).
+- e2e `visitors.spec.ts`: seeded rollups for yesterday and the day before (global-setup), empty custom range
+  and "Hari ini", both layouts, plus a role without `analytics.view`.
 
 ## 1. Scope and non-goals
 

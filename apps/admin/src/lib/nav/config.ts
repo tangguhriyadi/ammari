@@ -39,6 +39,7 @@ import {
   Banknote,
   Building2,
   TrendingUp,
+  Eye,
 } from "lucide-react";
 import type { PermissionKey } from "@ammari/db/rbac";
 import { INTEGRATION_PERMISSIONS } from "../integrations/tabs";
@@ -269,6 +270,15 @@ export const NAV_ITEMS: readonly NavItem[] = [
     icon: Users,
     group: "Pertumbuhan",
     permissionKeys: ["customers.view"],
+    mobilePrimary: false,
+  },
+  {
+    // docs/plans/visitor-analytics.md §6: owner and super_admin only (analytics.view).
+    label: "Pengunjung",
+    href: "/visitors",
+    icon: Eye,
+    group: "Pertumbuhan",
+    permissionKeys: ["analytics.view"],
     mobilePrimary: false,
   },
   {

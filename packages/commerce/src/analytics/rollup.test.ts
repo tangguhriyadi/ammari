@@ -16,7 +16,7 @@ import {
   orderItems,
 } from "@ammari/db/schema";
 import { CRON_JOBS } from "../maintenance/lock";
-import { ANALYTICS_PAID_ORDER_STATUSES, ROLLUP_MAX_DAY_AGE, RollupDayError, rollupDay, runAnalyticsRollup } from "./rollup";
+import { ANALYTICS_PAID_ORDER_STATUSES, ROLLUP_MAX_DAY_AGE, RollupDayError, previewRollupDay, rollupDay, runAnalyticsRollup } from "./rollup";
 
 // docs/plans/visitor-analytics.md §5.3, §9: the rollup is idempotent, derives 30-minute sessions per
 // visitor key, takes a session's source from its first page view, counts a purchase on the day its
@@ -200,6 +200,32 @@ describe("rollupDay", () => {
       // The boundary day itself is allowed.
       await expect(rollupDay(tx, "2026-09-26", NOW)).resolves.toBeUndefined();
       expect(ROLLUP_MAX_DAY_AGE).toBe(88);
+    });
+  });
+});
+
+describe("previewRollupDay", () => {
+  test("returns what the rollup would store for the day, then persists nothing", async () => {
+    await withRollback(async (tx) => {
+      const a = key();
+      await tx.insert(analyticsEvents).values([
+        event({ visitorKey: a, occurredAt: at("09:00"), source: "instagram" }),
+        event({ visitorKey: a, occurredAt: at("09:01"), path: "/products" }),
+        event({ visitorKey: key(), occurredAt: at("09:05"), source: "google" }),
+      ]);
+      const read = await previewRollupDay(tx, DAY, async (inner) => (await load(inner as TestTx)).daily, NOW);
+      expect(read).toMatchObject({ visitors: 2, sessions: 2, pageViews: 3 });
+      const after = await load(tx);
+      expect(after.daily).toBeUndefined();
+      expect(after.pages).toEqual([]);
+    });
+  });
+
+  test("a read error propagates and still rolls back; a bad day is refused", async () => {
+    await withRollback(async (tx) => {
+      await expect(previewRollupDay(tx, DAY, async () => Promise.reject(new Error("boom")), NOW)).rejects.toThrow("boom");
+      expect((await load(tx)).daily).toBeUndefined();
+      await expect(previewRollupDay(tx, "2026-12-24", async () => 1, NOW)).rejects.toBeInstanceOf(RollupDayError);
     });
   });
 });
