@@ -16,6 +16,7 @@ import { OPEN_ACCORDION_EVENT, SIZE_CHART_HEADING_ID, SIZE_GUIDE_ACCORDION_ID, t
 import { ProductGallery, type ProductGalleryHandle } from "@/components/pdp/product-gallery";
 import { ProductPrice } from "@/components/product-price";
 import { Curtain } from "@/components/curtain";
+import { track } from "@/lib/analytics/track";
 import { failedCallMessage } from "@/lib/stale-deployment";
 
 export interface ProductPurchasePanelProps {
@@ -150,6 +151,7 @@ export function ProductPurchasePanel({ view, initialColorId, initialSize, initia
         setCartMessage({ text: result.message, isError: true });
         return;
       }
+      track("atc", view.id);
       announceCartCount(result.pieceCount);
       const trimmedNote = result.mergeTrimmed ? CART_REFUSAL_MESSAGES.cart_limit : null;
       setAnnouncement((previous) => ({
@@ -186,6 +188,7 @@ export function ProductPurchasePanel({ view, initialColorId, initialSize, initia
         setCartMessage({ text: result.message, isError: true });
         return;
       }
+      track("atc", view.id);
       announceCartCount(result.pieceCount);
       setLeavingForCheckout(true);
       router.push("/checkout");

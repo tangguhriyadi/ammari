@@ -3,7 +3,7 @@ import { inArray } from "drizzle-orm";
 import { describe, expect, test, vi } from "vitest";
 import { withRollback, type TestDatabase } from "@ammari/db/test-utils";
 import { insertCustomer, insertOrder, insertProductVariant } from "@ammari/db/test-fixtures";
-import { cartItems, carts, claimRateLimits, customerLoginLinks, midtransPayoutEmails, midtransPayoutRejections, orderAccessTokens, paymentNotifications, shippingRateCache, shippingWebhookEvents, tiktokWebhookEvents } from "@ammari/db/schema";
+import { analyticsEvents, analyticsOrderAttribution, cartItems, carts, claimRateLimits, customerLoginLinks, midtransPayoutEmails, midtransPayoutRejections, orderAccessTokens, paymentNotifications, shippingRateCache, shippingWebhookEvents, tiktokWebhookEvents } from "@ammari/db/schema";
 import { purgeMidtransPayoutRawEmails, runRetention } from "./retention";
 
 // docs/plans/cart-checkout.md §11, session 12: each rule deletes exactly the rows past their
@@ -211,6 +211,49 @@ describe("runRetention", () => {
       const summary = await runRetention(tx);
       expect(summary.purged.midtrans_payout_raw_emails).toBe(0);
       expect(summary.failed).toEqual([]);
+    });
+  });
+
+  test("visitor analytics: raw events and order attribution go after 90 days, newer rows stay (visitor-analytics §5.3)", async () => {
+    await withRollback(async (tx) => {
+      const key = () => randomBytes(16);
+      const event = (occurredAt: Date) => ({
+        occurredAt,
+        day: "2026-01-01",
+        visitorKey: key(),
+        eventType: "page_view" as const,
+        path: "/",
+        source: "direct" as const,
+        device: "mobile" as const,
+        browser: "chrome" as const,
+      });
+      const eventRows = (
+        await tx
+          .insert(analyticsEvents)
+          .values([event(ago(91 * DAY)), event(ago(90 * DAY + 60_000)), event(ago(90 * DAY - 60_000)), event(ago(DAY))])
+          .returning({ id: analyticsEvents.id })
+      ).map((row) => row.id);
+
+      const [oldOrder, youngOrder] = [await insertOrder(tx), await insertOrder(tx)];
+      const attributionRows = (
+        await tx
+          .insert(analyticsOrderAttribution)
+          .values([
+            { orderId: oldOrder.id, visitorKey: key(), day: "2026-01-01", placedAt: ago(91 * DAY) },
+            { orderId: youngOrder.id, visitorKey: key(), day: "2026-01-01", placedAt: ago(89 * DAY) },
+          ])
+          .returning({ id: analyticsOrderAttribution.id })
+      ).map((row) => row.id);
+
+      const summary = await runRetention(tx);
+      expect(summary.failed).toEqual([]);
+      expect(summary.deleted.analytics_events).toBeGreaterThanOrEqual(2);
+      expect(summary.deleted.analytics_order_attribution).toBeGreaterThanOrEqual(1);
+
+      const eventsLeft = (await tx.select({ id: analyticsEvents.id }).from(analyticsEvents).where(inArray(analyticsEvents.id, eventRows))).map((row) => row.id).sort((a, b) => a - b);
+      expect(eventsLeft).toEqual(eventRows.slice(2));
+      const attributionLeft = (await tx.select({ id: analyticsOrderAttribution.id }).from(analyticsOrderAttribution).where(inArray(analyticsOrderAttribution.id, attributionRows))).map((row) => row.id);
+      expect(attributionLeft).toEqual([attributionRows[1]]);
     });
   });
 

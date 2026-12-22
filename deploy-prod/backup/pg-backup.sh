@@ -225,7 +225,11 @@ echo "==> Dumping + encrypting (pg_dump --format=custom | openssl enc -aes-256-c
 # `set -o pipefail` (part of this script's own `set -euo pipefail`) makes a pg_dump failure fail
 # this whole statement even though openssl, the last command in the pipe, might otherwise exit 0
 # on empty input.
-if ! docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom' \
+# --exclude-table-data=analytics_salts (docs/plans/visitor-analytics.md §2, owner answer 9): the table
+# itself is dumped, its rows are not. Today's salt plus a stored visitor_key would let anyone holding a
+# backup confirm a guessed IP for that day; leaving the salt out keeps a backup as unlinkable as the live
+# database after midnight. A restore starts with no salt and the web ingest makes a new one.
+if ! docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --exclude-table-data=analytics_salts' \
     | openssl enc -aes-256-cbc -pbkdf2 -pass env:PG_BACKUP_ENCRYPTION_KEY \
     > "$ENC_FILE"; then
   fail "pg_dump or encryption failed"

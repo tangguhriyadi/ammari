@@ -17,6 +17,9 @@
 # §9: due connection events, token refresh, the webhook inbox and the order reconciliation poll; and the
 # stock push's retry drain, docs/plans/tiktok-stock-sync.md S2). While TikTok is not configured (503) it is
 # retried hourly, not every tick.
+# Every hour (the first call about 30 s after start): POST /api/internal/analytics/rollup (visitor
+# analytics, docs/plans/visitor-analytics.md §5.3: rebuilds the daily rollups of the last 3 days and
+# yesterday, and deletes finished days' salts). A failed call is retried on the next 5-minute tick.
 # Every 60 seconds, in a loop of its own: POST http://video-worker:3000/api/internal/videos/process
 # (the video transcode queue, docs/plans/hero-carousel-and-product-video.md §3.3), straight at the
 # video worker (the admin image run with VIDEO_WORKER=on). Logged only when it did something or failed.
@@ -73,6 +76,13 @@ TIKTOK_SYNC_MAX_TIME=240
 # not configured in web.env, e.g. dev without a shop) is an ERROR line but no ALERT, retried hourly.
 TIKTOK_SYNC_ALERT_AFTER=3
 TIKTOK_SYNC_NOT_CONFIGURED_RETRY=3600
+
+# Visitor analytics rollup (docs/plans/visitor-analytics.md §5.3). One call rebuilds four days from the
+# raw events; at today's volume it takes seconds. A failure retries on the next tick, and this many
+# failed calls in a row (15 minutes) logs an ALERT line on every further one.
+ANALYTICS_ROLLUP_EVERY=3600
+ANALYTICS_ROLLUP_MAX_TIME=240
+ANALYTICS_ROLLUP_ALERT_AFTER=3
 
 # Video transcode queue (plan §3.3). A run handles every waiting video, up to 8 minutes; the worker
 # keeps running a job after curl gives up, under its own advisory lock, so the next call just skips.
@@ -164,6 +174,8 @@ last_posting=0
 posting_failures=0
 last_tiktok=0
 tiktok_failures=0
+last_analytics=0
+analytics_failures=0
 sweep_failures=0
 email_failures=0
 while :; do
@@ -230,6 +242,24 @@ while :; do
       tiktok_failures=$((tiktok_failures + 1))
       if [ "$tiktok_failures" -ge "$TIKTOK_SYNC_ALERT_AFTER" ]; then
         log "ALERT: the TikTok Shop sync has failed $tiktok_failures times in a row; TikTok orders are not being read or stock is not being pushed to TikTok (see web's logs and Integrasi TikTok)"
+      fi
+    fi
+  fi
+  # Visitor analytics rollup. A failed run is retried on the next 5-minute tick, not an hour later.
+  now="$(date +%s)"
+  if [ $((now - last_analytics)) -ge "$ANALYTICS_ROLLUP_EVERY" ]; then
+    if call /api/internal/analytics/rollup "$ANALYTICS_ROLLUP_MAX_TIME"; then
+      analytics_failures=0
+      case "$answer" in
+        # Another cron job held the shared lock: nothing ran, so try again on the next tick.
+        *'"skipped"'*) last_analytics=$((now - ANALYTICS_ROLLUP_EVERY + SWEEP_EVERY)) ;;
+        *) last_analytics="$now" ;;
+      esac
+    else
+      last_analytics=$((now - ANALYTICS_ROLLUP_EVERY + SWEEP_EVERY))
+      analytics_failures=$((analytics_failures + 1))
+      if [ "$analytics_failures" -ge "$ANALYTICS_ROLLUP_ALERT_AFTER" ]; then
+        log "ALERT: the visitor analytics rollup has failed $analytics_failures times in a row; the Pengunjung page falls behind and yesterday's salt may linger (see web's logs)"
       fi
     fi
   fi

@@ -10,6 +10,7 @@ import { PendingOrderBanner } from "@/components/checkout/pending-order-banner";
 import { buildImageUrl, getStoragePublicBaseUrl } from "@/lib/storage/public-url";
 import { getWhatsappNumber } from "@/lib/store-settings";
 import { Container } from "@/components/container";
+import { TrackOnMount } from "@/components/analytics/track-on-mount";
 import { CheckoutForm } from "@/components/checkout/checkout-form";
 import { CUSTOMER_PLACEHOLDER_NAME } from "@ammari/auth/customer";
 
@@ -45,6 +46,7 @@ export default async function CheckoutPage() {
   return (
     <Container className="py-6 md:py-10">
       <h1 className="font-serif text-[30px] font-normal text-ink">Checkout</h1>
+      {cart.lines.length > 0 && <TrackOnMount event="bc" />}
       {pendingOrder && (
         <div className="mt-6 md:max-w-[640px]">
           <PendingOrderBanner orderNo={pendingOrder.orderNo} payBy={pendingOrder.payBy} paymentUrl={pendingOrder.paymentUrl} />

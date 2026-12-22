@@ -3,11 +3,13 @@ import { parseStoredLinkButtons, resolveLinkPageHref } from "../src/storefront/l
 
 describe("resolveLinkPageHref", () => {
   const origin = "https://ammari.example";
-  test("own-domain paths and absolute URLs (with or without www) get the utm and stay in the tab", () => {
-    expect(resolveLinkPageHref("/", origin)).toEqual({ href: "/?utm_source=linkinbio&utm_medium=social", external: false });
-    expect(resolveLinkPageHref("/p?x=1#a", origin).href).toBe("/p?x=1&utm_source=linkinbio&utm_medium=social#a");
-    expect(resolveLinkPageHref("https://www.ammari.example/p", origin)).toEqual({ href: "/p?utm_source=linkinbio&utm_medium=social", external: false });
-    expect(resolveLinkPageHref("/p?utm_source=old", origin).href).toBe("/p?utm_source=linkinbio&utm_medium=social");
+  test("own-domain paths and absolute URLs (with or without www) get utm_medium=linkinbio and stay in the tab", () => {
+    expect(resolveLinkPageHref("/", origin)).toEqual({ href: "/?utm_medium=linkinbio", external: false });
+    expect(resolveLinkPageHref("/p?x=1#a", origin).href).toBe("/p?x=1&utm_medium=linkinbio#a");
+    expect(resolveLinkPageHref("https://www.ammari.example/p", origin)).toEqual({ href: "/p?utm_medium=linkinbio", external: false });
+    // Only the medium is set: a utm_source/utm_campaign typed into the button stays; a typed medium is replaced.
+    expect(resolveLinkPageHref("/p?utm_source=wa&utm_campaign=ramadan", origin).href).toBe("/p?utm_source=wa&utm_campaign=ramadan&utm_medium=linkinbio");
+    expect(resolveLinkPageHref("/p?utm_medium=social", origin).href).toBe("/p?utm_medium=linkinbio");
   });
   test("other hosts (including look-alikes) are untouched and external", () => {
     expect(resolveLinkPageHref("https://shopee.co.id/a?b=1", origin)).toEqual({ href: "https://shopee.co.id/a?b=1", external: true });

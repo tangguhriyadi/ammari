@@ -9,6 +9,7 @@ import { HOMEPAGE_META_DESCRIPTION_DEFAULT } from "@ammari/db/storefront-setting
 import { AnnouncementBar } from "@/components/announcement-bar";
 import { Header } from "@/components/header";
 import { Footer } from "@/components/footer";
+import { Beacon } from "@/components/analytics/beacon";
 import "./globals.css";
 
 // `metadataBase` resolves every page's relative OG/canonical URLs against this app's own origin
@@ -63,6 +64,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         {announcementText && <AnnouncementBar text={announcementText} />}
         <Header />
         <div className="flex-1">{children}</div>
+        <Beacon />
         <Footer
           publishedExtraPages={publishedExtraPages}
           contact={{

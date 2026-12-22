@@ -69,7 +69,9 @@ export function parseStoredLinkButtons(stored: unknown): LinkPageButton[] | null
   return buttons;
 }
 
-export const LINK_PAGE_UTM = { utm_source: "linkinbio", utm_medium: "social" } as const;
+// Only the medium: a utm_source/utm_campaign the owner typed into a button stays as typed, and the
+// visitor analytics reads utm_medium=linkinbio as the "via link in bio" flag (docs/plans/visitor-analytics.md §3.1).
+export const LINK_PAGE_UTM = { utm_medium: "linkinbio" } as const;
 
 export interface ResolvedLinkHref {
   href: string;
@@ -78,7 +80,7 @@ export interface ResolvedLinkHref {
 }
 
 /** The final href of a button. A path, or an absolute URL on the site's own host (with or without
- * "www."), is own-domain: it gets the utm parameters (replacing any of the same name) and is
+ * "www."), is own-domain: it gets the utm_medium parameter (replacing any of the same name) and is
  * returned as a relative path so it navigates in place. Anything else is returned untouched. */
 export function resolveLinkPageHref(url: string, siteOrigin: string): ResolvedLinkHref {
   const base = new URL(siteOrigin);
