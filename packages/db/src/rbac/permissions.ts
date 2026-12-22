@@ -88,6 +88,9 @@ export const PERMISSIONS: readonly PermissionDefinition[] = [
   { key: "customers.export", group: "customers", description: "Export promo-consenting customer contacts" },
   // Owner answer Q8: the same key also extends a voucher (description updated by migration 0042).
   { key: "vouchers.void", group: "vouchers", description: "Void or extend a voucher" },
+  // docs/plans/visitor-analytics.md §6, owner answer 2: the "Pengunjung" page (storefront visitor
+  // analytics). Shipped by migration 0083 to super_admin and owner only; no predefined role gets it.
+  { key: "analytics.view", group: "analytics", description: "View storefront visitor analytics" },
   {
     key: "content.manage",
     group: "content",

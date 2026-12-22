@@ -1,6 +1,6 @@
 import "server-only";
 import { sql, type SQL } from "drizzle-orm";
-import { carts, claimRateLimits, customerLoginLinks, orderAccessTokens, paymentNotifications, shippingRateCache, shippingWebhookEvents, tiktokWebhookEvents } from "@ammari/db/schema";
+import { analyticsEvents, analyticsOrderAttribution, carts, claimRateLimits, customerLoginLinks, orderAccessTokens, paymentNotifications, shippingRateCache, shippingWebhookEvents, tiktokWebhookEvents } from "@ammari/db/schema";
 import { qualifiedColumn } from "@ammari/db/sql-helpers";
 import type { Database } from "../db";
 import { errorLogFields } from "../errors";
@@ -22,6 +22,9 @@ import { errorLogFields } from "../errors";
 //   events themselves stay with the order in `shipment_events`);
 // - `tiktok_webhook_events` older than 12 months (docs/plans/tiktok-shop-integration.md §3.2, T3:
 //   the verified, allowlisted TikTok webhook inbox; the orders themselves come from the poll).
+// - `analytics_events` 90 days after they occurred and `analytics_order_attribution` 90 days after the order
+//   was placed (docs/plans/visitor-analytics.md §5.3, owner answer 1: raw visitor data and the visitor key on
+//   an order live 90 days; the analytics_daily* rollups, counts only, are kept indefinitely);
 // Not a delete, but on the same daily run: `tiktok_orders.buyer_message` is set to NULL once
 // `buyer_message_purge_after` (TikTok's COMPLETED/CANCELLED + 30 days) has passed, only while the
 // order is still COMPLETED or CANCELLED (an open order's note is never purged; plan §3.3, §6, Q14, T4).
@@ -53,6 +56,8 @@ export const RETENTION_RULES = [
   { name: "customer_login_links", table: customerLoginLinks, condition: sql`${customerLoginLinks.expiresAt} < now() - interval '30 days'` },
   { name: "shipping_webhook_events", table: shippingWebhookEvents, condition: sql`${shippingWebhookEvents.receivedAt} < now() - interval '12 months'` },
   { name: "tiktok_webhook_events", table: tiktokWebhookEvents, condition: sql`${tiktokWebhookEvents.receivedAt} < now() - interval '12 months'` },
+  { name: "analytics_events", table: analyticsEvents, condition: sql`${analyticsEvents.occurredAt} < now() - interval '90 days'` },
+  { name: "analytics_order_attribution", table: analyticsOrderAttribution, condition: sql`${analyticsOrderAttribution.placedAt} < now() - interval '90 days'` },
 ] as const satisfies readonly { name: string; table: { id: unknown }; condition: SQL }[];
 
 export type RetentionRuleName = (typeof RETENTION_RULES)[number]["name"];
