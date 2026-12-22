@@ -58,10 +58,11 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     }
     for (const index of [0, 2]) await expect(links.nth(index)).not.toHaveAttribute("target", "_blank");
 
-    // Button look: full width of the column, 44px tall, pill.
+    // Button look: full width of the column, 44px tall, 6px corners.
     const box = await links.nth(0).boundingBox();
     expect(Math.round(box!.height)).toBe(44);
     expect(box!.width).toBeLessThanOrEqual(400);
+    await expect(links.nth(0)).toHaveCSS("border-radius", "6px");
   });
 }
 
