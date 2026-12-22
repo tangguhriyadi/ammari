@@ -5,6 +5,7 @@ import { z } from "zod";
 import { databaseErrorLogFields, placeOrder, type PlaceOrderFieldError } from "@ammari/commerce/checkout";
 import { pushTikTokStockAfterResponse } from "@/lib/tiktok/stock-push";
 import { PLACE_ORDER_MESSAGES } from "@ammari/commerce/checkout-messages";
+import { scheduleOrderAttribution } from "@/lib/analytics/attribute-order";
 import { getCustomerSession } from "@/lib/auth/customer-session";
 import { isCartEnabled } from "@/lib/cart-flag";
 import { getCartClientIp } from "@/lib/cart/ip";
@@ -150,6 +151,9 @@ async function runPlaceOrder(input: PlaceOrderActionInput): Promise<PlaceOrderAc
   // Its stock holds lower what TikTok may sell (docs/plans/tiktok-stock-sync.md decision 1): push after
   // the response, never failing it.
   pushTikTokStockAfterResponse();
+  // Which visit the buyer came from (docs/plans/visitor-analytics.md §4): recorded after the response,
+  // skipped when analytics is off, and never able to fail the order.
+  await scheduleOrderAttribution(result.orderId);
   if (result.accessToken) {
     try {
       await writeOrderAccessCookie(result.accessToken);

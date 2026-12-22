@@ -99,7 +99,8 @@ function requestOrigin(headers: Headers): string | null {
   }
 }
 
-function optedOut(headers: Headers): boolean {
+/** GPC, DNT or a prefetch request: nothing is recorded (shared with checkout attribution). */
+export function optedOut(headers: Headers): boolean {
   if (headers.get("sec-gpc")?.trim() === "1" || headers.get("dnt")?.trim() === "1") return true;
   const purpose = `${headers.get("sec-purpose") ?? ""} ${headers.get("purpose") ?? ""}`.toLowerCase();
   return purpose.includes("prefetch") || headers.has("next-router-prefetch");
