@@ -54,7 +54,8 @@ describe("buildLlmsTxt", () => {
   const text = buildLlmsTxt(INPUT);
 
   test("llmstxt.org layout: H1, blockquote summary, then the sections in order", () => {
-    expect(text.startsWith("# Ammari\n\n> Ammari adalah brand gamis syar'i asal Indonesia.")).toBe(true);
+    expect(text.startsWith("# Ammari\n\n> Ammari adalah brand gamis syar'i dan abaya asal Indonesia.")).toBe(true);
+    expect(text).toContain("nyaman dipakai seharian, dengan harga terjangkau. Dijual di");
     expect(text).toContain("Dijual di ammari.id, TikTok Shop, dan Shopee.");
     expect(text).toContain("Mata uang: Rupiah (IDR). Pengiriman ke seluruh Indonesia.");
     const headings = text.split("\n").filter((line) => line.startsWith("## "));
@@ -121,6 +122,11 @@ describe("infoPageSummary", () => {
   test("null for an unpublished page or one with nothing safe to say", () => {
     expect(infoPageSummary(null)).toBeNull();
     expect(infoPageSummary("<p>Gudang kami di Bandung.</p>")).toBeNull();
+  });
+
+  test("skips a leading \"Terakhir diperbarui\" line and uses the first real sentence", () => {
+    expect(infoPageSummary("<p>Terakhir diperbarui: 1 Desember 2026</p><p>Retur diterima 7 hari.</p>")).toBe("Retur diterima 7 hari.");
+    expect(infoPageSummary("<p>Terakhir diperbarui: 1 Desember 2026</p>")).toBeNull();
   });
 
   test("a long first paragraph is cut at a word", () => {
