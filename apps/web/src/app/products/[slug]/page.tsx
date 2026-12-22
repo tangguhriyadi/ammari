@@ -16,6 +16,7 @@ import { largestMp4 } from "@/lib/video/video-sources";
 import { JsonLd } from "@/components/json-ld";
 import { isCartEnabled } from "@/lib/cart-flag";
 import { getStoreContact, getWhatsappNumber } from "@/lib/store-settings";
+import { TrackOnMount } from "@/components/analytics/track-on-mount";
 import { Container } from "@/components/container";
 import { ProductPurchasePanel } from "@/components/pdp/product-purchase-panel";
 import { TrustRow } from "@/components/pdp/trust-row";
@@ -258,6 +259,7 @@ export default async function ProductPage({
         <JsonLd key={index} data={data} />
       ))}
       <JsonLd data={breadcrumbJsonLd} />
+      <TrackOnMount event="vi" productId={view.id} />
       <Container className="flex flex-col gap-10 py-6 md:py-10">
         <ProductPurchasePanel
           view={view}

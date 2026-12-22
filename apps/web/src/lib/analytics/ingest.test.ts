@@ -190,6 +190,12 @@ describe("handleBeacon: refusals write nothing", () => {
     await refused(beacon(PAGE_VIEW), 204, { env: { ...BASE_ENV, ANALYTICS_ENABLED: undefined } });
     await refused(beacon(PAGE_VIEW), 204, { env: { ...BASE_ENV, ANALYTICS_ENABLED: "1" } });
     expect(errors).not.toHaveBeenCalled();
+    // Only the off switch tells the beacon to stop; an ordinary refusal does not.
+    await withRollback(async (tx) => {
+      const h = harness(tx, { env: { ...BASE_ENV, ANALYTICS_ENABLED: undefined } });
+      expect((await handleBeacon(beacon(PAGE_VIEW), h.deps)).headers.get("x-analytics")).toBe("off");
+      expect((await handleBeacon(beacon(PAGE_VIEW, { "sec-gpc": "1" }), harness(tx).deps)).headers.get("x-analytics")).toBeNull();
+    });
     const logs = new LogThrottle();
     await refused(beacon(PAGE_VIEW), 204, { env: { ...BASE_ENV, DEPLOY_ENV: "prod" }, logs });
     await refused(beacon(PAGE_VIEW), 204, { env: { ...BASE_ENV, DEPLOY_ENV: "prod" }, logs });

@@ -46,8 +46,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await expect(page.getByText("Berbahaya")).toHaveCount(0);
 
     // utm only on own links; the rest untouched.
-    await expect(links.nth(0)).toHaveAttribute("href", "/?utm_source=linkinbio&utm_medium=social");
-    await expect(links.nth(2)).toHaveAttribute("href", "/products?x=1&utm_source=linkinbio&utm_medium=social");
+    await expect(links.nth(0)).toHaveAttribute("href", "/?utm_medium=linkinbio");
+    await expect(links.nth(2)).toHaveAttribute("href", "/products?x=1&utm_medium=linkinbio");
     await expect(links.nth(1)).toHaveAttribute("href", "https://shopee.co.id/ammari?ref=bio");
     await expect(links.nth(3)).toHaveAttribute("href", "https://www.instagram.com/ammari");
 

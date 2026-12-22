@@ -60,6 +60,11 @@ export function createGeoWatch(): GeoWatch {
 
 const empty = (status: number) => new Response(null, { status, headers: { "cache-control": "no-store" } });
 
+/** The 204 of a switched-off collector. `x-analytics: off` tells the beacon (which is always in the
+ * page) to stop sending for the rest of the page session; no other refusal carries it. */
+export const ANALYTICS_OFF_HEADER = "x-analytics";
+const off = () => new Response(null, { status: 204, headers: { "cache-control": "no-store", [ANALYTICS_OFF_HEADER]: "off" } });
+
 const withHeldBack = (message: string, suppressed: number) => (suppressed > 0 ? `${message} (+${suppressed} similar since the last report)` : message);
 
 interface OwnSite {
@@ -134,11 +139,11 @@ interface Screened {
 /** Every header-only check, in order: a Response when the event is refused, else what the rest needs. */
 function screen(request: Request, deps: IngestDeps): Response | Screened {
   const { env, logs } = deps;
-  if (env.ANALYTICS_ENABLED !== "true") return empty(204);
+  if (env.ANALYTICS_ENABLED !== "true") return off();
   const deployEnv = readDeployEnv(env);
   if (deployEnv.problem) {
     logs.log("deploy_env", (n) => console.error(withHeldBack(`[analytics] ANALYTICS_ENABLED is true but ${deployEnv.problem}; every event is dropped`, n)));
-    return empty(204);
+    return off();
   }
 
   const headers = request.headers;

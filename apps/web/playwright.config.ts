@@ -112,6 +112,8 @@ export default defineConfig({
       BITESHIP_WEBHOOK_PATH_TOKEN: E2E_WEBHOOK_PATH_TOKEN,
       BITESHIP_WEBHOOK_HEADER_NAME: "X-Ammari-Courier-E2E",
       BITESHIP_WEBHOOK_HEADER_SECRET: E2E_WEBHOOK_HEADER_SECRET,
+      // Visitor analytics (docs/plans/visitor-analytics.md): on for the e2e run only, into ammari_e2e.
+      ANALYTICS_ENABLED: "true",
       STORE_WHATSAPP_NUMBER: E2E_WHATSAPP_NUMBER,
       REVALIDATE_SECRET: E2E_REVALIDATE_SECRET,
     },
