@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 const BUTTON_CLASS =
-  "flex h-11 w-full items-center justify-center rounded-full bg-[#695A5A] px-6 text-center text-[13px] uppercase tracking-[0.12em] text-white transition-colors hover:bg-[#574a4a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#695A5A] focus-visible:ring-offset-2";
+  "flex h-11 w-full items-center justify-center rounded-[6px] bg-[#695A5A] px-6 text-center text-[13px] uppercase tracking-[0.12em] text-white transition-colors hover:bg-[#574a4a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#695A5A] focus-visible:ring-offset-2";
 
 /** Link in bio: the monogram and the buttons, nothing else. */
 export default async function LinksPage() {
