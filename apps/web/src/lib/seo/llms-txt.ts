@@ -131,10 +131,15 @@ function productLine(product: LlmsTxtProduct): string {
   return `- ${link(product.name, product.url)}: ${parts.join(" ")}`;
 }
 
-/** The page's first paragraph as one plain line, or null when unpublished or nothing safe is left. */
+/** A "Terakhir diperbarui: ..." (last-updated) line is page metadata, never a summary. */
+const LAST_UPDATED = /^terakhir\s+diperbarui\b/i;
+
+/** The page's first real paragraph as one plain line (skipping a leading "Terakhir diperbarui: …"
+ * line), or null when unpublished or nothing safe is left. */
 export function infoPageSummary(bodyHtml: string | null): string | null {
   if (!bodyHtml) return null;
   for (const line of htmlToSafeLines(bodyHtml)) {
+    if (LAST_UPDATED.test(line)) continue;
     const text = safeText(line);
     if (text) return truncateAtWord(text, 200);
   }
@@ -159,7 +164,7 @@ export function buildLlmsTxt(input: LlmsTxtInput): string {
   const out: string[] = [
     "# Ammari",
     "",
-    `> Ammari adalah brand gamis syar'i asal Indonesia. Gamisnya menutup aurat, tidak membentuk lekuk tubuh, tidak menerawang, adem, dan nyaman dipakai seharian. Dijual di ${host}, TikTok Shop, dan Shopee.`,
+    `> Ammari adalah brand gamis syar'i dan abaya asal Indonesia. Gamisnya menutup aurat, tidak membentuk lekuk tubuh, tidak menerawang, adem, dan nyaman dipakai seharian, dengan harga terjangkau. Dijual di ${host}, TikTok Shop, dan Shopee.`,
     "",
     "Bahasa situs: Indonesia. Mata uang: Rupiah (IDR). Pengiriman ke seluruh Indonesia.",
     "",
