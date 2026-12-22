@@ -1,16 +1,19 @@
 import "server-only";
 import { eq } from "drizzle-orm";
 import { infoPages, type InfoPageSlug } from "@ammari/db/schema";
+import { parseStoredFaqItems, serializeFaqItems } from "@ammari/db/faq";
 import { ContentTooLargeError, sanitizeInfoPageHtml } from "@ammari/content-sanitize";
 import { ActionError, FieldError } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import type { SaveInfoPageDraftInput } from "./info-pages-schemas";
-import { byCanonicalInfoPageSlug, type InfoPageRow } from "./info-pages-types";
+import type { SaveFaqDraftInput } from "./faq-schemas";
+import { INFO_PAGE_LABELS, isLazyInfoPageSlug, neverSavedInfoPage, withNeverSavedInfoPages, type InfoPageRow } from "./info-pages-types";
 
 export {
   INFO_PAGE_LABELS,
   INFO_PAGE_ROUTES,
   infoPageHasUnpublishedChanges,
+  isNeverSavedInfoPage,
   type InfoPageRow,
 } from "./info-pages-types";
 
@@ -42,15 +45,19 @@ const PAGE_COLUMNS = {
   publishedAt: infoPages.publishedAt,
 };
 
-/** Always exactly 5 rows, in INFO_PAGE_SLUGS' own canonical order — never storage order. */
+/** Every page in INFO_PAGE_SLUGS' own canonical order — never storage order. The seven pages are
+ * always listed: "about" and "faq" show as a never-saved placeholder until their first save. */
 export async function listInfoPages(db: Database = defaultDb): Promise<InfoPageRow[]> {
   const rows = await db.select(PAGE_COLUMNS).from(infoPages);
-  return byCanonicalInfoPageSlug(rows as InfoPageRow[]);
+  return withNeverSavedInfoPages(rows as InfoPageRow[]);
 }
 
+/** The five seeded pages are always there (null only if a row was deleted by hand). "about" and
+ * "faq" answer with a never-saved placeholder (`id` "") until their first draft save. */
 export async function getInfoPage(slug: InfoPageSlug, db: Database = defaultDb): Promise<InfoPageRow | null> {
   const [row] = await db.select(PAGE_COLUMNS).from(infoPages).where(eq(infoPages.slug, slug)).limit(1);
-  return (row as InfoPageRow) ?? null;
+  if (row) return row as InfoPageRow;
+  return isLazyInfoPageSlug(slug) ? neverSavedInfoPage(slug) : null;
 }
 
 /** Sanitizes server-side, unconditionally (never trusts the editor's own claim that its output is
@@ -69,14 +76,28 @@ export async function saveInfoPageDraft(
     if (error instanceof ContentTooLargeError) throw new FieldError("bodyHtml", "Konten terlalu panjang.");
     throw error;
   }
+  await writeDraft(slug, input.title, sanitizedBody, actorStaffUserId, db);
+}
 
+/** Saves the FAQ list as the "faq" page's draft (JSON text, see @ammari/db/faq). The title of this
+ * page is fixed. */
+export async function saveFaqDraft(input: SaveFaqDraftInput, actorStaffUserId: string | null, db: Database = defaultDb): Promise<void> {
+  await writeDraft("faq", INFO_PAGE_LABELS.faq, serializeFaqItems(input.items), actorStaffUserId, db);
+}
+
+/** Writes the draft columns only, creating the row first for a lazy page that has none (the
+ * unique slug makes a concurrent first save harmless). Never touches published_body/published_at. */
+async function writeDraft(slug: InfoPageSlug, title: string, draftBody: string, actorStaffUserId: string | null, db: Database): Promise<void> {
   await db.transaction(async (tx) => {
+    if (isLazyInfoPageSlug(slug)) {
+      await tx.insert(infoPages).values({ slug, title: INFO_PAGE_LABELS[slug], draftBody: "" }).onConflictDoNothing({ target: infoPages.slug });
+    }
     const [before] = await tx.select(PAGE_COLUMNS).from(infoPages).where(eq(infoPages.slug, slug)).limit(1);
     if (!before) throw new ActionError("Halaman ini tidak ditemukan.");
 
     const [after] = await tx
       .update(infoPages)
-      .set({ title: input.title, draftBody: sanitizedBody, draftUpdatedAt: new Date() })
+      .set({ title, draftBody, draftUpdatedAt: new Date() })
       .where(eq(infoPages.slug, slug))
       .returning();
     if (!after) throw new Error("failed to update info page draft");
@@ -92,13 +113,20 @@ export async function saveInfoPageDraft(
   });
 }
 
+/** True when sanitized HTML has any text or image left (an editor's empty "<p></p>" has none). */
+function hasVisibleText(html: string): boolean {
+  return /<img\b/i.test(html) || html.replace(/<[^>]*>/g, "").replace(/&nbsp;|\s/g, "").length > 0;
+}
+
 /** Promotes THIS page's draft -> published — independent of every other info page (see this
  * module's own doc comment for why that's correct here, unlike the homepage). The draft was
  * already sanitized when it was SAVED (saveInfoPageDraft above); publishing never re-sanitizes. */
 export async function publishInfoPage(slug: InfoPageSlug, actorStaffUserId: string | null, db: Database = defaultDb): Promise<void> {
   await db.transaction(async (tx) => {
     const [before] = await tx.select(PAGE_COLUMNS).from(infoPages).where(eq(infoPages.slug, slug)).limit(1);
-    if (!before) throw new ActionError("Halaman ini tidak ditemukan.");
+    if (!before) throw new ActionError(isLazyInfoPageSlug(slug) ? "Simpan draf dulu sebelum menerbitkan." : "Halaman ini tidak ditemukan.");
+    if (slug === "about" && !hasVisibleText(before.draftBody)) throw new ActionError("Isi halaman masih kosong. Tulis dulu sebelum menerbitkan.");
+    if (slug === "faq" && parseStoredFaqItems(before.draftBody).length === 0) throw new ActionError("Tambahkan minimal satu pertanyaan sebelum menerbitkan.");
 
     const [after] = await tx
       .update(infoPages)

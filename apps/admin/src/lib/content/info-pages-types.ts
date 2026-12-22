@@ -1,4 +1,4 @@
-import { INFO_PAGE_SLUGS, type InfoPageSlug } from "@ammari/db/schema";
+import { INFO_PAGE_SLUGS, LAZY_INFO_PAGE_SLUGS, type InfoPageSlug, type LazyInfoPageSlug } from "@ammari/db/schema";
 
 // ---------- Pure types/helpers shared by server code AND client components ----------
 //
@@ -31,6 +31,8 @@ export const INFO_PAGE_LABELS: Record<InfoPageSlug, string> = {
   "returns-exchange": "Pengembalian & Penukaran",
   "how-to-order": "Cara Pemesanan",
   shipping: "Pengiriman",
+  about: "Tentang Ammari",
+  faq: "FAQ",
 };
 
 /** Each slug's editor route under /content/pages. */
@@ -40,7 +42,32 @@ export const INFO_PAGE_ROUTES: Record<InfoPageSlug, string> = {
   "returns-exchange": "/content/pages/returns-exchange",
   "how-to-order": "/content/pages/how-to-order",
   shipping: "/content/pages/shipping",
+  about: "/content/pages/about",
+  faq: "/content/pages/faq",
 };
+
+/** "about" and "faq" have no seeded row: until the first draft save they exist only as this
+ * placeholder, which the storefront answers 404 for. */
+export function isLazyInfoPageSlug(slug: string): slug is LazyInfoPageSlug {
+  return (LAZY_INFO_PAGE_SLUGS as readonly string[]).includes(slug);
+}
+
+/** True for a row that is only the placeholder below (never saved). */
+export function isNeverSavedInfoPage(row: Pick<InfoPageRow, "id">): boolean {
+  return row.id === "";
+}
+
+/** The never-saved placeholder of a lazy page: empty draft, not published. */
+export function neverSavedInfoPage(slug: LazyInfoPageSlug): InfoPageRow {
+  return { id: "", slug, title: INFO_PAGE_LABELS[slug], draftBody: "", draftUpdatedAt: new Date(0), publishedBody: null, publishedAt: null };
+}
+
+/** Rows in canonical order, with a placeholder for each lazy page that has no row yet. */
+export function withNeverSavedInfoPages(rows: InfoPageRow[]): InfoPageRow[] {
+  const present = new Set(rows.map((row) => row.slug));
+  const missing = LAZY_INFO_PAGE_SLUGS.filter((slug) => !present.has(slug)).map(neverSavedInfoPage);
+  return byCanonicalInfoPageSlug([...rows, ...missing]);
+}
 
 /** True when a page's DRAFT differs from what's currently live — same "Ada perubahan belum
  * diterbitkan" idea as sectionHasUnpublishedChanges, but per-page (each info page publishes

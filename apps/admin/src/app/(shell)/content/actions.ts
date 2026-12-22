@@ -16,6 +16,7 @@ import {
   productGridContentSchema,
   whyAmmariContentSchema,
 } from "@/lib/content/homepage-schemas";
+import { saveFaqDraftSchema } from "@/lib/content/faq-schemas";
 import { saveInfoPageDraftSchema } from "@/lib/content/info-pages-schemas";
 import { uploadContentImage, type UploadedContentImage } from "@/lib/content/content-image-queries";
 import { revalidateHomepage } from "@/lib/revalidate";
@@ -203,11 +204,23 @@ function parseInfoPageSlug(slug: string): InfoPageSlug | null {
 export async function saveInfoPageDraftAction(slug: string, input: z.input<typeof saveInfoPageDraftSchema>): Promise<ActionResult> {
   const session = await requirePermission("content.manage");
   const parsedSlug = parseInfoPageSlug(slug);
-  if (!parsedSlug) return { ok: false, error: "Halaman tidak valid." };
+  // The FAQ is a list, not rich text: it has its own action (saveFaqDraftAction).
+  if (!parsedSlug || parsedSlug === "faq") return { ok: false, error: "Halaman tidak valid." };
   const parsed = saveInfoPageDraftSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Input tidak valid." };
   return runAction(async () => {
     await infoPages.saveInfoPageDraft(parsedSlug, parsed.data, session.staffUser.id);
+    revalidateAdmin("/content");
+    return undefined;
+  });
+}
+
+export async function saveFaqDraftAction(input: z.input<typeof saveFaqDraftSchema>): Promise<ActionResult> {
+  const session = await requirePermission("content.manage");
+  const parsed = saveFaqDraftSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Input tidak valid." };
+  return runAction(async () => {
+    await infoPages.saveFaqDraft(parsed.data, session.staffUser.id);
     revalidateAdmin("/content");
     return undefined;
   });

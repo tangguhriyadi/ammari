@@ -44,7 +44,15 @@ export type HomepageSectionKey = (typeof HOMEPAGE_SECTION_KEYS)[number];
 // from session 7. Backs info_pages.slug's CHECK constraint (schema/content.ts); the 5 rows are
 // seeded by migration 0020, not seed.ts, per CLAUDE.md's "reference data the code depends on
 // ships in a migration" rule.
-export const INFO_PAGE_SLUGS = ["privacy-policy", "terms-of-service", "returns-exchange", "how-to-order", "shipping"] as const;
+//
+// "about" and "faq" (migration 0082) differ from the five above: their rows are NOT seeded. A row is
+// created by the first draft save in admin, and the storefront answers 404 (not a "sedang
+// disiapkan" stub) until one is published. "faq" keeps its question/answer list as JSON text in
+// draft_body/published_body (see storefront/faq.ts).
+export const INFO_PAGE_SLUGS = ["privacy-policy", "terms-of-service", "returns-exchange", "how-to-order", "shipping", "about", "faq"] as const;
+/** The slugs without a seeded row: created on first save, 404 on the storefront until published. */
+export const LAZY_INFO_PAGE_SLUGS = ["about", "faq"] as const;
+export type LazyInfoPageSlug = (typeof LAZY_INFO_PAGE_SLUGS)[number];
 export type InfoPageSlug = (typeof INFO_PAGE_SLUGS)[number];
 
 // A FIXED set of "Kenapa Ammari" icon keys (docs/plans/storefront-cms.md), same "closed set, not

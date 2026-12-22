@@ -571,6 +571,18 @@ export async function getPublishedInfoPage(slug: string, db: Database = defaultD
   return { slug: row.slug as InfoPageSlug, title: row.title, body: row.body };
 }
 
+/** Which of "Tentang Ammari" and "FAQ" are published, for the footer. Those two pages answer 404
+ * until their first publish, so the footer must not link to one that is not live. A page with a
+ * row but no published body is absent, same as no row at all. */
+export async function getPublishedAboutFaqSlugs(db: Database = defaultDb): Promise<("about" | "faq")[]> {
+  const rows = await db
+    .select({ slug: infoPages.slug })
+    .from(infoPages)
+    .where(and(inArray(infoPages.slug, ["about", "faq"]), isNotNull(infoPages.publishedBody)));
+  const published = new Set(rows.map((row) => row.slug));
+  return (["about", "faq"] as const).filter((slug) => published.has(slug));
+}
+
 /** The published /links buttons exactly as stored (unvalidated JSON), or null when the page was
  * never published. The caller validates them (`parseStoredLinkButtons`) and falls back to the
  * defaults; this never returns the draft. */

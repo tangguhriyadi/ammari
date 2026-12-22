@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { storefrontFontVariables } from "@/lib/fonts";
 import { getAnnouncementBarText, getStoreContact, getWhatsappNumber } from "@/lib/store-settings";
+import { getPublishedExtraPages } from "@/lib/content/extra-pages-data";
 import { getSiteOgImage, siteOgImageMetadata } from "@/lib/content/site-og-image";
 import { siteOrigin } from "@/lib/site-origin";
 import { publicPageRobots } from "@/lib/seo/indexing";
@@ -49,7 +50,12 @@ export async function generateMetadata(): Promise<Metadata> {
 // tree. The read itself is still `unstable_cache`d (lib/content/store-settings-data.ts) so it
 // doesn't become a query on every request regardless.
 export default async function RootLayout({ children }: LayoutProps<"/">) {
-  const [contact, whatsappNumber, announcementText] = await Promise.all([getStoreContact(), getWhatsappNumber(), getAnnouncementBarText()]);
+  const [contact, whatsappNumber, announcementText, publishedExtraPages] = await Promise.all([
+    getStoreContact(),
+    getWhatsappNumber(),
+    getAnnouncementBarText(),
+    getPublishedExtraPages(),
+  ]);
 
   return (
     <html lang="id" className={storefrontFontVariables}>
@@ -58,6 +64,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <Header />
         <div className="flex-1">{children}</div>
         <Footer
+          publishedExtraPages={publishedExtraPages}
           contact={{
             whatsappNumber,
             supportEmail: contact.supportEmail,

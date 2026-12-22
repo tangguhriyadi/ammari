@@ -575,6 +575,13 @@
       "when": 1797905489543,
       "tag": "0081_link_page",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797908148847,
+      "tag": "0082_info_pages_about_faq",
+      "breakpoints": true
     }
   ]
 }
