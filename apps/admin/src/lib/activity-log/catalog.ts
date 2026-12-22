@@ -518,6 +518,15 @@ export const AUDIT_CATALOG: Record<string, EntityTypeEntry> = {
       discard_draft: { label: "Draf beranda dibuang" },
     },
   },
+  storefront_link_page: {
+    label: "Halaman link",
+    area: "content",
+    actions: {
+      save_draft: { label: "Draf halaman link disimpan" },
+      publish: { label: "Halaman link diterbitkan" },
+      discard_draft: { label: "Draf halaman link dibuang" },
+    },
+  },
   store_settings: {
     label: "Pengaturan toko",
     area: "content",

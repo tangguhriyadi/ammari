@@ -10,6 +10,7 @@ import {
   productVariants,
   sizeChartRows,
   storefrontHomepageSections,
+  storefrontLinkPage,
   storeSettings,
 } from "../schema";
 import {
@@ -568,6 +569,14 @@ export async function getPublishedInfoPage(slug: string, db: Database = defaultD
     .limit(1);
   if (!row || row.body === null) return null;
   return { slug: row.slug as InfoPageSlug, title: row.title, body: row.body };
+}
+
+/** The published /links buttons exactly as stored (unvalidated JSON), or null when the page was
+ * never published. The caller validates them (`parseStoredLinkButtons`) and falls back to the
+ * defaults; this never returns the draft. */
+export async function getPublishedLinkPageButtons(db: Database = defaultDb): Promise<unknown> {
+  const [row] = await db.select({ buttons: storefrontLinkPage.publishedButtons }).from(storefrontLinkPage).limit(1);
+  return row?.buttons ?? null;
 }
 
 export interface StorefrontSettings {

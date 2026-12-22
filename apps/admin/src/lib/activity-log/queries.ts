@@ -578,6 +578,7 @@ const LOOKUPS: Record<string, Lookup> = {
     const rows = await db.select({ id: storefrontHomepageSections.id, key: storefrontHomepageSections.key }).from(storefrontHomepageSections).where(inArray(storefrontHomepageSections.id, uuids(ids)));
     return byId(rows, (row) => HOMEPAGE_SECTIONS[row.key] ?? { label: row.key, href: "/content" });
   },
+  storefront_link_page: async (_db, ids) => new Map(ids.map((id) => [id, { label: "Halaman link", href: "/content/links" }])),
   store_settings: async (_db, ids) => new Map(ids.map((id) => [id, { label: "Pengaturan toko", href: "/content/settings" }])),
   sales_goal: async (_db, ids) => new Map(ids.map((id) => [id, { label: "Target penjualan", href: "/settings" }])),
   import_batch: async (db, ids) => {

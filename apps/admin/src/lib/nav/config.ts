@@ -9,6 +9,7 @@ import {
   FileText,
   History,
   Home,
+  Link2,
   LayoutDashboard,
   ListTree,
   Megaphone,
@@ -220,6 +221,15 @@ export const NAV_ITEMS: readonly NavItem[] = [
     label: "Halaman Info",
     href: "/content/pages",
     icon: FileText,
+    group: "Konten",
+    permissionKeys: ["content.manage"],
+    mobilePrimary: false,
+  },
+  {
+    // The /links "link in bio" page: button list with its own draft + Terbitkan.
+    label: "Halaman Link",
+    href: "/content/links",
+    icon: Link2,
     group: "Konten",
     permissionKeys: ["content.manage"],
     mobilePrimary: false,

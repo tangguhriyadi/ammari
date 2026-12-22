@@ -130,3 +130,9 @@ export async function getShareImageKey(): Promise<string | null> {
   const key = (await safeGetStoreSettings()).shareImageKey?.trim();
   return key && SHARE_IMAGE_KEY_PATTERN.test(key) ? key : null;
 }
+
+/** The Shopee / TikTok / Instagram account URLs from Pengaturan Toko (the /links defaults). */
+export async function getSocialUrls(): Promise<{ shopee: string | null; tiktok: string | null; instagram: string | null }> {
+  const settings = await safeGetStoreSettings();
+  return { shopee: settings.socialShopeeUrl, tiktok: settings.socialTiktokUrl, instagram: settings.socialInstagramUrl };
+}
