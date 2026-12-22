@@ -5,6 +5,7 @@ import { useState, useTransition } from "react";
 import { Button, Input, Label, Select, Switch, Textarea, useToast } from "@ammari/ui";
 import type { PublishableProductOption } from "@/lib/content/homepage";
 import { HOME_VIDEO_MAX_VIDEOS } from "@/lib/content/homepage-schemas";
+import { emptyHomeVideoItem, type HomeVideoFormValues, type HomeVideoItemFormValue } from "@/lib/content/home-video";
 import { HOMEPAGE_SECTION_LABELS, unpublishedSectionsBannerText } from "@/lib/content/homepage-types";
 import type { AdminVideoRow } from "@/lib/videos/queries";
 import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
@@ -18,25 +19,6 @@ import { PosterReplaceButton } from "../../videos/_components/poster-replace-but
 // link. Same draft + "Terbitkan" flow as the other homepage sections.
 
 const SECTION_LABEL = HOMEPAGE_SECTION_LABELS.video;
-
-export interface HomeVideoItemFormValue {
-  /** Client-side identity (React key, upload target); not stored. */
-  key: string;
-  videoId: string | null;
-  description: string;
-  linkedProductId: string | null;
-}
-
-export interface HomeVideoFormValues {
-  isVisible: boolean;
-  title: string;
-  subtitle: string;
-  videos: HomeVideoItemFormValue[];
-}
-
-export function emptyHomeVideoItem(key: string): HomeVideoItemFormValue {
-  return { key, videoId: null, description: "", linkedProductId: null };
-}
 
 export function HomeVideoForm({
   initialValues,

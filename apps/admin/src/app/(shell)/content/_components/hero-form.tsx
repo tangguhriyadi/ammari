@@ -5,6 +5,7 @@ import { useState, useTransition } from "react";
 import { Button, Input, Label, Select, Switch, Textarea, useToast } from "@ammari/ui";
 import type { PublishableProductOption } from "@/lib/content/homepage";
 import { HERO_MAX_SLIDES } from "@/lib/content/homepage-schemas";
+import { emptyHeroSlide } from "@/lib/content/hero-slide";
 import { HOMEPAGE_SECTION_LABELS, unpublishedSectionsBannerText } from "@/lib/content/homepage-types";
 import type { AdminVideoRow } from "@/lib/videos/queries";
 import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
@@ -46,27 +47,6 @@ const TEXT_COLOR_OPTIONS = [
   { value: "black", label: "Hitam", swatch: "#1A1A1A" },
   { value: "white", label: "Putih", swatch: "#FFFFFF" },
 ] as const satisfies readonly { value: HeroSlideFormValue["textColor"]; label: string; swatch: string }[];
-
-export function emptyHeroSlide(id: string): HeroSlideFormValue {
-  return {
-    id,
-    isActive: true,
-    mediaKind: "image",
-    image: null,
-    videoId: null,
-    videoAltText: "",
-    eyebrow: "",
-    title: "",
-    subtitle: "",
-    ctaLabel: "",
-    ctaTargetType: "anchor",
-    ctaProduct: null,
-    ctaPath: "",
-    textTone: "dark",
-    textColor: "default",
-    textPosition: "left",
-  };
-}
 
 /** Strips client-only `previewUrl`s and flattens the optional mobile crop into
  * contentImageSchema's shape; the server re-validates everything. */

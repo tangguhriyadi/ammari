@@ -14,7 +14,8 @@ import { buildContentImagePreviewUrl } from "@/lib/content/content-image-queries
 import { HOMEPAGE_SECTION_LABELS, sectionHasUnpublishedChanges } from "@/lib/content/homepage-types";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
 import { listVideosByIds } from "@/lib/videos/queries";
-import { emptyHeroSlide, HeroForm, type HeroFormValues, type HeroSlideFormValue } from "../_components/hero-form";
+import { emptyHeroSlide } from "@/lib/content/hero-slide";
+import { HeroForm, type HeroFormValues, type HeroSlideFormValue } from "../_components/hero-form";
 import type { ContentImageFieldValue } from "../_components/content-image-field";
 
 function toFieldValue(image: ContentImage): ContentImageFieldValue {

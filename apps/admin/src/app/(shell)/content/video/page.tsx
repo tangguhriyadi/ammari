@@ -6,7 +6,8 @@ import { homeVideoContentSchema, homeVideoIds } from "@/lib/content/homepage-sch
 import { HOMEPAGE_SECTION_LABELS, sectionHasUnpublishedChanges } from "@/lib/content/homepage-types";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
 import { listVideosByIds } from "@/lib/videos/queries";
-import { emptyHomeVideoItem, HomeVideoForm, type HomeVideoFormValues } from "../_components/home-video-form";
+import { emptyHomeVideoItem, type HomeVideoFormValues } from "@/lib/content/home-video";
+import { HomeVideoForm } from "../_components/home-video-form";
 
 /** Konten > Beranda > Video (docs/plans/hero-carousel-and-product-video.md §14). */
 export default async function ContentHomeVideoPage() {
