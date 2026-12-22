@@ -1,7 +1,8 @@
 # Plan: Visitor analytics (Pengunjung)
 
 Status (2026-12-22): **Approved.** Owner answers to the open questions are recorded in §12 and
-written into the sections below. **S1 built** (not yet committed). S2 to S6 are not started.
+written into the sections below. **S1 built and committed; S2 built** (not yet committed). S3 to S6
+are not started.
 
 Owner decisions: first-party only (no GA, no third-party script or service), and the dashboard
 shows visitors and page views, traffic sources, the sales funnel, and device and city.
@@ -33,6 +34,75 @@ S1 notes (where the build differs from or adds to the text below):
 - Backups: `deploy-prod/backup/pg-backup.sh` runs `pg_dump ... --exclude-table-data=analytics_salts`.
   The owner installs it on the VPS, since the script is outside the routine rsync.
 - `docs/SPEC.md` (§9 permission list, tables, retention) is still S6, as planned.
+
+S2 notes (where the build differs from or adds to the text below):
+- Code is in `apps/web/src/lib/analytics/`:
+  - pure, client-safe modules: `source.ts`, `user-agent.ts`, `bots.ts`, `payload.ts`, `paths.ts`,
+    `geo.ts`, `rate-limit.ts`, `log-throttle.ts`;
+  - server modules: `visitor-key.ts`, `salt.ts`, `ingest.ts`.
+
+  The route `app/api/a/route.ts` only wires `after()` and the process-wide state. `handleBeacon`
+  takes a `schedule` callback, so tests run the post-response insert themselves (`after()` throws
+  outside a request).
+- Check order in `handleBeacon`: off → Content-Length (413) → GPC/DNT/prefetch → Origin → bot →
+  client IP → capped body read (413; a failed stream gives 400) → schema (400) → salt (503 if it cannot
+  load) → global, per-address and per-visitor limits (429) → in-flight cap (503) → 204 + insert.
+  - The "Host" check is the Origin check: `Origin` (else the `Referer` origin) must be the site
+    origin from `BETTER_AUTH_URL`, apex or `www`. A missing or `null` origin is dropped.
+  - Without `CF-Connecting-IP`, a production deploy drops the event and logs once; locally the IP
+    counts as 127.0.0.1.
+- On/off: `ANALYTICS_ENABLED=true` is required everywhere, and a `DEPLOY_ENV` typo turns it off
+  (`readDeployEnv`, now exported as `@ammari/commerce/deploy-env`). Dev can opt in with the flag, as
+  §3.2 intends, because it has its own database.
+- Source: `utm_source` values that name the link page (`linkinbio`, `link_in_bio`, `bio`,
+  `linktree`) are ignored. Links with the old `/links` `utm_source=linkinbio` are already out in bios,
+  and with this rule they still show their real source. `android-app://<package>` referrers map to
+  their app (Instagram, Facebook, TikTok, WhatsApp, Google, Shopee).
+- Payload: a referrer string is at most 2048 characters, and only its host is kept (http, https and
+  android-app only). UTM values are at most 100 raw characters with no control characters, then
+  trimmed and lowercased; an empty value is absent. A product id is any-version uuid, lowercased.
+  Paths are refused as described in §3.2.
+- Bots: an in-house regex, deliberately not a bare `/bot/` (the "CUBOT" phone brand). WhatsApp's link
+  previewer (`WhatsApp/...`) counts as a bot.
+- Geo: a UTF-8 city name that arrives as Latin-1 header bytes is re-decoded. After 100 production
+  events with no `cf-ipcountry` and none with it, the route logs one warning.
+- Limits (`route.ts`), all keyed on HMACs so no raw address sits in memory:
+  - per process 50/s, burst 200 (the ceiling a many-address flood can push into the shared
+    five-connection pool);
+  - per address bucket 300/min, burst 100 (rotating User-Agents cannot bypass the visitor limit);
+  - per visitor key 60/min, burst 20;
+  - at most 100 inserts waiting after their response, after which events get 503 with a logged
+    warning.
+
+  The per-address and per-visitor maps are LRU-bounded at 50,000 keys.
+- **Stored path = route allowlist** (`paths.ts`, from the security review): known public route
+  shapes are stored as is; `/products/<slug>` only with admin's slug format. `/claim/<token>` and
+  `/orders/<orderNo>` are stored as their pattern. Anything else is stored as `/(lainnya)`: encoded or
+  doubled variants (`/%63laim/<token>`), new routes, and made-up URLs. `paths.test.ts` fails when a new
+  `app/**/page.tsx` route is missing from the list. Random product ids and free-text campaigns stay
+  bounded at rollup time (S4: inner join on products, top campaigns per day).
+- Salt store: a failed load fails fast for 5 s before retrying. A day older than the newest salted day
+  is refused, so a backwards clock never recreates a deleted salt.
+- Logs (silent-failure review): conditions that drop every event are logged at most hourly per kind,
+  for as long as they last, with a held-back count, instead of once per process:
+  - `ANALYTICS_ENABLED=true` with a bad `DEPLOY_ENV`;
+  - a malformed `BETTER_AUTH_URL`;
+  - a missing `CF-Connecting-IP` in production;
+  - salt or insert failures, the latter per Postgres code.
+
+  The geo warning re-arms: it fires after 100 production events in a row without `cf-ipcountry`. A
+  failed body stream gets 400, not 500. Logs carry only `errorLogFields` (error name and code), never
+  messages, so no row values leak.
+- Measured (2026-12-22, local `next build` + `next start`, scratch DB, final code):
+  - paced at 45 events/s (under the global limit), 2,000 requests: **p95 4.8 ms** (p50 3.0, p99 5.9),
+    all 204;
+  - a flat-out flood at 20 concurrent, 3,000 requests: p95 8.5 ms. 144 were accepted, 2,767 got 429
+    and 89 got 503 (in-flight cap), with one throttled log line.
+
+  Every accepted event was inserted (2,244 rows). The budget is 50 ms. A first run before the review
+  fixes, which had no global limit, measured p95 10.8 ms at 20 concurrent with all 3,000 accepted.
+- Collection must not start before S4's hourly cron exists: until then yesterday's salt is deleted
+  only by the first request of the next day (security review).
 
 ## 1. Scope and non-goals
 
@@ -327,7 +397,7 @@ Each session ends with `/code-review` and stops for the owner to commit.
 | # | Scope | Reviewers | Model |
 | --- | --- | --- | --- |
 | **S1** ✅ | Migration 0083 + schema, permission + admin label, migration test, retention rules + test, backup exclusion | database, typescript | Opus |
-| **S2** | Pure lib (source, link-in-bio flag, UA, bots, schema, key, bucket) by TDD; `/api/a` + salt + `after()` insert; route tests; p95 | security, typescript, silent-failure-hunter | Opus |
+| **S2** ✅ | Pure lib (source, link-in-bio flag, UA, bots, schema, key, bucket) by TDD; `/api/a` + salt + `after()` insert; route tests; p95 | security, typescript, silent-failure-hunter | Opus |
 | **S3** | Beacon + `track()`, staff opt-out flag handling, hooks in PDP/cart/checkout, `/links` `utm_medium=linkinbio`, layout gating, bundle size, Lighthouse, web e2e | react, typescript | Sonnet |
 | **S4** | Purchase attribution in `placeOrderAction`; rollup + internal route + `CRON_JOBS` + `cron.sh`; rollup tests | database, silent-failure-hunter, security | Opus |
 | **S5** | Admin `/visitors` + opt-out button; admin e2e at both viewports | react, typescript, database | Sonnet |

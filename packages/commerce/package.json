@@ -11,6 +11,7 @@
     "./checkout-messages": "./src/checkout/messages.ts",
     "./db": "./src/db.ts",
     "./defect-valuation": "./src/inventory/defect-valuation.ts",
+    "./deploy-env": "./src/deploy-env.ts",
     "./emails": "./src/emails/index.ts",
     "./errors": "./src/errors.ts",
     "./jakarta-day": "./src/jakarta-day.ts",
