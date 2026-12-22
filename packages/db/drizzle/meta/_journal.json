@@ -568,6 +568,13 @@
       "when": 1797894250422,
       "tag": "0080_homepage_video_section",
       "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1797905489543,
+      "tag": "0081_link_page",
+      "breakpoints": true
     }
   ]
 }

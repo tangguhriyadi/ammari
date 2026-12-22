@@ -6,6 +6,8 @@ import { requirePermission } from "@/lib/auth/require-permission";
 import { runAction, type ActionResult } from "@/lib/action-result";
 import * as homepage from "@/lib/content/homepage";
 import * as infoPages from "@/lib/content/info-pages";
+import * as linkPage from "@/lib/content/link-page";
+import { linkPageContentSchema } from "@/lib/content/link-page-schemas";
 import {
   featureBlockContentSchema,
   heroContentSchema,
@@ -233,5 +235,39 @@ export async function discardInfoPageDraftAction(slug: string): Promise<ActionRe
     const reset = await infoPages.discardInfoPageDraft(parsedSlug, session.staffUser.id);
     revalidateAdmin("/content");
     return reset;
+  });
+}
+
+// ---------- Link-in-bio page /links ----------
+//
+// Own draft/publish, independent of the homepage's. No storefront revalidation call: apps/web reads
+// the published buttons uncached on every request, so a publish shows on the very next one.
+
+export async function saveLinkPageDraftAction(input: z.input<typeof linkPageContentSchema>): Promise<ActionResult> {
+  const session = await requirePermission("content.manage");
+  const parsed = linkPageContentSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Input tidak valid." };
+  return runAction(async () => {
+    await linkPage.saveLinkPageDraft(parsed.data, session.staffUser.id);
+    revalidateAdmin("/content");
+    return undefined;
+  });
+}
+
+export async function publishLinkPageAction(): Promise<ActionResult> {
+  const session = await requirePermission("content.manage");
+  return runAction(async () => {
+    await linkPage.publishLinkPage(session.staffUser.id);
+    revalidateAdmin("/content");
+    return undefined;
+  });
+}
+
+export async function discardLinkPageDraftAction(): Promise<ActionResult> {
+  const session = await requirePermission("content.manage");
+  return runAction(async () => {
+    await linkPage.discardLinkPageDraft(session.staffUser.id);
+    revalidateAdmin("/content");
+    return undefined;
   });
 }

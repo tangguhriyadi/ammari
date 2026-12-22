@@ -67,6 +67,33 @@ export const storefrontHomepageSections = pgTable(
   ],
 );
 
+// ---------- Link-in-bio page (/links, migration 0081) ----------
+
+// A singleton row (the `singleton` CHECK + UNIQUE keep it to one): the /links button list with its
+// own draft/publish, independent of the homepage's atomic publish. A table of its own rather than a
+// new homepage section key or info-page slug on purpose: both of those have key CHECKs, and a
+// release that does not know the new key would list the extra row in /content (Beranda: a row with
+// no label and no route). Nothing in the previous release reads this table. `draft_buttons` null =
+// never saved (the admin shows the defaults); `published_buttons` null = never published (the
+// storefront renders the same defaults). Each value is validated by the admin's Zod schema at save
+// time, not by a DB CHECK (same reasoning as storefront_homepage_sections).
+export const storefrontLinkPage = pgTable(
+  "storefront_link_page",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    singleton: boolean("singleton").notNull().default(true).unique(),
+    draftButtons: jsonb("draft_buttons"),
+    draftUpdatedAt: timestamp("draft_updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    publishedButtons: jsonb("published_buttons"),
+    publishedAt: timestamp("published_at", { withTimezone: true, mode: "date" }),
+    publishedByStaffUserId: uuid("published_by_staff_user_id").references(() => staffUsers.id, { onDelete: "restrict" }),
+  },
+  (table) => [
+    check("storefront_link_page_singleton_check", sql`${table.singleton}`),
+    index("storefront_link_page_published_by_staff_user_id_idx").on(table.publishedByStaffUserId),
+  ],
+);
+
 // ---------- Size charts (docs/plans/storefront-cms.md, migration 0019) ----------
 
 // A reusable, named group of size_chart_rows that a product points to (products.size_chart_id,

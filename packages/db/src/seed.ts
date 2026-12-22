@@ -28,6 +28,7 @@ import {
   salesGoal,
   staffUsers,
   storefrontHomepageSections,
+  storefrontLinkPage,
   storeSettings,
   taxSettings,
   fixedAssetGroups,
@@ -78,6 +79,11 @@ async function seedHomepageSections(db: Database) {
   for (const key of HOMEPAGE_SECTION_KEYS) {
     await db.insert(storefrontHomepageSections).values({ key }).onConflictDoNothing({ target: storefrontHomepageSections.key });
   }
+}
+
+// The /links page singleton (migration 0081 ships it; this restores it after the e2e truncate).
+async function seedLinkPage(db: Database) {
+  await db.insert(storefrontLinkPage).values({ singleton: true }).onConflictDoNothing({ target: storefrontLinkPage.singleton });
 }
 
 // Same "migration ships it, seed.ts also keeps a truncate-and-reseed test db in sync" dual
@@ -377,6 +383,7 @@ async function seedStaffUsers(db: Database) {
 export async function seed(db: Database = defaultDb) {
   await upsertChannels(db);
   await seedHomepageSections(db);
+  await seedLinkPage(db);
   await seedInfoPages(db);
   await seedStoreSettings(db);
   await syncPermissionCatalog(db);
