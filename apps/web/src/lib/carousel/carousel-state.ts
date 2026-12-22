@@ -1,7 +1,7 @@
 // The homepage hero carousel's state machine (docs/plans/hero-carousel-and-product-video.md §4).
 // Pure reducer: the component only dispatches events and reads `isAutoplaying`.
 
-export const AUTOPLAY_INTERVAL_MS = 6000;
+export const AUTOPLAY_INTERVAL_MS = 5000;
 /** How long before a slide shows that its media starts loading. */
 export const PRELOAD_LEAD_MS = 1500;
 

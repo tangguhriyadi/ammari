@@ -54,7 +54,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto("/");
       const carousel = page.getByTestId("hero-carousel");
       await expect(carousel).toHaveAttribute("data-autoplay", "on");
-      await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[1], { timeout: 9000 });
+      await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[1], { timeout: 8000 });
 
       await page.getByTestId("hero-dot").nth(1).focus();
       await expect(carousel).toHaveAttribute("data-autoplay", "off");
@@ -73,7 +73,7 @@ for (const viewport of VIEWPORTS) {
       await expect(carousel).toHaveAttribute("data-autoplay", "off");
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       if (viewport.width >= 1280) await page.mouse.move(0, viewport.height - 1);
-      await page.waitForTimeout(6500);
+      await page.waitForTimeout(6000); // past the 5 s interval
       await expect(carousel).toHaveAttribute("data-index", "0");
       await expect(carousel).toHaveAttribute("data-autoplay", "off");
     });
@@ -216,7 +216,7 @@ for (const viewport of VIEWPORTS) {
       const carousel = page.getByTestId("hero-carousel");
       await expect(carousel).toHaveAttribute("data-autoplay", "off");
       await expect(page.getByTestId("hero-pause")).toHaveCount(0);
-      await page.waitForTimeout(6500);
+      await page.waitForTimeout(6000); // past the 5 s interval
       await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[0]);
       await page.getByRole("button", { name: "Slide 2 dari 3" }).click();
       await expect(activeSlide(page)).toContainText(E2E_SLIDE_TITLES[1]);

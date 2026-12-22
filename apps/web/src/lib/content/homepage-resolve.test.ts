@@ -40,7 +40,7 @@ function tile(overrides: Partial<PricedProductTile> = {}): PricedProductTile {
 }
 
 function baseView(overrides: Partial<HomepageView> = {}): HomepageView {
-  return { hero: null, productGrid: null, featureBlock: null, whyAmmari: null, ...overrides };
+  return { hero: null, productGrid: null, homeVideo: null, featureBlock: null, whyAmmari: null, ...overrides };
 }
 
 describe("collectHomepageProductRefs", () => {
@@ -137,10 +137,60 @@ describe("hero carousel slides", () => {
     const notReady = resolveHomepageView(view, [], new Map());
     expect(notReady.hero?.slides.map((slide) => slide.id)).toEqual(["img"]);
 
-    const ready = resolveHomepageView(view, [], new Map([["v1", readyVideo]]));
+    const ready = resolveHomepageView(view, [], new Map([["v1", { ...readyVideo, width: 1080, height: 1920, durationMs: 9000, uploadedAt: "2026-12-20T03:00:00.000Z" }]]));
+    // Only the fields the carousel uses (no duration/upload date on a hero slide).
     expect(ready.hero?.slides[0]?.video).toEqual({ ...readyVideo, altText: "Model berjalan" });
 
     const onlyVideo = resolveHomepageView(baseView({ hero: { slides: [videoSlide] } }), [], new Map());
     expect(onlyVideo.hero).toBeNull();
+  });
+});
+
+describe("homepage Video section", () => {
+  const ready = (id: string, overrides: Record<string, unknown> = {}) => ({
+    storageKey: `local/videos/${id}`,
+    renditions: [{ file: "1080.mp4", mime: "video/mp4", width: 1080, height: 1920 }],
+    posterStorageKey: `local/videos/${id}/poster-a`,
+    posterWidth: 1080,
+    posterHeight: 1920,
+    width: 1080,
+    height: 1920,
+    durationMs: 12_000,
+    uploadedAt: "2026-12-20T03:00:00.000Z",
+    ...overrides,
+  });
+  const section = (videos: { videoId: string; linkedProduct?: { productId: string; fabricColorId: null } | null }[]) =>
+    baseView({
+      homeVideo: {
+        title: "Lihat gerakannya",
+        subtitle: "Bahan jatuh",
+        videos: videos.map((video) => ({ videoId: video.videoId, description: `Deskripsi ${video.videoId}`, linkedProduct: video.linkedProduct ?? null })),
+      },
+    });
+
+  test("video ids and linked products are collected alongside the hero's", () => {
+    const view = { ...section([{ videoId: "v1", linkedProduct: { productId: "p9", fabricColorId: null } }, { videoId: "v2" }]), hero: { slides: [slideOf({ video: { videoId: "h1", altText: "x" } })] } };
+    expect(collectHomepageVideoIds(view)).toEqual(["h1", "v1", "v2"]);
+    expect(collectHomepageProductRefs(view)).toContainEqual({ productId: "p9", fabricColorId: null });
+  });
+
+  test("ready clips resolve in order with their own dimensions; a linked product becomes a product link with its name", () => {
+    const view = section([{ videoId: "v1", linkedProduct: { productId: "p1", fabricColorId: null } }, { videoId: "v2" }]);
+    const resolved = resolveHomepageView(view, [tile()], new Map([["v1", ready("v1")], ["v2", ready("v2", { width: 1920, height: 1080 })]]));
+    expect(resolved.homeVideo).toEqual({
+      title: "Lihat gerakannya",
+      subtitle: "Bahan jatuh",
+      videos: [
+        { ...ready("v1"), id: "v1", description: "Deskripsi v1", href: "/products/gamis-flowy-straight", productName: "Gamis Flowy Straight" },
+        { ...ready("v2", { width: 1920, height: 1080 }), id: "v2", description: "Deskripsi v2", href: null, productName: null },
+      ],
+    });
+  });
+
+  test("a clip that is not ready is left out; the section is dropped when none is ready; an unresolved product drops only the link", () => {
+    const view = section([{ videoId: "v1", linkedProduct: { productId: "gone", fabricColorId: null } }, { videoId: "v2" }]);
+    const partly = resolveHomepageView(view, [tile()], new Map([["v1", ready("v1")]]));
+    expect(partly.homeVideo?.videos.map((video) => [video.id, video.href])).toEqual([["v1", null]]);
+    expect(resolveHomepageView(view, [], new Map()).homeVideo).toBeNull();
   });
 });

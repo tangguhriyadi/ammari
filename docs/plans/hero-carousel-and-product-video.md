@@ -244,7 +244,7 @@ services (same image); measure with `docker image ls` after the first CI build a
 - Other slides: rendered as empty boxes; their `<picture>`/`<video>` is mounted only when the slide
   is current or next (≈ 1 s before it shows), so nothing else downloads up front.
 - Fixed aspect boxes: mobile 620 px tall, desktop 85vh (unchanged), so no layout shift.
-- Autoplay every 6 s, dots at the bottom, prev/next arrows from `md`, swipe on touch, keyboard
+- Autoplay every 5 s (was 6 s until 2026-12-22), dots at the bottom, prev/next arrows from `md`, swipe on touch, keyboard
   Left/Right when the carousel has focus. Pauses on hover, focus inside, touch, hidden tab; a pause
   button toggles; `prefers-reduced-motion` disables autoplay entirely (and video autoplay; the poster
   shows with a play control).
@@ -486,7 +486,7 @@ into §8. If the 60 s clip takes more than about 5 minutes in total, set `VIDEO_
    vertical clip (a .mov from an iPhone is a good test). Same "Diproses" to "Siap"; set "Posisi di
    galeri" to "Paling depan".
 3. **Failure path:** upload a 70 s clip: refused in the browser ("Durasi video maksimal 60 detik.").
-4. **Storefront, phone (or a 390 px window):** the hero autoplays every ~6 s, swipe changes slides,
+4. **Storefront, phone (or a 390 px window):** the hero autoplays every ~5 s, swipe changes slides,
    the pause button stops slides and the hero video; the product page shows the poster first, the
    video plays muted on tap, no sound.
 5. **Storefront, desktop:** arrows and dots work, hover pauses; the feature block shows the desktop
@@ -519,3 +519,64 @@ the middle and scales it up about 2.6x, so it looks blurry.
 - **Owner action after deploy:** upload a "Foto versi HP" for the current feature block (a portrait
   crop of the same photo, at least 750x1000; ideally 1500x2000 or more) and a wider desktop image
   (long edge ≥ 2400 px) when available.
+
+## 14. Part E: homepage "Video" section (2026-12-22)
+
+1-3 short clips (vertical expected, any aspect accepted) right after the product grid. Reuses Part C
+end to end: `media_videos`, the presigned upload, the `video-worker` transcode, `video-sources.ts`
+and `use-media-preferences.ts`.
+
+- **Data.** A fifth homepage section row, key `video`, same draft/publish columns as the others.
+  `homeVideoContentSchema` (admin `homepage-schemas.ts`): `title` (≤ 100, optional), `subtitle`
+  (≤ 200, optional), `videos` 1-3 of `{ videoId, description (required, ≤ 200), linkedProductId |
+  null }`, no duplicate video. Visibility is the row's `draft_is_visible` ("Tampilkan di beranda").
+- **Migration 0080** (expand-only): widens `storefront_homepage_sections_key_check` with `video`,
+  widens `media_videos_owner_kind_check` with `home_video`, and inserts the `video` row
+  (`'{}'`, visible, never published; `ON CONFLICT DO NOTHING`). Test:
+  `packages/db/test/migration-0080.test.ts`.
+- **Rollback caveat (owner-accepted, 2026-12-22).** The previous admin release renders every
+  section row on Konten > Beranda with `<Link href={HOMEPAGE_SECTION_ROUTES[key]}>`; for the
+  unknown `video` row that is `undefined` and the overview page throws. Rolling back past this
+  release therefore breaks only that admin overview page (section editors, publish from an
+  editor's banner, and the storefront keep working). The previous web release ignores the row.
+- **Admin** (Konten > Beranda > Video, `/content/video`): optional title/subtitle, 1-3 cards
+  (upload through `VideoUploadButton` with owner `home_video`, status badge + poster, "Deskripsi
+  video", "Produk terkait" picker of published products), Naik/Turun/Hapus, "Tambah video".
+  Save validates linked products (published, active) and that every video is a non-failed
+  `home_video`. **Publishing is refused** (the whole atomic publish) while the visible section's
+  draft holds a video that is not `ready` (`homeVideoPublishBlocker`). Note: the hero does not
+  have this rule; a hero slide whose video is not ready is simply not shown until it is.
+  Unreferenced home videos older than an hour are deleted after a save/publish
+  (`deleteUnreferencedSectionVideos("home_video")`, same row-lock + single DELETE as the hero's).
+- **Storefront** (`components/homepage/home-video-section.tsx`): layout per
+  docs/design/storefront.md §5 item 2a, all CSS (no measuring), fixed aspect boxes so CLS stays 0.
+  Sources attach when the section is within 200 px of the viewport (`rootMargin`), each clip plays
+  via `play()` while ≥ 30% visible and the tab is visible (no `autoplay` attribute: the observer
+  decides, so an off-screen clip never starts), pauses otherwise. Reduced motion / Save-Data:
+  poster only. `NotAllowedError` from `play()`: poster, silently. A not-ready video is left out; a
+  section with none ready is not rendered. VideoObject per clip (name/description = description,
+  thumbnail = poster JPEG, contentUrl = largest MP4, uploadDate = row `created_at`).
+- **Tests.** Admin: `homepage-schemas.test.ts`, `homepage.test.ts` (save, publish refusal,
+  cleanup). Web: `homepage-view.test.ts`, `homepage-resolve.test.ts`,
+  `home-video-section.test.tsx`, `json-ld.test.ts`; e2e `home-video.spec.ts` at 390 and 1280.
+
+
+### 14.1 Review outcome and "Ganti poster" fix (2026-12-22)
+
+- `/code-review` (typescript, react, database, security): no Critical or High. Fixed: publish and
+  discard now lock every section row `FOR UPDATE` (id order) before reading, so a draft save and
+  its video cleanup committing mid-publish can no longer be overwritten with a stale draft that
+  points at a just-deleted video (also closes the same pre-existing window for the hero); a poster
+  cache refresh failing after the poster was replaced no longer reports failure; a linked clip
+  keeps its description as `aria-describedby`; one-clip desktop focus order matches the visual
+  order; `HOME_VIDEO_MAX_VIDEOS` lives once in `@ammari/db/storefront-settings`.
+- "Ganti poster" crashed the admin page above ~1 MB in prod. Verified locally in a production
+  build (`next build` + `next start` and the standalone `server.js`, Next 16.3.7) that
+  `experimental.serverActions.bodySizeLimit: "12mb"` is the right place and is applied (a 3 MB
+  Server Action body arrives in full; without it Next refuses with a logged "Body exceeded 1 MB
+  limit"; a top-level `serverActions` key is rejected as unrecognised). So the limit was not the
+  cause; most likely the full-resolution, never-downscaled photo pushed the admin container past
+  its 450 MB cap (killed, so nothing logged), unverified. Posters now go the product-photo way
+  (browser guard: JPG/PNG/WebP, 20 MB; downscale to 2400 px; one file to the action), the action
+  always returns a typed result, and every failure shows inline on the card, for product, hero
+  and homepage-section videos (`PosterReplaceButton`).

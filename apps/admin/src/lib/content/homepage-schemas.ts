@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { WHY_AMMARI_ICON_KEYS } from "@ammari/db/why-ammari";
+import { HOME_VIDEO_MAX_VIDEOS } from "@ammari/db/storefront-settings";
 
 // ---------- Homepage content Zod schemas (docs/plans/storefront-cms.md, session 4) ----------
 //
@@ -184,6 +185,56 @@ export function heroVideoIds(content: unknown): string[] {
     const media = (slide as { media?: { kind?: unknown; videoId?: unknown } } | null)?.media;
     return media?.kind === "video" && typeof media.videoId === "string" ? [media.videoId] : [];
   });
+}
+
+// ---------- Homepage "Video" section (docs/plans/hero-carousel-and-product-video.md §14) ----------
+
+export { HOME_VIDEO_MAX_VIDEOS };
+
+/** One clip of the section. `videoId` is a `media_videos` row of owner kind `home_video`;
+ * `description` is the accessible name and the VideoObject name/description; `linkedProductId`
+ * (optional) wraps the clip in a link to that product page. */
+export const homeVideoItemSchema = z.object({
+  videoId: z.string().uuid("Video tidak valid."),
+  description: z.string().trim().min(1, "Deskripsi video wajib diisi.").max(200, "Deskripsi video maksimal 200 karakter."),
+  linkedProductId: z.string().uuid("Produk tidak valid.").nullable(),
+});
+export type HomeVideoItem = z.infer<typeof homeVideoItemSchema>;
+
+export const homeVideoContentSchema = z.object({
+  /** Optional: an empty title renders no heading (the section is then labelled "Video"). */
+  title: z.string().trim().max(100, "Judul maksimal 100 karakter."),
+  subtitle: z.string().trim().max(200, "Subjudul maksimal 200 karakter."),
+  videos: z
+    .array(homeVideoItemSchema)
+    .min(1, "Minimal 1 video.")
+    .max(HOME_VIDEO_MAX_VIDEOS, `Maksimal ${HOME_VIDEO_MAX_VIDEOS} video.`)
+    .refine((videos) => new Set(videos.map((video) => video.videoId)).size === videos.length, "Video yang sama dipakai dua kali."),
+});
+export type HomeVideoContent = z.infer<typeof homeVideoContentSchema>;
+
+/** Every video id the section content references (cleanup keeps these). Tolerant of any shape. */
+export function homeVideoIds(content: unknown): string[] {
+  const videos = (content as { videos?: unknown } | null)?.videos;
+  if (!Array.isArray(videos)) return [];
+  return videos.flatMap((video) => {
+    const id = (video as { videoId?: unknown } | null)?.videoId;
+    return typeof id === "string" ? [id] : [];
+  });
+}
+
+/** Publishing is refused while a video of the (visible) section is not ready: the storefront
+ * would otherwise go live with a hole where a clip should be. Pure, for the unit tests; the
+ * publish transaction feeds it the statuses it read. */
+export function homeVideoPublishBlocker(
+  section: { isVisible: boolean; content: unknown },
+  statusById: ReadonlyMap<string, string>,
+): string | null {
+  if (!section.isVisible) return null;
+  const ids = homeVideoIds(section.content);
+  const notReady = ids.findIndex((id) => statusById.get(id) !== "ready");
+  if (notReady === -1) return null;
+  return `Video ${notReady + 1} di bagian Video belum siap. Tunggu sampai statusnya "Siap" sebelum menerbitkan.`;
 }
 
 export const productGridContentSchema = z.object({

@@ -6,6 +6,7 @@ function sections(overrides: Partial<Record<HomepageSectionContent["key"], Parti
   const defaults: Record<HomepageSectionContent["key"], HomepageSectionContent> = {
     hero: { key: "hero", isVisible: true, content: { headline: "Graceful in every thread", eyebrow: "Koleksi", ctaLabel: "Lihat", ctaTarget: { type: "anchor" }, image: null } },
     product_grid: { key: "product_grid", isVisible: true, content: { title: "Koleksi perdana", tiles: [{ productId: "p1", fabricColorId: null }] } },
+    video: { key: "video", isVisible: true, content: {} },
     feature_block: { key: "feature_block", isVisible: true, content: { title: "Outer Dress", subtitle: "Dalam dan luar satu warna", ctaLabel: "Lihat", linkedProduct: { productId: "p2", fabricColorId: "c1" }, image: null } },
     why_ammari: { key: "why_ammari", isVisible: true, content: { eyebrow: "Kenapa Ammari", heading: "Nyaman dipakai seharian", points: [{ icon: "easy_care", title: "Mudah dirawat", text: "Cukup dicuci biasa" }] } },
   };
@@ -162,5 +163,48 @@ describe("hero carousel slides", () => {
     const view = buildHomepageView(sections({}));
     expect(view.hero?.slides).toHaveLength(1);
     expect(view.hero?.slides[0]).toMatchObject({ title: "Graceful in every thread", eyebrow: "Koleksi", textTone: "dark", textPosition: "left" });
+  });
+});
+
+describe("homepage Video section", () => {
+  const V1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+  const V2 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+  const item = (videoId: string, overrides: Record<string, unknown> = {}) => ({ videoId, description: "Model berputar", linkedProductId: null, ...overrides });
+
+  test("maps title, subtitle and up to 3 clips in order, with an optional linked product", () => {
+    const view = buildHomepageView(
+      sections({ video: { content: { title: " Lihat gerakannya ", subtitle: "Bahan jatuh", videos: [item(V1, { linkedProductId: "p7" }), item(V2)] } } }),
+    );
+    expect(view.homeVideo).toEqual({
+      title: "Lihat gerakannya",
+      subtitle: "Bahan jatuh",
+      videos: [
+        { videoId: V1, description: "Model berputar", linkedProduct: { productId: "p7", fabricColorId: null } },
+        { videoId: V2, description: "Model berputar", linkedProduct: null },
+      ],
+    });
+  });
+
+  test("title and subtitle are optional", () => {
+    const view = buildHomepageView(sections({ video: { content: { videos: [item(V1)] } } }));
+    expect(view.homeVideo).toMatchObject({ title: "", subtitle: "", videos: [{ videoId: V1 }] });
+  });
+
+  test("hidden, never published, empty or malformed content is not rendered", () => {
+    expect(buildHomepageView(sections({ video: { isVisible: false, content: { videos: [item(V1)] } } })).homeVideo).toBeNull();
+    expect(buildHomepageView(sections({ video: { content: null } })).homeVideo).toBeNull();
+    expect(buildHomepageView(sections({ video: { content: {} } })).homeVideo).toBeNull();
+    expect(buildHomepageView(sections({ video: { content: { videos: "x" } } })).homeVideo).toBeNull();
+    // The previous release's sections only (no `video` row at all).
+    expect(buildHomepageView(sections({}).filter((section) => section.key !== "video")).homeVideo).toBeNull();
+  });
+
+  test("a clip without an id or a description, or a duplicate, is skipped; more than 3 are cut to 3", () => {
+    const V3 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
+    const V4 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4";
+    const view = buildHomepageView(
+      sections({ video: { content: { videos: [item(V1), item(""), item(V2, { description: "  " }), item(V1), item(V2), item(V3), item(V4)] } } }),
+    );
+    expect(view.homeVideo?.videos.map((video) => video.videoId)).toEqual([V1, V2, V3]);
   });
 });

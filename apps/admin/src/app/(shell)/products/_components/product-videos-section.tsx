@@ -1,11 +1,12 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button, Dialog, Label, Select } from "@ammari/ui";
 import type { AdminVideoRow } from "@/lib/videos/queries";
 import { MAX_PRODUCT_VIDEOS } from "@/lib/videos/validation";
-import { deleteVideoAction, replaceVideoPosterAction, retryVideoAction, setProductVideoPositionAction } from "../../videos/actions";
+import { deleteVideoAction, retryVideoAction, setProductVideoPositionAction } from "../../videos/actions";
+import { PosterReplaceButton } from "../../videos/_components/poster-replace-button";
 import { useVideoStatuses, VideoStatusBadge, VideoUploadButton } from "../../videos/_components/video-uploader";
 
 // Produk > Foto: product videos (docs/plans/hero-carousel-and-product-video.md §6). A video sits in
@@ -22,8 +23,6 @@ export function ProductVideosSection({ productId, generalPhotoCount, videos }: {
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const [deleteId, setDeleteId] = useState<string | null>(null);
-  const posterInputRef = useRef<HTMLInputElement>(null);
-  const [posterTargetId, setPosterTargetId] = useState<string | null>(null);
   const statuses = useVideoStatuses(videos, videos.map((video) => video.id));
   const rows = videos.map((video) => statuses.get(video.id) ?? video);
   const activeCount = rows.filter((video) => video.status !== "failed").length;
@@ -31,8 +30,13 @@ export function ProductVideosSection({ productId, generalPhotoCount, videos }: {
   function run(action: () => Promise<{ ok: boolean; error?: string }>) {
     setError(null);
     startTransition(async () => {
-      const result = await action();
-      if (!result.ok) setError(result.error ?? "Gagal menyimpan. Coba lagi.");
+      try {
+        const result = await action();
+        if (!result.ok) setError(result.error ?? "Gagal menyimpan. Coba lagi.");
+      } catch {
+        // A request that never got an answer: an inline message, never the error page.
+        setError("Gagal menyimpan. Coba lagi.");
+      }
       router.refresh();
     });
   }
@@ -82,19 +86,7 @@ export function ProductVideosSection({ productId, generalPhotoCount, videos }: {
                   </div>
                 )}
                 <div className="flex flex-wrap gap-2">
-                  {video.status === "ready" && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={pending}
-                      onClick={() => {
-                        setPosterTargetId(video.id);
-                        posterInputRef.current?.click();
-                      }}
-                    >
-                      Ganti poster
-                    </Button>
-                  )}
+                  {video.status === "ready" && <PosterReplaceButton videoId={video.id} disabled={pending} onReplaced={() => router.refresh()} />}
                   {video.status === "failed" && (
                     <Button type="button" variant="secondary" disabled={pending} onClick={() => run(() => retryVideoAction(video.id))}>
                       Coba lagi
@@ -109,24 +101,6 @@ export function ProductVideosSection({ productId, generalPhotoCount, videos }: {
           ))}
         </ul>
       )}
-
-      <input
-        ref={posterInputRef}
-        type="file"
-        accept="image/jpeg,image/png,image/webp"
-        className="sr-only"
-        tabIndex={-1}
-        aria-hidden="true"
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.target.value = "";
-          if (!file || !posterTargetId) return;
-          const formData = new FormData();
-          formData.set("videoId", posterTargetId);
-          formData.set("file", file);
-          run(() => replaceVideoPosterAction(formData));
-        }}
-      />
 
       {activeCount < MAX_PRODUCT_VIDEOS ? (
         <VideoUploadButton owner={{ kind: "product", productId }} onUploaded={() => router.refresh()} disabled={pending} label="Tambah video" />

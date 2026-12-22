@@ -2,17 +2,18 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { fabricColors, mediaVideos, productVariants, products, storefrontHomepageSections, type HomepageSectionKey } from "@ammari/db/schema";
-import { deleteUnreferencedHeroVideos } from "@/lib/videos/queries";
+import { deleteUnreferencedSectionVideos, type SectionVideoOwnerKind } from "@/lib/videos/queries";
 import { ActionError } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database } from "@/lib/db";
 import { buildHeroOgImageKey } from "@ammari/db/storefront-settings";
 import { cleanupOrphanedContentImages } from "./content-image-queries";
 import { generateHeroOgImage, heroImageStorageKeyOf } from "./hero-og-image";
 import { diffOrphanedContentImageKeys } from "./content-image-diff";
-import { buildLegacyHeroMirror, heroSlideFromLegacy, heroVideoIds } from "./homepage-schemas";
+import { buildLegacyHeroMirror, heroSlideFromLegacy, heroVideoIds, homeVideoIds, homeVideoPublishBlocker } from "./homepage-schemas";
 import type {
   FeatureBlockContent,
   HeroContent,
+  HomeVideoContent,
   LegacyHeroContent,
   HomepageProductRef,
   ProductGridContent,
@@ -30,8 +31,8 @@ export {
 
 // ---------- Homepage content: Konten nav, section editors, draft/publish (session 4) ----------
 //
-// `storefront_homepage_sections` always has exactly 4 rows (seeded by migration 0019, one per
-// HOMEPAGE_SECTION_KEYS) — every function below either reads/writes all 4 or one specific key,
+// `storefront_homepage_sections` always has exactly one row per HOMEPAGE_SECTION_KEYS key (4 seeded
+// by migration 0019, `video` by 0080) — every function below either reads/writes all 4 or one specific key,
 // never creates/deletes a row. The storefront's own READ path (`@ammari/db/storefront`,
 // `getPublishedHomepageContent`/`getDraftHomepageContent`) is untouched by this module; this is
 // the admin-only WRITE side, gated by `content.manage` at the server-action layer (actions.ts).
@@ -53,7 +54,7 @@ const SECTION_COLUMNS = {
   publishedAt: storefrontHomepageSections.publishedAt,
 };
 
-/** Always exactly 4 rows, in HOMEPAGE_SECTION_KEYS' own canonical order — never storage order. */
+/** One row per section key, in HOMEPAGE_SECTION_KEYS' own canonical order — never storage order. */
 export async function listHomepageSections(db: Database = defaultDb): Promise<HomepageSectionRow[]> {
   const rows = await db.select(SECTION_COLUMNS).from(storefrontHomepageSections);
   return byCanonicalKey(rows as HomepageSectionRow[]);
@@ -224,7 +225,7 @@ export async function saveHeroDraft(
   const slides = "slides" in input.content ? input.content.slides : [heroSlideFromLegacy(input.content, randomUUID())];
   const content = { ...buildLegacyHeroMirror(slides), slides };
   const orphanedKeys = await db.transaction(async (tx) => {
-    // Serializes with the hero video cleanup (deleteUnreferencedHeroVideos takes the same row lock
+    // Serializes with the hero video cleanup (deleteUnreferencedSectionVideos("hero") takes the same row lock
     // first): a video validated below cannot be deleted before this save commits its reference.
     await tx.execute(sql`select id from storefront_homepage_sections where key = 'hero' for update`);
     for (const slide of slides) {
@@ -244,17 +245,44 @@ export async function saveHeroDraft(
     return writeSectionDraft("hero", { isVisible: input.isVisible, content }, actorStaffUserId, tx);
   });
   await cleanupOrphanedContentImages(orphanedKeys);
-  await cleanupHeroVideos(actorStaffUserId, db);
+  await cleanupSectionVideos("hero", actorStaffUserId, db);
 }
 
-/** Deletes hero videos neither the hero draft nor the published hero references any more. Never
- * fails the save/publish that triggered it. */
-async function cleanupHeroVideos(actorStaffUserId: string | null, db: Database): Promise<void> {
+/** Deletes a section's videos that neither its draft nor its published content references any
+ * more. Never fails the save/publish that triggered it. */
+async function cleanupSectionVideos(kind: SectionVideoOwnerKind, actorStaffUserId: string | null, db: Database): Promise<void> {
   try {
-    await deleteUnreferencedHeroVideos(actorStaffUserId, db);
+    await deleteUnreferencedSectionVideos(kind, actorStaffUserId, db);
   } catch (error) {
-    console.warn("[videos] hero video cleanup failed", { error: error instanceof Error ? error.message : String(error) });
+    console.warn("[videos] section video cleanup failed", { kind, error: error instanceof Error ? error.message : String(error) });
   }
+}
+
+/** Saves the homepage "Video" section draft (docs/plans/hero-carousel-and-product-video.md §14).
+ * Every linked product must be publishable and every video must be a `home_video` that has not
+ * failed (a processing one may be saved; publishing then waits for it, see
+ * publishHomepageSections). Takes the section row lock first, the same one the video cleanup
+ * takes, so a video validated here cannot be deleted before this save commits its reference. */
+export async function saveHomeVideoDraft(
+  input: SaveSectionInput<HomeVideoContent>,
+  actorStaffUserId: string | null,
+  db: Database = defaultDb,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`select id from storefront_homepage_sections where key = 'video' for update`);
+    for (const video of input.content.videos) {
+      if (video.linkedProductId) await assertProductRefIsPublishable({ productId: video.linkedProductId, fabricColorId: null }, tx);
+    }
+    const videoIds = input.content.videos.map((video) => video.videoId);
+    const found = await tx
+      .select({ id: mediaVideos.id, ownerKind: mediaVideos.ownerKind, status: mediaVideos.status })
+      .from(mediaVideos)
+      .where(inArray(mediaVideos.id, videoIds));
+    const usable = new Set(found.filter((video) => video.ownerKind === "home_video" && video.status !== "failed").map((video) => video.id));
+    if (videoIds.some((id) => !usable.has(id))) throw new ActionError("Salah satu video gagal diproses atau sudah dihapus. Ganti videonya.");
+    await writeSectionDraft("video", input, actorStaffUserId, tx);
+  });
+  await cleanupSectionVideos("home_video", actorStaffUserId, db);
 }
 
 export async function saveProductGridDraft(
@@ -307,8 +335,13 @@ export async function publishHomepageSections(actorStaffUserId: string | null, d
   const preparedOg = await prepareHeroOgImage(db);
 
   const orphanedKeys = await db.transaction(async (tx) => {
-    const rows = await tx.select(SECTION_COLUMNS).from(storefrontHomepageSections);
+    // Every section row locked, in id order (the one order every multi-row writer uses): a draft save,
+    // a discard or a section's video cleanup that commits between this read and the UPDATEs below
+    // would otherwise be overwritten with this stale snapshot, which may even point at a video that
+    // cleanup has just deleted.
+    const rows = await lockAllSections(tx);
     const orphaned: string[] = [];
+    await assertHomeVideosReady(rows as HomepageSectionRow[], tx);
 
     for (const row of byCanonicalKey(rows as HomepageSectionRow[])) {
       const [after] = await tx
@@ -341,7 +374,30 @@ export async function publishHomepageSections(actorStaffUserId: string | null, d
     return orphaned;
   });
   await cleanupOrphanedContentImages(orphanedKeys);
-  await cleanupHeroVideos(actorStaffUserId, db);
+  await cleanupSectionVideos("hero", actorStaffUserId, db);
+  await cleanupSectionVideos("home_video", actorStaffUserId, db);
+}
+
+/** Refuses the whole publish while a video of the visible "Video" section draft is not ready
+ * (still processing, failed or deleted). Checked against the same draft the publish then copies. */
+async function assertHomeVideosReady(rows: HomepageSectionRow[], tx: Database): Promise<void> {
+  const section = rows.find((row) => row.key === "video");
+  if (!section || !section.draftIsVisible) return;
+  const ids = homeVideoIds(section.draftContent);
+  if (ids.length === 0) return;
+  const found = await tx.select({ id: mediaVideos.id, status: mediaVideos.status }).from(mediaVideos).where(inArray(mediaVideos.id, ids));
+  const blocker = homeVideoPublishBlocker(
+    { isVisible: section.draftIsVisible, content: section.draftContent },
+    new Map(found.map((video) => [video.id, video.status])),
+  );
+  if (blocker) throw new ActionError(blocker);
+}
+
+/** All section rows, locked FOR UPDATE in id order (deadlock-free against the single-row locks the
+ * saves and the video cleanup take). */
+async function lockAllSections(tx: Database): Promise<HomepageSectionRow[]> {
+  const rows = await tx.select(SECTION_COLUMNS).from(storefrontHomepageSections).orderBy(storefrontHomepageSections.id).for("update");
+  return rows as HomepageSectionRow[];
 }
 
 interface PreparedHeroOgImage {
@@ -381,7 +437,11 @@ function heroOgImageKeyFor(draftContent: unknown, prepared: PreparedHeroOgImage 
  * the draft back to the published version". */
 export async function discardHomepageDraft(actorStaffUserId: string | null, db: Database = defaultDb): Promise<void> {
   const orphanedKeys = await db.transaction(async (tx) => {
-    const rows = await tx.select(SECTION_COLUMNS).from(storefrontHomepageSections);
+    // Every section row locked, in id order (the one order every multi-row writer uses): a draft save,
+    // a discard or a section's video cleanup that commits between this read and the UPDATEs below
+    // would otherwise be overwritten with this stale snapshot, which may even point at a video that
+    // cleanup has just deleted.
+    const rows = await lockAllSections(tx);
     const orphaned: string[] = [];
 
     for (const row of rows as HomepageSectionRow[]) {

@@ -11,7 +11,7 @@ import { completeVideoUploadAction, getVideoStatusesAction, startVideoUploadActi
 // PUT, send the file straight to storage with a progress bar, then tell the server it arrived. The
 // admin server never receives the video bytes.
 
-export type VideoOwnerInput = { kind: "product"; productId: string } | { kind: "hero" };
+export type VideoOwnerInput = { kind: "product"; productId: string } | { kind: "hero" } | { kind: "home_video" };
 
 /** Reads the duration from the file's metadata without uploading anything. Null if the browser
  * cannot decode it (e.g. some .mov codecs on Chrome): the server-side ffprobe check still applies. */

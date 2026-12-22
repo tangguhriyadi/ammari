@@ -19,7 +19,7 @@ import { MAX_PRODUCT_VIDEOS, type VideoUploadValidation } from "./validation";
 /** How long the browser has to start the PUT. */
 const UPLOAD_URL_TTL_SECONDS = 15 * 60;
 
-export type VideoOwner = { kind: "product"; productId: string } | { kind: "hero" };
+export type VideoOwner = { kind: "product"; productId: string } | { kind: "hero" } | { kind: "home_video" };
 
 export interface AdminVideoRow {
   id: string;
@@ -81,7 +81,7 @@ export async function startVideoUpload(
     } else {
       await tx.insert(mediaVideos).values({
         id: videoId,
-        ownerKind: "hero",
+        ownerKind: owner.kind,
         sourceKey,
         sourceContentType: file.contentType,
         sourceBytes: file.bytes,
@@ -237,29 +237,39 @@ export async function replaceVideoPoster(videoId: string, image: Buffer, actorSt
   if (previous.posterStorageKey) await Promise.allSettled(posterObjectKeys(previous.posterStorageKey).map((key) => storage.delete(key)));
 }
 
-/** Deletes hero videos referenced by neither the hero draft nor the published hero (after a hero
- * save or publish). One transaction that first locks the hero row (saveHeroDraft and publish take
- * the same lock before they validate or write), then deletes with the reference check in the same
- * statement: never a read-then-delete that could remove a video a concurrent save just started
- * using. Storage objects go after the commit. */
-export async function deleteUnreferencedHeroVideos(actorStaffUserId: string | null, db: Database = defaultDb): Promise<void> {
+/** Where each homepage section stores its video references: the section row key and the JSON
+ * path of the objects carrying `videoId`. */
+const SECTION_VIDEO_REFERENCES = {
+  hero: { sectionKey: "hero", path: "$.slides[*].media ? (@.videoId == $id)" },
+  home_video: { sectionKey: "video", path: "$.videos[*] ? (@.videoId == $id)" },
+} as const;
+export type SectionVideoOwnerKind = keyof typeof SECTION_VIDEO_REFERENCES;
+
+/** Deletes a homepage section's videos (hero slides, or the "Video" section) referenced by neither
+ * that section's draft nor its published content (after a save or publish). One transaction that
+ * first locks the section row (its save and publish take the same lock before they validate or
+ * write), then deletes with the reference check in the same statement: never a read-then-delete
+ * that could remove a video a concurrent save just started using. Storage objects go after the
+ * commit. */
+export async function deleteUnreferencedSectionVideos(kind: SectionVideoOwnerKind, actorStaffUserId: string | null, db: Database = defaultDb): Promise<void> {
+  const { sectionKey, path } = SECTION_VIDEO_REFERENCES[kind];
   const deleted = await db.transaction(async (tx) => {
-    await tx.execute(sql`select id from storefront_homepage_sections where key = 'hero' for update`);
+    await tx.execute(sql`select id from storefront_homepage_sections where key = ${sectionKey} for update`);
     const rows = await tx.execute<{ id: string; storage_key: string | null; renditions: MediaVideoRendition[]; poster_storage_key: string | null; source_key: string }>(sql`
       delete from media_videos v
-      where v.owner_kind = 'hero'
+      where v.owner_kind = ${kind}
         and v.status <> 'uploading'
         -- An hour of grace: a video uploaded in another tab whose form is not saved yet is left alone.
         and v.created_at < now() - interval '1 hour'
         and not exists (
           select 1 from storefront_homepage_sections s
-          where s.key = 'hero'
-            and (jsonb_path_exists(s.draft_content, '$.slides[*].media ? (@.videoId == $id)', jsonb_build_object('id', v.id::text))
-              or jsonb_path_exists(coalesce(s.published_content, '{}'::jsonb), '$.slides[*].media ? (@.videoId == $id)', jsonb_build_object('id', v.id::text)))
+          where s.key = ${sectionKey}
+            and (jsonb_path_exists(s.draft_content, ${path}::jsonpath, jsonb_build_object('id', v.id::text))
+              or jsonb_path_exists(coalesce(s.published_content, '{}'::jsonb), ${path}::jsonpath, jsonb_build_object('id', v.id::text)))
         )
       returning v.id, v.storage_key, v.renditions, v.poster_storage_key, v.source_key`);
     for (const row of rows) {
-      await writeAuditLog(tx, { actorStaffUserId, action: "delete", entityType: "media_video", entityId: row.id, before: { ownerKind: "hero", reason: "unreferenced" } });
+      await writeAuditLog(tx, { actorStaffUserId, action: "delete", entityType: "media_video", entityId: row.id, before: { ownerKind: kind, reason: "unreferenced" } });
     }
     return [...rows];
   });
@@ -270,7 +280,7 @@ export async function deleteUnreferencedHeroVideos(actorStaffUserId: string | nu
       ...(row.poster_storage_key ? posterObjectKeys(row.poster_storage_key) : []),
     ];
     const results = await Promise.allSettled([...keys.map((key) => storage.delete(key)), getVideoSourceStorage().delete(row.source_key)]);
-    if (results.some((result) => result.status === "rejected")) console.warn("[videos] some hero video objects were not deleted", { videoId: row.id });
+    if (results.some((result) => result.status === "rejected")) console.warn("[videos] some section video objects were not deleted", { videoId: row.id, kind });
   }
 }
 

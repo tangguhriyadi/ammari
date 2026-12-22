@@ -5,6 +5,7 @@ import { useState, useTransition } from "react";
 import { Button, Input, Label, Select, Switch, Textarea, useToast } from "@ammari/ui";
 import type { PublishableProductOption } from "@/lib/content/homepage";
 import { HERO_MAX_SLIDES } from "@/lib/content/homepage-schemas";
+import { emptyHeroSlide } from "@/lib/content/hero-slide";
 import { HOMEPAGE_SECTION_LABELS, unpublishedSectionsBannerText } from "@/lib/content/homepage-types";
 import type { AdminVideoRow } from "@/lib/videos/queries";
 import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
@@ -13,6 +14,7 @@ import { ContentImageField, type ContentImageFieldValue } from "./content-image-
 import { ProductColorPicker, type ProductColorValue } from "./product-color-picker";
 import { UnpublishedChangesBanner } from "./unpublished-changes-banner";
 import { useVideoStatuses, VideoStatusBadge, VideoUploadButton } from "../../videos/_components/video-uploader";
+import { PosterReplaceButton } from "../../videos/_components/poster-replace-button";
 
 const SECTION_LABEL = HOMEPAGE_SECTION_LABELS.hero;
 
@@ -45,27 +47,6 @@ const TEXT_COLOR_OPTIONS = [
   { value: "black", label: "Hitam", swatch: "#1A1A1A" },
   { value: "white", label: "Putih", swatch: "#FFFFFF" },
 ] as const satisfies readonly { value: HeroSlideFormValue["textColor"]; label: string; swatch: string }[];
-
-export function emptyHeroSlide(id: string): HeroSlideFormValue {
-  return {
-    id,
-    isActive: true,
-    mediaKind: "image",
-    image: null,
-    videoId: null,
-    videoAltText: "",
-    eyebrow: "",
-    title: "",
-    subtitle: "",
-    ctaLabel: "",
-    ctaTargetType: "anchor",
-    ctaProduct: null,
-    ctaPath: "",
-    textTone: "dark",
-    textColor: "default",
-    textPosition: "left",
-  };
-}
 
 /** Strips client-only `previewUrl`s and flattens the optional mobile crop into
  * contentImageSchema's shape; the server re-validates everything. */
@@ -208,7 +189,7 @@ export function HeroForm({
       <Switch label="Tayang" checked={values.isVisible} onCheckedChange={(checked) => setValues((prev) => ({ ...prev, isVisible: checked }))} />
 
       <p className="text-sm text-neutral-600">
-        Slide berganti otomatis setiap 6 detik. Teks dan tombol ditampilkan di atas gambar, jadi jangan menaruh tulisan di dalam gambarnya.
+        Slide berganti otomatis setiap 5 detik. Teks dan tombol ditampilkan di atas gambar, jadi jangan menaruh tulisan di dalam gambarnya.
       </p>
 
       <ol className="flex flex-col gap-4">
@@ -282,6 +263,7 @@ export function HeroForm({
                         )}
                         <div className="flex flex-col gap-2">
                           {video ? <VideoStatusBadge video={video} /> : <span className="text-sm text-neutral-600">Memuat status...</span>}
+                          {video?.status === "ready" && <PosterReplaceButton videoId={video.id} disabled={pending} onReplaced={() => router.refresh()} />}
                           <div>
                             <Button type="button" variant="ghost" onClick={() => updateSlide(index, { videoId: null })}>
                               Ganti video

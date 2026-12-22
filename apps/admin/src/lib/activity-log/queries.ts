@@ -346,6 +346,7 @@ type Lookup = (db: Database, ids: string[]) => Promise<Map<string, Found>>;
 const HOMEPAGE_SECTIONS: Record<string, Found> = {
   hero: { label: "Hero", href: "/content/hero" },
   product_grid: { label: "Grid produk", href: "/content/product-grid" },
+  video: { label: "Video beranda", href: "/content/video" },
   feature_block: { label: "Blok fitur", href: "/content/feature-block" },
   why_ammari: { label: "Kenapa Ammari", href: "/content/why-ammari" },
 };
