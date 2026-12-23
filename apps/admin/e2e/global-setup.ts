@@ -521,6 +521,16 @@ export const E2E_LEGACY_ATTACHMENTS = {
 } as const;
 export const E2E_LEGACY_ATTACHMENTS_NO_FINANCE_EMAIL = "legacy-attachments-no-finance@e2e.ammari.test";
 
+// visitors.spec.ts (docs/plans/visitor-analytics.md S5): "Pengunjung". Rollup rows are seeded for
+// yesterday and the day before (Jakarta), so the default "7 hari" range has fixed numbers; nothing
+// else writes analytics rows and ammari_e2e is truncated on every run. The owner holds analytics.view
+// (migration 0083); the other role has overview.view only and must be refused.
+// One owner per layout: each test logs in once, and a second email keeps the OTP throttle budget apart.
+export const E2E_VISITORS_EMAILS = { "390": "visitors-390@e2e.ammari.test", "1280": "visitors-1280@e2e.ammari.test" } as const;
+export const E2E_VISITORS_FORBIDDEN_EMAIL = "visitors-forbidden@e2e.ammari.test";
+const E2E_VISITORS_FORBIDDEN_ROLE_KEY = "e2e_visitors_forbidden";
+export const E2E_VISITORS_PRODUCT_NAME = "E2E Gamis Ringkasan";
+
 export default async function globalSetup(): Promise<() => Promise<void>> {
   // Loaded here, and @ammari/db imported dynamically below (not statically at module top) —
   // @ammari/db/client.ts reads DATABASE_URL at import time, so a static import would evaluate
@@ -612,6 +622,12 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     TIKTOK_BACKFILL_FLOOR,
     legacyPurchaseFunding,
     fiscalPeriods,
+    analyticsDaily,
+    analyticsDailyDevices,
+    analyticsDailyLocations,
+    analyticsDailyPages,
+    analyticsDailyProducts,
+    analyticsDailySources,
   } = await import("@ammari/db/schema");
   const { OWNER_ROLE_KEY, SUPER_ADMIN_ROLE_KEY } = await import("@ammari/db/rbac");
 
@@ -2077,9 +2093,65 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
         E2E_CUSTOMERS_NO_ACCESS_EMAIL,
         E2E_PAID_FROM_EMAILS["390"],
         E2E_PAID_FROM_EMAILS["1280"],
+        E2E_VISITORS_EMAILS["390"],
+        E2E_VISITORS_EMAILS["1280"],
+        E2E_VISITORS_FORBIDDEN_EMAIL,
       ]),
     );
   await db.delete(staffAuthRateLimits);
+
+  // "Pengunjung" (see E2E_VISITORS_EMAIL above). 7 days = yesterday + the day before: visitors 150,
+  // sessions 180, page views 600, funnel 80/40/20/8, conversion 8/180 = 4,4%; Instagram via link in
+  // bio 80 sessions, 6 purchases, Rp 1.800.000 (7,5%); mobile 150 of 180 sessions.
+  await ensureStaffFixture(E2E_VISITORS_EMAILS["390"], "E2E Pengunjung 390", OWNER_ROLE_KEY);
+  await ensureStaffFixture(E2E_VISITORS_EMAILS["1280"], "E2E Pengunjung 1280", OWNER_ROLE_KEY);
+  await ensureLimitedRole(E2E_VISITORS_FORBIDDEN_ROLE_KEY, ["overview.view"]);
+  await ensureStaffFixture(E2E_VISITORS_FORBIDDEN_EMAIL, "E2E Pengunjung (tanpa akses)", E2E_VISITORS_FORBIDDEN_ROLE_KEY);
+  {
+    const [visitedProduct] = await db.select({ id: products.id }).from(products).where(eq(products.name, E2E_VISITORS_PRODUCT_NAME)).limit(1);
+    if (!visitedProduct) throw new Error("failed to find the e2e visitors product");
+    const jakartaNow = new Date(Date.now() + 7 * 60 * 60_000);
+    const day = (back: number) => new Date(Date.UTC(jakartaNow.getUTCFullYear(), jakartaNow.getUTCMonth(), jakartaNow.getUTCDate() - back)).toISOString().slice(0, 10);
+    const yesterday = day(1);
+    const dayBefore = day(2);
+    await db.insert(analyticsDaily).values([
+      { day: yesterday, visitors: 100, sessions: 120, pageViews: 400, funnelViewItem: 60, funnelAddToCart: 30, funnelBeginCheckout: 15, funnelPurchase: 6, purchases: 6, purchaseRevenue: 1_800_000 },
+      { day: dayBefore, visitors: 50, sessions: 60, pageViews: 200, funnelViewItem: 20, funnelAddToCart: 10, funnelBeginCheckout: 5, funnelPurchase: 2, purchases: 2, purchaseRevenue: 600_000 },
+    ]);
+    await db.insert(analyticsDailyPages).values([
+      { day: yesterday, path: "/", pageViews: 200, visitors: 90 },
+      { day: yesterday, path: "/products", pageViews: 150, visitors: 60 },
+      { day: yesterday, path: "(lainnya)", pageViews: 50, visitors: 20 },
+      { day: dayBefore, path: "/", pageViews: 100, visitors: 40 },
+      { day: dayBefore, path: "/products", pageViews: 100, visitors: 30 },
+    ]);
+    await db.insert(analyticsDailyProducts).values([
+      { day: yesterday, productId: visitedProduct.id, views: 40, addToCarts: 20, purchases: 5 },
+      { day: dayBefore, productId: visitedProduct.id, views: 10, addToCarts: 5, purchases: 1 },
+    ]);
+    await db.insert(analyticsDailySources).values([
+      { day: yesterday, source: "instagram", viaLinkInBio: true, campaign: "lebaran", sessions: 50, visitors: 45, purchases: 4, revenue: 1_200_000 },
+      { day: yesterday, source: "instagram", viaLinkInBio: false, campaign: "", sessions: 20, visitors: 18, purchases: 0, revenue: 0 },
+      { day: yesterday, source: "google", viaLinkInBio: false, campaign: "", sessions: 30, visitors: 28, purchases: 2, revenue: 600_000 },
+      { day: yesterday, source: "direct", viaLinkInBio: false, campaign: "", sessions: 20, visitors: 18, purchases: 0, revenue: 0 },
+      { day: dayBefore, source: "instagram", viaLinkInBio: true, campaign: "lebaran", sessions: 30, visitors: 25, purchases: 2, revenue: 600_000 },
+      { day: dayBefore, source: "direct", viaLinkInBio: false, campaign: "", sessions: 30, visitors: 25, purchases: 0, revenue: 0 },
+    ]);
+    await db.insert(analyticsDailyDevices).values([
+      { day: yesterday, device: "mobile", browser: "chrome", sessions: 80 },
+      { day: yesterday, device: "mobile", browser: "safari", sessions: 20 },
+      { day: yesterday, device: "desktop", browser: "chrome", sessions: 20 },
+      { day: dayBefore, device: "mobile", browser: "chrome", sessions: 50 },
+      { day: dayBefore, device: "desktop", browser: "chrome", sessions: 10 },
+    ]);
+    await db.insert(analyticsDailyLocations).values([
+      { day: yesterday, country: "ID", region: "Jawa Barat", city: "Bandung", sessions: 60 },
+      { day: yesterday, country: "ID", region: "DKI Jakarta", city: "Jakarta", sessions: 30 },
+      { day: yesterday, country: "", region: "", city: "", sessions: 30 },
+      { day: dayBefore, country: "ID", region: "Jawa Barat", city: "Bandung", sessions: 40 },
+      { day: dayBefore, country: "", region: "", city: "", sessions: 20 },
+    ]);
+  }
 
   // Last, so a failed seed above never leaves the port held. Playwright calls the returned
   // function as the global teardown.

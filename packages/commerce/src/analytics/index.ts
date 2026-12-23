@@ -7,6 +7,7 @@ export {
   ROLLUP_RECOMPUTE_DAYS,
   RollupDayError,
   rollupDay,
+  previewRollupDay,
   runAnalyticsRollup,
   type RollupSummary,
 } from "./rollup";
