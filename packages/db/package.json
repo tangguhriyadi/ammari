@@ -15,6 +15,8 @@
     "./storefront-settings": "./src/storefront/settings.ts",
     "./link-page": "./src/storefront/link-page.ts",
     "./faq": "./src/storefront/faq.ts",
+    "./blog": "./src/storefront/blog.ts",
+    "./blog-rules": "./src/blog/rules.ts",
     "./sql-helpers": "./src/sql-helpers.ts",
     "./pricing": "./src/pricing.ts",
     "./pricing-columns": "./src/pricing-columns.ts",

@@ -84,3 +84,103 @@ export function sanitizeStorefrontDescriptionHtml(html: string): string {
 export function sanitizeInfoPageHtml(html: string): string {
   return sanitize(html, INFO_PAGE_ALLOWED_TAGS, MAX_INFO_PAGE_HTML_LENGTH);
 }
+
+// ---------- Blog posts (docs/plans/blog.md §4.1) ----------
+//
+// A third allowlist, wider than the info pages' and kept separate so neither of the other two
+// widens with it: h3 (articles nest a second heading level), links, and figures holding images.
+// Still no free-form attributes: only the ones listed below survive, each validated by value.
+//
+// Images carry NO `src`. The editor stores `data-key` (an object key under content/blog/<postId>/)
+// plus alt and dimensions, and apps/web builds `src`/`srcset` from the key at render time, so a
+// body can never point at a third-party URL, a tracking pixel or an arbitrary path in our bucket.
+// An image without a valid key, a non-empty alt, and positive integer width and height is
+// dropped whole; a figure left without an image is dropped with its caption.
+//
+// Links keep only `href`, and only https:, mailto: or a site-relative path. `rel`/`target` are
+// never taken from input; the renderer sets them. A link with any other href is unwrapped (its
+// text stays).
+//
+// Structure (a figure holding exactly one image and an optional caption, a caption of plain text)
+// is the editor's job, not checked here: it is a layout property, not a security one, and every
+// tag and attribute that can appear is already one of the allowed ones.
+
+const BLOG_POST_ALLOWED_TAGS = [...INFO_PAGE_ALLOWED_TAGS, "h3", "a", "figure", "img", "figcaption"];
+
+/** Generous for a ~900-word article with a dozen figures; same bound as an info page. */
+export const MAX_BLOG_POST_HTML_LENGTH = 200_000;
+
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+/** An inline image's storage key prefix (no size or extension): an optional environment prefix
+ * (S3_KEY_PREFIX, e.g. "dev/"), then content/blog/<postId>/<imageId>. */
+export const BLOG_IMAGE_KEY_PATTERN = `^(?:[a-z0-9_-]+/)*content/blog/${UUID}/${UUID}$`;
+const BLOG_IMAGE_KEY_REGEX = new RegExp(BLOG_IMAGE_KEY_PATTERN);
+const DIMENSION_REGEX = /^[1-9]\d{0,4}$/;
+const SIZES_REGEX = /^[1-9]\d{0,4}(?:,[1-9]\d{0,4})*$/;
+// A tag name no allowlist contains: transformTags renames a rejected element to it, and
+// `disallowedTagsMode: "discard"` then drops the tag and keeps its text.
+const REJECTED_TAG = "rejected-by-blog-sanitizer";
+
+/** https:, mailto: or a site-relative path ("/..."), nothing else. Rejects protocol-relative
+ * ("//host") and the "/\host" form browsers also treat as protocol-relative, any whitespace,
+ * control character or backslash inside the URL, and credentials in an https URL. Takes the
+ * already entity-decoded attribute value, as sanitize-html passes it. */
+export function isAllowedBlogHref(href: string): boolean {
+  const value = href.trim();
+  // eslint-disable-next-line no-control-regex
+  if (value === "" || /[\s\\\u0000-\u001f\u007f]/.test(value)) return false;
+  if (/^mailto:/i.test(value)) return value.length > "mailto:".length;
+  if (/^https:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && url.hostname !== "" && url.username === "" && url.password === "";
+    } catch {
+      return false;
+    }
+  }
+  return /^\/(?![/\\])/.test(value) || value === "/";
+}
+
+export function sanitizeBlogPostHtml(html: string): string {
+  if (html.length > MAX_BLOG_POST_HTML_LENGTH) {
+    throw new ContentTooLargeError(MAX_BLOG_POST_HTML_LENGTH);
+  }
+  return sanitizeHtml(html, {
+    allowedTags: BLOG_POST_ALLOWED_TAGS,
+    allowedAttributes: { a: ["href"], img: ["data-key", "alt", "width", "height", "data-sizes"] },
+    allowedSchemes: ["https", "mailto"],
+    allowedSchemesAppliedToAttributes: ["href"],
+    allowProtocolRelative: false,
+    disallowedTagsMode: "discard",
+    nonTextTags: ["script", "style", "textarea", "option", "noscript"],
+    transformTags: {
+      a: (_tagName, attribs): sanitizeHtml.Tag => {
+        const href = attribs.href;
+        if (href === undefined || !isAllowedBlogHref(href)) return { tagName: REJECTED_TAG, attribs: {} };
+        return { tagName: "a", attribs: { href: href.trim() } };
+      },
+      img: (_tagName, attribs): sanitizeHtml.Tag => {
+        const key = attribs["data-key"];
+        const alt = attribs.alt?.trim();
+        const { width, height } = attribs;
+        if (
+          key === undefined ||
+          !BLOG_IMAGE_KEY_REGEX.test(key) ||
+          !alt ||
+          width === undefined ||
+          height === undefined ||
+          !DIMENSION_REGEX.test(width) ||
+          !DIMENSION_REGEX.test(height)
+        ) {
+          return { tagName: REJECTED_TAG, attribs: {} };
+        }
+        const sizes = attribs["data-sizes"];
+        const kept: sanitizeHtml.Attributes = { "data-key": key, alt, width, height };
+        if (sizes !== undefined && SIZES_REGEX.test(sizes)) kept["data-sizes"] = sizes;
+        return { tagName: "img", attribs: kept };
+      },
+    },
+    // A figure whose image was rejected (or that never had one) is dropped with its caption.
+    exclusiveFilter: (frame) => frame.tag === "figure" && !frame.mediaChildren.includes("img"),
+  });
+}
