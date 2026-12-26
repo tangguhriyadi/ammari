@@ -13,6 +13,7 @@ const STATIC_PATHS = new Set([
   "/about",
   "/account",
   "/account/complete-profile",
+  "/blog",
   "/cart",
   "/checkout",
   "/checkout/finish",
@@ -32,6 +33,9 @@ const STATIC_PATHS = new Set([
 
 /** Same rule as admin's product form (apps/admin products/actions.ts SLUG_PATTERN). */
 const PRODUCT_PATH = /^\/products\/([a-z0-9]+(?:-[a-z0-9]+)*)$/;
+/** A blog post's slug is public and shaped like a product slug (3-80 chars, lowercase words), so the
+ * page is stored as its own path: "Halaman teratas" then shows which articles are read. */
+const BLOG_PATH = /^\/blog\/([a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const SLUG_MAX = 150;
 
 /** Dynamic routes whose segment must never be stored: the raw thank-you-card token (stored only
@@ -43,12 +47,14 @@ const PATTERNED: readonly (readonly [RegExp, string])[] = [
 ];
 
 /** Every shape storedPath can return, for paths.test.ts and the rollup (S4). */
-export const KNOWN_ROUTE_SHAPES = [...STATIC_PATHS, "/products/[slug]", ...PATTERNED.map(([, shape]) => shape)];
+export const KNOWN_ROUTE_SHAPES = [...STATIC_PATHS, "/products/[slug]", "/blog/[slug]", ...PATTERNED.map(([, shape]) => shape)];
 
 export function storedPath(path: string): string {
   if (STATIC_PATHS.has(path)) return path;
   const product = PRODUCT_PATH.exec(path);
   if (product && product[1]!.length <= SLUG_MAX) return path;
+  const post = BLOG_PATH.exec(path);
+  if (post && post[1]!.length <= 80) return path;
   for (const [pattern, shape] of PATTERNED) if (pattern.test(path)) return shape;
   return OTHER_PATH;
 }

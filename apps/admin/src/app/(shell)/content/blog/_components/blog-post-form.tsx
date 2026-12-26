@@ -17,6 +17,7 @@ import { ContentImageField, type ContentImageFieldValue, type ContentImageUpload
 import {
   changeBlogPostSlugAction,
   createBlogPostAction,
+  createBlogPreviewLinkAction,
   deleteBlogPostAction,
   publishBlogPostAction,
   saveBlogPostAction,
@@ -30,7 +31,7 @@ import { GooglePreview } from "./google-preview";
 
 // The blog post editor (docs/plans/blog.md §5.2): text fields, slug, cover (S3), body with h2/h3,
 // links and images (S3), SEO with the Google preview, linked products, status and publish date,
-// delete. "Pratinjau" comes with the storefront preview route (S4). Images are keyed by post id,
+// delete, and "Pratinjau" (a signed link to /preview/blog/<id> on the storefront). Images are keyed by post id,
 // so the cover and body photos are disabled until the first save.
 //
 // Every successful write refreshes the page, and the page remounts this form with `key` set to
@@ -137,6 +138,8 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
   const busy = pending || settled;
   // Writes wait for a cover upload in flight; the fields stay editable meanwhile.
   const writeBlocked = busy || coverUploading;
+  const [previewPending, startPreview] = useTransition();
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [slugDialogOpen, setSlugDialogOpen] = useState(false);
   const [newSlug, setNewSlug] = useState(post?.slug ?? "");
@@ -230,6 +233,20 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
   function handleUnpublish() {
     if (!post) return;
     run(() => unpublishBlogPostAction({ id: post.id, revision: post.revision }), "Artikel dijadikan draf");
+  }
+
+  /** Opens the storefront's signed preview of the SAVED version (unsaved edits are not in it). */
+  function handlePreview() {
+    if (!post) return;
+    setPreviewError(null);
+    startPreview(async () => {
+      const result = await createBlogPreviewLinkAction({ id: post.id });
+      if (!result.ok) {
+        setPreviewError(result.error);
+        return;
+      }
+      window.open(result.data.url, "_blank", "noopener,noreferrer");
+    });
   }
 
   function handleDelete() {
@@ -525,11 +542,26 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
             {isPublished ? "Simpan perubahan" : "Simpan draf"}
           </Button>
           {post && (
+            <Button type="button" variant="secondary" onClick={handlePreview} loading={previewPending} disabled={busy} data-testid="blog-preview-button">
+              Pratinjau
+            </Button>
+          )}
+          {post && (
             <Button type="button" variant="ghost" className="text-danger-700" onClick={() => setDeleteOpen(true)} disabled={busy}>
               Hapus artikel
             </Button>
           )}
         </div>
+        {post && (
+          <p className="text-sm text-neutral-600" data-testid="blog-preview-hint">
+            {hasUnsavedEdits ? "Pratinjau menampilkan versi yang sudah disimpan. Simpan dulu agar perubahan ikut tampil." : "Pratinjau terbuka di tab baru dan berlaku 15 menit."}
+          </p>
+        )}
+        {previewError && (
+          <p role="alert" className="text-sm text-danger-700" data-testid="blog-preview-error">
+            {previewError}
+          </p>
+        )}
       </form>
       {post && (
         <>

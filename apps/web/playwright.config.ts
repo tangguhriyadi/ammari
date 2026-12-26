@@ -92,6 +92,9 @@ export default defineConfig({
       // `${STORAGE_PUBLIC_BASE_URL}/api/test/fixtures/<name>/<size>.webp` is a real URL — never
       // a mock/placeholder scheme (see storefront-fixtures.ts's own doc comment).
       STORAGE_PUBLIC_BASE_URL: "http://localhost:3100",
+      // This deploy's object key prefix (lib/storage/public-url.ts getStorageKeyPrefix): blog photo keys
+      // must sit under it, and the fixtures route serves them from this path.
+      S3_KEY_PREFIX: "api/test/fixtures/",
       // Off by default, the real shipped default (lib/cart-flag.ts): `pnpm test:e2e`.
       // `pnpm test:e2e:cart` (E2E_CART_ENABLED=true) runs the same suite with the cart on; specs
       // pick their expectations from e2e/helpers/cart-flag.ts. Run both before shipping cart work.

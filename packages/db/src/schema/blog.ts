@@ -143,3 +143,22 @@ export const blogSlugRedirects = pgTable(
   },
   (table) => [check("blog_slug_redirects_from_slug_check", slugCheck(table.fromSlug)), index("blog_slug_redirects_post_id_idx").on(table.postId)],
 );
+
+/** Storage keys of images a LIVE post stopped using, waiting out a grace period before their
+ * objects are deleted (docs/plans/blog.md S4). The storefront caches a published post for up to an
+ * hour (and longer if the admin's revalidation call fails), so a page cached just before a save
+ * can still point at the removed image's variants; deleting them at once would show a broken
+ * photo until the cache refreshes. The admin records the key here in the save's own transaction
+ * (`delete_after` = now + the grace period) and sweeps due rows after later blog writes: lease the
+ * row (push `delete_after` forward), delete the objects, then delete the row, so a crash retries.
+ * A key put back into a post (an Undo) is removed from here in that save's transaction, and the
+ * sweep re-checks that no post still references it before deleting anything. */
+export const blogImageDeletions = pgTable(
+  "blog_image_deletions",
+  {
+    storageKey: text("storage_key").primaryKey(),
+    deleteAfter: timestamp("delete_after", { withTimezone: true, mode: "date" }).notNull(),
+    ...createdAtOnly(),
+  },
+  (table) => [index("blog_image_deletions_delete_after_idx").on(table.deleteAfter)],
+);

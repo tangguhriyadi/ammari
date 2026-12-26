@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { blogPostProducts, blogPosts, blogSlugRedirects } from "../src/schema";
-import { getBlogSlugRedirect, getPublishedBlogPost, getPublishedBlogPostIndex, liveBlogPost, liveBlogPosts } from "../src/storefront/blog";
+import { getBlogPostForPreview, getBlogSlugRedirect, getPublishedBlogPost, getPublishedBlogPostIndex, liveBlogPost, liveBlogPosts } from "../src/storefront/blog";
 import { insertProductVariant } from "./fixtures";
 import { withRollback, type TestTx } from "./helpers";
 
@@ -156,6 +156,39 @@ describe("getBlogSlugRedirect", () => {
       ]);
       expect(await getBlogSlugRedirect("ke-draf", tx)).toBeNull();
       expect(await getBlogSlugRedirect("ke-terhapus", tx)).toBeNull();
+    });
+  });
+});
+
+describe("getBlogPostForPreview", () => {
+  test("returns a draft, a scheduled and a published post by id, with linked products in sort order", async () => {
+    await withRollback(async (tx) => {
+      const draft = await insertPost(tx, { slug: "draf-pratinjau", status: "draft", publishedAt: null });
+      const scheduled = await insertPost(tx, { slug: "terjadwal-pratinjau", publishedAt: new Date(Date.now() + DAY) });
+      const live = await insertPost(tx, { slug: "terbit-pratinjau" });
+      const { product: a } = await insertProductVariant(tx);
+      const { product: b } = await insertProductVariant(tx);
+      await tx.insert(blogPostProducts).values([
+        { postId: live.id, productId: b.id, sortOrder: 0 },
+        { postId: live.id, productId: a.id, sortOrder: 1 },
+      ]);
+
+      const draftView = await getBlogPostForPreview(draft.id, tx);
+      expect(draftView?.slug).toBe("draf-pratinjau");
+      // A draft has no date: the preview shows "now", never null.
+      expect(draftView?.publishedAt).toBeInstanceOf(Date);
+      expect((await getBlogPostForPreview(scheduled.id, tx))?.slug).toBe("terjadwal-pratinjau");
+      const liveView = await getBlogPostForPreview(live.id, tx);
+      expect(liveView?.bodyHtml).toBe("<p>Isi artikel</p>");
+      expect(liveView?.productIds).toEqual([b.id, a.id]);
+    });
+  });
+
+  test("a soft-deleted or unknown post is null", async () => {
+    await withRollback(async (tx) => {
+      const deleted = await insertPost(tx, { slug: "dihapus-pratinjau", deletedAt: new Date() });
+      expect(await getBlogPostForPreview(deleted.id, tx)).toBeNull();
+      expect(await getBlogPostForPreview("00000000-0000-4000-8000-000000000000", tx)).toBeNull();
     });
   });
 });

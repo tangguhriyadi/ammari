@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { blogPostProducts, blogPosts, blogSlugRedirects, products } from "@ammari/db/schema";
+import { and, asc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { blogImageDeletions, blogPostProducts, blogPosts, blogSlugRedirects, products } from "@ammari/db/schema";
 import { parseBlogCoverImage, type BlogCoverImage, type BlogPostStatus } from "@ammari/db/blog-rules";
 import { ContentTooLargeError, sanitizeBlogPostHtml } from "@ammari/content-sanitize";
 import { ActionError, FieldError, isPostgresErrorCode, mapUniqueViolation } from "@/lib/errors";
@@ -26,10 +26,22 @@ import { buildImageObjectKey } from "@/lib/products/image-keys";
 // Images (S3): the cover and every inline body image live under `content/blog/<postId>/`. A save
 // refuses a key from anywhere else, then deletes, AFTER the transaction commits, the images the
 // post stopped using (old cover, removed body images), the same "database first, storage second"
-// order as the homepage. Soft delete keeps every image. An image uploaded but never saved stays
+// order as the homepage, except for a post that is (or was) published: the storefront caches such a
+// post for up to an hour, longer if the revalidation call fails, so its removed images are queued in
+// `blog_image_deletions` and deleted only after BLOG_IMAGE_DELETE_GRACE_MS (sweepBlogImageDeletions,
+// run after later blog writes). Soft delete keeps every image. An image uploaded but never saved stays
 // an orphan in the bucket, the accepted trade-off of upload-then-reference (content-image-field).
 //
 // The storefront reads (`@ammari/db/blog`) are separate and untouched by this module.
+
+/** How long a live post's removed image stays in storage. The storefront's data cache lives 1 hour
+ * (lib/content/blog-data.ts) and is the floor when the revalidation call fails, so 2 hours leaves a
+ * full extra hour for a request that started just before expiry. */
+export const BLOG_IMAGE_DELETE_GRACE_MS = 2 * 60 * 60 * 1000;
+/** A swept row is leased this long (its due time pushed out) while its objects are deleted, so two
+ * sweeps never delete the same key, and a crash mid-delete retries after the lease. */
+const SWEEP_LEASE_MS = 10 * 60 * 1000;
+const SWEEP_BATCH_SIZE = 50;
 
 export const BLOG_CONFLICT_MESSAGE = "Artikel ini baru diubah di tab/perangkat lain. Muat ulang halaman.";
 const NOT_FOUND_MESSAGE = "Artikel tidak ditemukan atau sudah dihapus.";
@@ -73,6 +85,12 @@ export async function listBlogPosts(now: Date = new Date(), db: Database = defau
       const bt = b.publishedAt?.getTime() ?? 0;
       return a.displayStatus === "scheduled" ? at - bt : bt - at;
     });
+}
+
+/** A post that exists and is not soft-deleted (the "Pratinjau" link is only minted for one). */
+export async function blogPostExists(id: string, db: Database = defaultDb): Promise<boolean> {
+  const [row] = await db.select({ id: blogPosts.id }).from(blogPosts).where(and(eq(blogPosts.id, id), isNull(blogPosts.deletedAt))).limit(1);
+  return row !== undefined;
 }
 
 export interface BlogLinkedProduct {
@@ -496,12 +514,75 @@ export async function saveBlogPost(
       previousSlug: after.slug !== before.slug ? before.slug : null,
       affectsStorefront: before.status === "published" || after.status === "published",
     };
+    // A key put back into the post (an Undo in the editor) is no longer pending deletion.
+    if (keptKeys.size > 0) await tx.delete(blogImageDeletions).where(inArray(blogImageDeletions.storageKey, [...keptKeys]));
+    // A live post's removed images wait out the storefront cache first; a draft's go right away.
+    if (before.status === "published" && orphanedKeys.length > 0) {
+      const deleteAfter = new Date(Date.now() + BLOG_IMAGE_DELETE_GRACE_MS);
+      await tx
+        .insert(blogImageDeletions)
+        .values([...new Set(orphanedKeys)].map((storageKey) => ({ storageKey, deleteAfter })))
+        .onConflictDoNothing();
+      return { result, orphanedKeys: [] as string[] };
+    }
     return { result, orphanedKeys };
   });
   // Committed: now the images the post no longer uses can go (never throws, see
   // cleanupOrphanedContentImages). This also removes an old cover's OG JPEG.
   await cleanupOrphanedContentImages(written.orphanedKeys);
+  await sweepBlogImageDeletions(db);
   return written.result;
+}
+
+/** Deletes the objects of every queued image whose grace period has passed (and that no post
+ * references any more), then its queue row. Called after blog saves and when the blog list opens;
+ * never throws (a failure is logged and the rows stay for the next sweep). Returns how many keys it
+ * handled. Each due row is first LEASED (its due time pushed out) in one conditional statement with
+ * FOR UPDATE SKIP LOCKED, so two sweeps never take the same key, and a crash between the lease and
+ * the delete only delays the key. A key a post references again (an Undo whose save raced the sweep)
+ * is dropped from the queue without touching its objects. */
+export async function sweepBlogImageDeletions(db: Database = defaultDb, now: Date = new Date()): Promise<number> {
+  try {
+    const due = db
+      .select({ storageKey: blogImageDeletions.storageKey })
+      .from(blogImageDeletions)
+      .where(lte(blogImageDeletions.deleteAfter, now))
+      .orderBy(asc(blogImageDeletions.deleteAfter))
+      .limit(SWEEP_BATCH_SIZE)
+      .for("update", { skipLocked: true });
+    const claimed = await db
+      .update(blogImageDeletions)
+      .set({ deleteAfter: new Date(now.getTime() + SWEEP_LEASE_MS) })
+      .where(inArray(blogImageDeletions.storageKey, due))
+      .returning({ storageKey: blogImageDeletions.storageKey });
+    if (claimed.length === 0) return 0;
+
+    const unreferenced: string[] = [];
+    for (const { storageKey } of claimed) {
+      // strpos, not LIKE: the key holds "_" and "-", and "_" is a LIKE wildcard. A soft-deleted
+      // post counts too: it keeps whatever it references now, in case it is restored.
+      const [referenced] = await db
+        .select({ id: blogPosts.id })
+        .from(blogPosts)
+        .where(or(sql`strpos(${blogPosts.bodyHtml}, ${storageKey}) > 0`, sql`strpos(${blogPosts.coverImage}::text, ${storageKey}) > 0`))
+        .limit(1);
+      if (!referenced) unreferenced.push(storageKey);
+    }
+    await cleanupOrphanedContentImages(unreferenced);
+    // cleanupOrphanedContentImages never throws, so confirm the objects are really gone: a key whose
+    // smallest variant is still in storage keeps its row and is retried when the lease runs out.
+    const stillStored = new Set<string>();
+    for (const key of unreferenced) {
+      if ((await getStorageClient().get(buildImageObjectKey(key, 400))) !== null) stillStored.add(key);
+    }
+    const finished = claimed.map((row) => row.storageKey).filter((key) => !stillStored.has(key));
+    if (stillStored.size > 0) console.error("blog image sweep: objects could not be deleted; kept for a retry", [...stillStored]);
+    if (finished.length > 0) await db.delete(blogImageDeletions).where(inArray(blogImageDeletions.storageKey, finished));
+    return finished.length;
+  } catch (error) {
+    console.error("blog image sweep failed; the queued keys stay for the next sweep", error instanceof Error ? error.message : error);
+    return 0;
+  }
 }
 
 /** "Foto" in the editor (cover or inline): the post must exist and not be deleted, since the

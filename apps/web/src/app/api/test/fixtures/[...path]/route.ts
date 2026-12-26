@@ -16,6 +16,8 @@ const FIXTURES_ROOT = resolve(process.cwd(), "e2e", "fixtures");
 const NAME_PATTERN = /^[a-z0-9-]+$/;
 const FILE_PATTERN = new RegExp(`^((${IMAGE_SIZES.join("|")})\\.webp|og\\.jpg)$`);
 
+const BLOG_PHOTO_PATH = /^content\/blog\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/(400|800|1600)\.webp$/;
+
 function notFound(): NextResponse {
   return NextResponse.json({ error: "not_found" }, { status: 404 });
 }
@@ -29,11 +31,15 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (!allowed) return notFound();
 
   const { path } = await params;
-  const [name, file] = path;
+  // A blog photo (docs/plans/blog.md S4): key `<S3_KEY_PREFIX>content/blog/<post>/<image>` with the
+  // e2e prefix "api/test/fixtures/", so the path is content/blog/<uuid>/<uuid>/<size>.webp. Every one
+  // serves the committed `general` fixture.
+  const isBlogPhoto = BLOG_PHOTO_PATH.test(path.join("/"));
+  const [name, file] = isBlogPhoto ? ["general", path[4]] : path;
   // Strict allowlist, not just "no ..": every fixture is exactly <name>/<size>.webp (or the Hero's
   // generated <name>/og.jpg), so nothing else should ever resolve, regardless of how the segment
   // got encoded.
-  if (path.length !== 2 || !name || !file || !NAME_PATTERN.test(name) || !FILE_PATTERN.test(file)) {
+  if ((!isBlogPhoto && path.length !== 2) || !name || !file || !NAME_PATTERN.test(name) || !FILE_PATTERN.test(file)) {
     return notFound();
   }
 

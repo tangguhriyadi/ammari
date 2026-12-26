@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Breadcrumb, Button, Card, CardList, EmptyState, PageHeader, TableContainer, TableHead, Tabs, Td, Th, Tr } from "@ammari/ui";
 import { formatDate, formatDateTime } from "@ammari/ui/lib";
 import { requirePermission } from "@/lib/auth/require-permission";
-import { listBlogPosts } from "@/lib/content/blog";
+import { listBlogPosts, sweepBlogImageDeletions } from "@/lib/content/blog";
 import type { BlogDisplayStatus } from "@/lib/content/blog-schemas";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
 import { BlogStatusBadge } from "./_components/blog-status-badge";
@@ -25,6 +25,8 @@ export default async function BlogListPage({ searchParams }: { searchParams: Pro
   await requirePermission("content.manage");
   const { status: rawStatus } = await searchParams;
   const filter = parseFilter(rawStatus);
+  // Housekeeping: delete the photos of live posts whose grace period has passed (never throws).
+  await sweepBlogImageDeletions();
   const all = await listBlogPosts();
   const posts = filter ? all.filter((post) => post.displayStatus === filter) : all;
 

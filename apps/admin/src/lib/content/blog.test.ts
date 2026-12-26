@@ -6,7 +6,7 @@ import { __setStorageClientForTests, getStorageKeyPrefix } from "@/lib/storage";
 import { buildImageObjectKey } from "@/lib/products/image-keys";
 import { withRollback, type TestTx } from "@ammari/db/test-utils";
 import { insertProductVariant } from "@ammari/db/test-fixtures";
-import { auditLog, blogPostProducts, blogPosts, blogSlugRedirects, products } from "@ammari/db/schema";
+import { auditLog, blogImageDeletions, blogPostProducts, blogPosts, blogSlugRedirects, products } from "@ammari/db/schema";
 import { getBlogSlugRedirect, getPublishedBlogPost } from "@ammari/db/blog";
 import {
   BLOG_CONFLICT_MESSAGE,
@@ -17,6 +17,8 @@ import {
   listBlogPosts,
   listBlogProductOptions,
   saveBlogPost,
+  sweepBlogImageDeletions,
+  BLOG_IMAGE_DELETE_GRACE_MS,
   unpublishBlogPost,
   uploadBlogPostImage,
 } from "./blog";
@@ -474,6 +476,115 @@ describe("blog images", () => {
       expect(hasObjectsUnder(inlineKept!)).toBe(true);
       expect(storage.objects.has(`${coverB}/og.jpg`)).toBe(true);
     });
+  });
+
+  /** A published post holding one cover and one body photo, both stored. */
+  async function livePostWithPhotos(tx: TestTx) {
+    const created = await createBlogPost(fields(), ACTOR, tx);
+    const cover = imageKey(created.id, IMAGE_A);
+    const photo = imageKey(created.id, IMAGE_B);
+    await storeImage(cover);
+    await storeImage(photo);
+    const live = await saveBlogPost(created.id, created.revision, fields({ coverImage: coverOf(cover), bodyHtml: bodyWithImage(photo) }), { publish: true, publishAt: "" }, ACTOR, tx);
+    return { id: created.id, revision: live.revision, cover, photo };
+  }
+
+  async function queued(tx: TestTx): Promise<{ key: string; deleteAfter: Date }[]> {
+    const rows = await tx.select({ key: blogImageDeletions.storageKey, deleteAfter: blogImageDeletions.deleteAfter }).from(blogImageDeletions);
+    return rows;
+  }
+
+  test("a live post's removed photo and replaced cover stay in storage for the grace period, queued, not deleted at once", async () => {
+    await withRollback(async (tx) => {
+      const { id, revision, cover, photo } = await livePostWithPhotos(tx);
+      const newCover = imageKey(id, IMAGE_C);
+      await storeImage(newCover);
+      const before = Date.now();
+      await saveBlogPost(id, revision, fields({ coverImage: coverOf(newCover), bodyHtml: "<p>Isi tanpa foto</p>" }), { publish: false, publishAt: "" }, ACTOR, tx);
+
+      // The storefront may still be serving the old page for up to an hour: the objects are all there.
+      expect(hasObjectsUnder(cover)).toBe(true);
+      expect(hasObjectsUnder(photo)).toBe(true);
+      expect(storage.objects.has(`${cover}/og.jpg`)).toBe(true);
+      const rows = await queued(tx);
+      expect(rows.map((row) => row.key).sort()).toEqual([cover, photo].sort());
+      for (const row of rows) {
+        expect(row.deleteAfter.getTime()).toBeGreaterThanOrEqual(before + BLOG_IMAGE_DELETE_GRACE_MS);
+        expect(row.deleteAfter.getTime()).toBeLessThanOrEqual(Date.now() + BLOG_IMAGE_DELETE_GRACE_MS);
+      }
+      // The new cover is not queued.
+      expect(hasObjectsUnder(newCover)).toBe(true);
+    });
+  });
+
+  test("the sweep deletes a queued image (and an old cover's OG) only once it is due", async () => {
+    await withRollback(async (tx) => {
+      const { id, revision, cover, photo } = await livePostWithPhotos(tx);
+      const next = imageKey(id, IMAGE_C);
+      await storeImage(next);
+      await saveBlogPost(id, revision, fields({ coverImage: coverOf(next), bodyHtml: "<p>Isi tanpa foto</p>" }), { publish: false, publishAt: "" }, ACTOR, tx);
+
+      const early = new Date(Date.now() + BLOG_IMAGE_DELETE_GRACE_MS - 60_000);
+      expect(await sweepBlogImageDeletions(tx, early)).toBe(0);
+      expect(hasObjectsUnder(cover)).toBe(true);
+      expect(await queued(tx)).toHaveLength(2);
+
+      const due = new Date(Date.now() + BLOG_IMAGE_DELETE_GRACE_MS + 60_000);
+      expect(await sweepBlogImageDeletions(tx, due)).toBe(2);
+      expect(hasObjectsUnder(cover)).toBe(false);
+      expect(hasObjectsUnder(photo)).toBe(false);
+      expect(storage.objects.has(`${cover}/og.jpg`)).toBe(false);
+      expect(hasObjectsUnder(next)).toBe(true);
+      expect(await queued(tx)).toEqual([]);
+      // Nothing left: a second sweep is a no-op.
+      expect(await sweepBlogImageDeletions(tx, due)).toBe(0);
+    });
+  });
+
+  test("a photo brought back by Undo leaves the queue, and a later sweep keeps its objects", async () => {
+    await withRollback(async (tx) => {
+      const { id, revision, photo } = await livePostWithPhotos(tx);
+      const removed = await saveBlogPost(id, revision, fields({ bodyHtml: "<p>Isi tanpa foto</p>" }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect((await queued(tx)).map((row) => row.key)).toEqual([photo]);
+      // Undo: the photo is still in storage (grace period), so the save is accepted and de-queues it.
+      await saveBlogPost(id, removed.revision, fields({ bodyHtml: bodyWithImage(photo) }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect(await queued(tx)).toEqual([]);
+      await sweepBlogImageDeletions(tx, new Date(Date.now() + 10 * BLOG_IMAGE_DELETE_GRACE_MS));
+      expect(hasObjectsUnder(photo)).toBe(true);
+    });
+  });
+
+  test("the sweep never deletes a key a post still references, even if a stale queue row names it", async () => {
+    await withRollback(async (tx) => {
+      const { photo } = await livePostWithPhotos(tx);
+      await tx.insert(blogImageDeletions).values({ storageKey: photo, deleteAfter: new Date(Date.now() - 1000) });
+      expect(await sweepBlogImageDeletions(tx)).toBe(1);
+      expect(hasObjectsUnder(photo)).toBe(true);
+      expect(await queued(tx)).toEqual([]);
+    });
+  });
+
+  test("a draft's removed photo is still deleted right away (it was never public)", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const photo = imageKey(created.id, IMAGE_A);
+      await storeImage(photo);
+      const saved = await saveBlogPost(created.id, created.revision, fields({ bodyHtml: bodyWithImage(photo) }), { publish: false, publishAt: "" }, ACTOR, tx);
+      await saveBlogPost(created.id, saved.revision, fields({ bodyHtml: "<p>Isi</p>" }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect(hasObjectsUnder(photo)).toBe(false);
+      expect(await queued(tx)).toEqual([]);
+    });
+  });
+
+  test("a sweep that fails is logged and never throws", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const broken = {
+      update: () => {
+        throw new Error("db down");
+      },
+    } as unknown as Parameters<typeof sweepBlogImageDeletions>[0];
+    expect(await sweepBlogImageDeletions(broken)).toBe(0);
+    expect(error).toHaveBeenCalled();
   });
 
   test("a refused save deletes nothing", async () => {

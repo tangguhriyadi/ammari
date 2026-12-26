@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { storefrontFontVariables } from "@/lib/fonts";
 import { getAnnouncementBarText, getStoreContact, getWhatsappNumber } from "@/lib/store-settings";
 import { getPublishedExtraPages } from "@/lib/content/extra-pages-data";
+import { hasLiveBlogPost } from "@/lib/content/blog-data";
 import { getSiteOgImage, siteOgImageMetadata } from "@/lib/content/site-og-image";
 import { siteOrigin } from "@/lib/site-origin";
 import { publicPageRobots } from "@/lib/seo/indexing";
@@ -51,22 +52,27 @@ export async function generateMetadata(): Promise<Metadata> {
 // tree. The read itself is still `unstable_cache`d (lib/content/store-settings-data.ts) so it
 // doesn't become a query on every request regardless.
 export default async function RootLayout({ children }: LayoutProps<"/">) {
-  const [contact, whatsappNumber, announcementText, publishedExtraPages] = await Promise.all([
+  // "Blog" is linked (desktop centre nav, mobile menu, footer) only while at least one post is live,
+  // read from the tag-cached index with the request-time filter, so a post scheduled for later adds
+  // the links by itself when its time comes (docs/plans/blog.md §6.1, owner answer 2).
+  const [contact, whatsappNumber, announcementText, publishedExtraPages, showBlog] = await Promise.all([
     getStoreContact(),
     getWhatsappNumber(),
     getAnnouncementBarText(),
     getPublishedExtraPages(),
+    hasLiveBlogPost(),
   ]);
 
   return (
     <html lang="id" className={storefrontFontVariables}>
       <body className="flex min-h-screen flex-col font-sans text-base text-ink">
         {announcementText && <AnnouncementBar text={announcementText} />}
-        <Header />
+        <Header showBlog={showBlog} />
         <div className="flex-1">{children}</div>
         <Beacon />
         <Footer
           publishedExtraPages={publishedExtraPages}
+          showBlog={showBlog}
           contact={{
             whatsappNumber,
             supportEmail: contact.supportEmail,

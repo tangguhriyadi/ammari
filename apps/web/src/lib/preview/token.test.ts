@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { generateHomepagePreviewToken, verifyHomepagePreviewToken } from "./token";
+import { createHmac } from "node:crypto";
+import { generateBlogPreviewToken, generateHomepagePreviewToken, verifyBlogPreviewToken, verifyHomepagePreviewToken } from "./token";
 
 describe("generateHomepagePreviewToken / verifyHomepagePreviewToken", () => {
   let savedSecret: string | undefined;
@@ -71,5 +72,44 @@ describe("generateHomepagePreviewToken / verifyHomepagePreviewToken", () => {
     const token = generateHomepagePreviewToken();
     const [expiresAt] = token.split(".");
     expect(verifyHomepagePreviewToken(`${expiresAt}.ab`)).toBe(false);
+  });
+});
+
+describe("blog preview tokens", () => {
+  const POST_A = "0b6f6a2e-4c1d-4a8e-9f2b-1c3d5e7f9a0b";
+  const POST_B = "5d2c8e4a-7b6f-4e1a-8c3d-9f0a1b2c3d4e";
+  let savedSecret: string | undefined;
+
+  beforeEach(() => {
+    savedSecret = process.env.PREVIEW_SECRET;
+    process.env.PREVIEW_SECRET = "test-preview-secret";
+  });
+  afterEach(() => {
+    if (savedSecret === undefined) delete process.env.PREVIEW_SECRET;
+    else process.env.PREVIEW_SECRET = savedSecret;
+  });
+
+  test("verifies for its own post only", () => {
+    const token = generateBlogPreviewToken(POST_A);
+    expect(verifyBlogPreviewToken(token, POST_A)).toBe(true);
+    expect(verifyBlogPreviewToken(token, POST_B)).toBe(false);
+  });
+
+  test("is not interchangeable with the homepage token, either way", () => {
+    expect(verifyBlogPreviewToken(generateHomepagePreviewToken(), POST_A)).toBe(false);
+    expect(verifyHomepagePreviewToken(generateBlogPreviewToken(POST_A))).toBe(false);
+  });
+
+  test("accepts exactly what apps/admin signs: HMAC-SHA256 over blog-draft:<id>:<expiry>", () => {
+    const expiresAt = Math.floor(Date.now() / 1000) + 600;
+    const mac = createHmac("sha256", "test-preview-secret").update(`blog-draft:${POST_A}:${expiresAt}`).digest("hex");
+    expect(verifyBlogPreviewToken(`${expiresAt}.${mac}`, POST_A)).toBe(true);
+  });
+
+  test("an expired, tampered or malformed token is rejected", () => {
+    expect(verifyBlogPreviewToken(generateBlogPreviewToken(POST_A, { ttlSeconds: -10 }), POST_A)).toBe(false);
+    const [expiresAt, mac] = generateBlogPreviewToken(POST_A).split(".");
+    expect(verifyBlogPreviewToken(`${Number(expiresAt) + 1}.${mac}`, POST_A)).toBe(false);
+    for (const bad of ["", "abc", "123.zz", "1.2.3"]) expect(verifyBlogPreviewToken(bad, POST_A)).toBe(false);
   });
 });

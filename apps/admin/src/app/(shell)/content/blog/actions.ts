@@ -2,9 +2,12 @@
 
 import { z } from "zod";
 import { requirePermission } from "@/lib/auth/require-permission";
+import { ActionError } from "@/lib/errors";
 import { runAction, type ActionResult } from "@/lib/action-result";
 import { revalidateAdmin } from "@/lib/admin-revalidate";
 import { revalidateBlog } from "@/lib/revalidate";
+import { getMainSiteUrl } from "@/lib/main-site-url";
+import { generateBlogPreviewToken } from "@/lib/content/preview-token";
 import * as blog from "@/lib/content/blog";
 import type { UploadedContentImage } from "@/lib/content/content-image-queries";
 import { blogPostFieldsSchema, blogPublishAtSchema, blogRevisionSchema, blogSlugSchema, type BlogPostFieldsInput } from "@/lib/content/blog-schemas";
@@ -123,4 +126,21 @@ export async function uploadBlogImageAction(formData: FormData): Promise<ActionR
   const parsed = uploadInputSchema.safeParse({ postId: formData.get("postId"), kind: formData.get("kind"), variant: formData.get("variant") });
   if (!parsed.success) return { ok: false, error: "Input tidak valid." };
   return runAction(async () => blog.uploadBlogPostImage({ ...parsed.data, fileBuffer: Buffer.from(await file.arrayBuffer()) }));
+}
+
+const previewInputSchema = z.object({ id: idSchema });
+
+/** "Pratinjau": a 15-minute signed link to this post on apps/web (/preview/blog/<id>), for any
+ * status. Points at the PUBLIC origin (the owner's own browser opens it), like the homepage
+ * preview. The token is bound to this post id and never stored. A deleted or unknown post gets no
+ * link. */
+export async function createBlogPreviewLinkAction(input: z.input<typeof previewInputSchema>): Promise<ActionResult<{ url: string }>> {
+  await requirePermission("content.manage");
+  const parsed = previewInputSchema.safeParse(input);
+  if (!parsed.success) return firstIssue(parsed.error);
+  const { id } = parsed.data;
+  return runAction(async () => {
+    if (!(await blog.blogPostExists(id))) throw new ActionError("Artikel tidak ditemukan atau sudah dihapus.");
+    return { url: `${getMainSiteUrl()}/preview/blog/${id}?token=${encodeURIComponent(generateBlogPreviewToken(id))}` };
+  });
 }

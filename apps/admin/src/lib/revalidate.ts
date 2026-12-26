@@ -124,7 +124,10 @@ export function revalidateStorefrontLayout(): Promise<RevalidateOutcome> {
 
 // MUST match apps/web's lib/content/blog-data.ts (docs/plans/blog.md §6.2, S4), hand-synced like
 // the tags above: `storefront:blog` covers the listing, the nav/footer flag, sitemap, llms.txt and
-// RSS; one `storefront:blog:post:<slug>` per post page.
+// RSS; one `storefront:blog:post:<slug>` per post page. Unlike info pages (see the note at the end of
+// this file), the blog DOES stay on `unstable_cache`: apps/web's e2e/blog.spec.ts proves that this
+// exact call (same paths and tags, same secret-gated route) shows an edit, a publish and an
+// unpublish on the very next request, while the cached copy is demonstrably served before it.
 const BLOG_CACHE_TAG = "storefront:blog";
 function blogPostCacheTag(slug: string): string {
   return `storefront:blog:post:${slug}`;

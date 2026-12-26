@@ -167,3 +167,89 @@ export function sanitizeBlogPostHtml(html: string): string {
     exclusiveFilter: (frame) => frame.tag === "figure" && !frame.mediaChildren.includes("img"),
   });
 }
+
+// ---------- Blog post render (docs/plans/blog.md §6.1, S4) ----------
+
+/** True when `key` is exactly `<prefix>content/blog/<postId>/<imageId>`: this deploy's own
+ * S3_KEY_PREFIX ("" on prod, "dev/" on dev) directly followed by the blog folder. The sanitizer
+ * accepts any prefix segments (it cannot know the deploy), so the storefront applies this before
+ * building a URL: a body saved on dev can never name a prod object, nor the reverse. */
+export function isBlogImageKeyUnderPrefix(key: string, prefix: string): boolean {
+  return key.startsWith(prefix) && BLOG_OWN_KEY_REGEX.test(key.slice(prefix.length));
+}
+const BLOG_OWN_KEY_REGEX = new RegExp(`^content/blog/${UUID}/${UUID}$`);
+
+export interface BlogImageToRender {
+  key: string;
+  alt: string;
+  width: number;
+  height: number;
+  /** The `data-sizes` variant list, or null when the image has none. */
+  sizes: number[] | null;
+}
+
+export interface BlogRenderedImage {
+  src: string;
+  srcset: string;
+  sizes: string;
+}
+
+/** Turns a stored key into URLs, or returns null to drop that image (a foreign key prefix, say). */
+export type BlogImageResolver = (image: BlogImageToRender) => BlogRenderedImage | null;
+
+/** The body as it goes to the page: sanitized again (so a bad row never reaches the browser), then
+ * each key-only image rebuilt as a real, lazy `<img>` through `resolveImage`, and every link given
+ * its `rel`/`target` here, never taken from stored input. External (https) links open in a new tab
+ * with `rel="noopener"`; site-relative and mailto links get neither. An image the resolver refuses
+ * is dropped, and a figure left without any image goes with its caption. A figure may hold several
+ * images; nothing here assumes one. */
+export function renderBlogPostHtml(html: string, options: { resolveImage: BlogImageResolver }): string {
+  const clean = sanitizeBlogPostHtml(html);
+  return sanitizeHtml(clean, {
+    allowedTags: BLOG_POST_ALLOWED_TAGS,
+    allowedAttributes: {
+      a: ["href", "rel", "target"],
+      img: ["src", "srcset", "sizes", "width", "height", "alt", "loading", "decoding"],
+    },
+    allowedSchemes: ["https", "http", "mailto"],
+    allowedSchemesAppliedToAttributes: ["href", "src"],
+    allowProtocolRelative: false,
+    disallowedTagsMode: "discard",
+    nonTextTags: ["script", "style", "textarea", "option", "noscript"],
+    transformTags: {
+      a: (_tagName, attribs): sanitizeHtml.Tag => {
+        const href = attribs.href;
+        if (href === undefined) return { tagName: REJECTED_TAG, attribs: {} };
+        if (/^https:/i.test(href)) return { tagName: "a", attribs: { href, rel: "noopener", target: "_blank" } };
+        return { tagName: "a", attribs: { href } };
+      },
+      img: (_tagName, attribs): sanitizeHtml.Tag => {
+        const key = attribs["data-key"];
+        if (key === undefined) return { tagName: REJECTED_TAG, attribs: {} };
+        const sizes = attribs["data-sizes"] ? attribs["data-sizes"].split(",").map(Number) : null;
+        const width = Number(attribs.width);
+        const height = Number(attribs.height);
+        // The first pass already validated these; checked again so this pass never emits "NaN".
+        if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || (sizes !== null && !sizes.every((size) => Number.isInteger(size) && size > 0))) {
+          return { tagName: REJECTED_TAG, attribs: {} };
+        }
+        const resolved = options.resolveImage({ key, alt: attribs.alt ?? "", width, height, sizes });
+        if (!resolved) return { tagName: REJECTED_TAG, attribs: {} };
+        return {
+          tagName: "img",
+          attribs: {
+            src: resolved.src,
+            srcset: resolved.srcset,
+            sizes: resolved.sizes,
+            width: String(width),
+            height: String(height),
+            alt: attribs.alt ?? "",
+            loading: "lazy",
+            decoding: "async",
+          },
+        };
+      },
+    },
+    exclusiveFilter: (frame) => frame.tag === "figure" && !frame.mediaChildren.includes("img"),
+  });
+}

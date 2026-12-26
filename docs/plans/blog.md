@@ -1,8 +1,8 @@
 # Plan: Blog "Catatan Ammari" (`/blog`)
 
 Status (2026-12-25): **Approved.** The owner answered all of §12 on 2026-12-25, and the answers are
-written into the sections below. **S1, S2 and S3 built** (see the S1, S2 and S3 notes at the end of §10);
-S4–S6 are not built yet.
+written into the sections below. **S1, S2, S3 and S4 built** (see the notes at the end of §10);
+S5–S6 are not built yet.
 
 Goal: the owner's wife can write, schedule and publish articles from admin (Konten → Blog), and
 they appear on the main site at `/blog` with full SEO/GEO plumbing (JSON-LD, sitemap, llms.txt,
@@ -774,6 +774,46 @@ and there is nothing for the storefront to show.
 - **Test-only quirk:** in `next dev`, a keystroke sent in the same instant as a click in the
   editor can land at the old caret. The e2e pauses 150 ms after placing the caret. No person
   types that fast.
+
+### S4 notes (built 2026-12-26; where the build differs from or adds to the text above)
+
+- **Migration `0085_blog_image_deletions.sql`** (generated, read): one new table `blog_image_deletions`
+  (`storage_key` PK, `delete_after`, `created_at`, index on `delete_after`). Expand-only: the previous
+  release never reads it. Rolling back leaves the table and its queued keys alone; the queued photos then
+  just stay in the bucket as orphans (no data loss, no crash).
+- **Storefront** (`apps/web`): `/blog`, `/blog/[slug]`, `/preview/blog/[id]`, "Produk di artikel ini", "Baca juga", the
+  desktop centre nav "KOLEKSI · BLOG", the mobile menu and footer "Blog" links, all driven by one cached index read in
+  the root layout (`hasLiveBlogPost`).
+  - **Caching:** `lib/content/blog-data.ts`, `unstable_cache` with tags `storefront:blog` /
+    `storefront:blog:post:<slug>` and a 1 h TTL, Dates stored as ISO strings inside the cached function, the
+    live filter applied per request. The post cache holds positive results only.
+  - **No live post is a 404 for `/blog`** (the plan did not say; it matches the hidden nav and the planned RSS 404).
+    `?page=` must be a plain positive integer, anything else is 404.
+  - **Metadata is minimal** (title, description, canonical); OG/JSON-LD/RSS/sitemap/llms.txt stay in S5. The analytics
+    path allowlist (`lib/analytics/paths.ts`) got `/blog` and `/blog/<slug>` because its test fails for an unknown route.
+- **Preview:** admin "Pratinjau" button (editor) -> `createBlogPreviewLinkAction` -> 15-minute HMAC token whose purpose is
+  `blog-draft:<postId>` (a token never opens another post or the homepage preview) -> `/preview/blog/<id>`. Any status,
+  never cached, noindex, uncached product tiles, banner "Pratinjau — belum tampil di toko". Every failure is the same 404.
+- **Revalidation proof:** `apps/web/e2e/blog.spec.ts` (390 and 1280) edits a post in the DB, shows the cached copy is still
+  served, then sends the exact paths+tags `revalidateBlog` sends and sees the change on the next request; also publish,
+  unpublish (404 and nav gone) and a post scheduled 4 s ahead that appears with no revalidation. Result: the blog stays on
+  `unstable_cache` (unlike info pages).
+- **Photos of a live post are deleted late:** a save of a post that was published queues its removed cover/body keys in
+  `blog_image_deletions` for `BLOG_IMAGE_DELETE_GRACE_MS` (2 h) instead of deleting them. A draft's photos still go at once.
+  `sweepBlogImageDeletions` runs after blog saves and when the blog list opens (not the web retention job: that job
+  runs in apps/web, which holds no S3 credentials). It leases rows (`FOR UPDATE SKIP LOCKED`, due time pushed 10 min),
+  skips any key a post still references (`strpos`), deletes objects, then the rows. A key put back by an Undo is removed from
+  the queue in that save's transaction.
+- **Renderer** (`renderBlogPostHtml` in `@ammari/content-sanitize`, `lib/content/blog-body.ts`): sanitizes again, builds image
+  URLs only through a resolver that accepts keys exactly `<S3_KEY_PREFIX>content/blog/<post>/<image>`
+  (`isBlogImageKeyUnderPrefix`; covers too), real-width srcsets, lazy images with width/height, any number of images per
+  figure, long alt/captions untouched, external links `rel="noopener" target="_blank"` (own tab, owner's instruction replaces
+  the plan's same-tab `noreferrer`), internal and mailto links with neither.
+- **New env var for apps/web: `S3_KEY_PREFIX`** (same value as admin's: `dev/` on dev, empty on prod). Unset = empty, which is
+  right for prod; on dev it must be set or no blog photo shows (fail closed, logged). Documented in `deploy/env/web.env.example`.
+- **Tests:** content-sanitize `blog-render` (12), db `migration-0085` (3) and `getBlogPostForPreview` (2), admin
+  sweep/deferred-deletion (6), preview token (admin 1, web 4), preview action (2), web `blog-view` (14), `blog-body` (6),
+  `blog-picture` (5), header/footer/mobile-nav, `paths`; e2e `blog.spec.ts` (5 tests x 390/1280, chromium and webkit).
 
 ## 11. Known limits / follow-ups
 

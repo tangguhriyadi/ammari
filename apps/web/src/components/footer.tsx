@@ -15,6 +15,7 @@ import { Wordmark } from "./wordmark";
 // session 7 implementation report for this scoping call.
 const ABOUT_LINK = { href: "/about", label: "Tentang Ammari" };
 const FAQ_LINK = { href: "/faq", label: "FAQ" };
+const BLOG_LINK = { href: "/blog", label: "Blog" };
 
 const HELP_LINKS: { href: string; label: string }[] = [
   { href: "/how-to-order", label: "Cara pemesanan" },
@@ -57,11 +58,21 @@ export interface FooterContact {
  * spec's own "hide until it exists" rule, just no longer permanently true. Never names the
  * payment gateway (CLAUDE.md / design spec §2) — the chips below are generic payment-method
  * labels, not a provider name. */
-export function Footer({ contact, publishedExtraPages = [] }: { contact: FooterContact; publishedExtraPages?: readonly ("about" | "faq")[] }) {
+export function Footer({
+  contact,
+  publishedExtraPages = [],
+  showBlog = false,
+}: {
+  contact: FooterContact;
+  publishedExtraPages?: readonly ("about" | "faq")[];
+  /** At least one blog post is live: link "Blog" (it answers 404 otherwise). */
+  showBlog?: boolean;
+}) {
   // "Tentang Ammari" and "FAQ" answer 404 until published, so they are linked only once live.
   const helpLinks = [
     ...(publishedExtraPages.includes("about") ? [ABOUT_LINK] : []),
     ...(publishedExtraPages.includes("faq") ? [FAQ_LINK] : []),
+    ...(showBlog ? [BLOG_LINK] : []),
     ...HELP_LINKS,
   ];
   const year = new Date().getFullYear();

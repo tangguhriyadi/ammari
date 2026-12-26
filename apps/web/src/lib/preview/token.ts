@@ -21,18 +21,34 @@ function getPreviewSecret(): string {
   return secret;
 }
 
-function sign(expiresAt: number): string {
-  return createHmac("sha256", getPreviewSecret()).update(`${PURPOSE}:${expiresAt}`).digest("hex");
+/** The purpose a blog post's preview token is bound to (apps/admin's lib/content/preview-token.ts
+ * signs the same string): the post id is part of what is signed, so one post's link never opens
+ * another post, or the homepage preview. */
+export function blogPreviewPurpose(postId: string): string {
+  return `blog-draft:${postId}`;
+}
+
+function sign(purpose: string, expiresAt: number): string {
+  return createHmac("sha256", getPreviewSecret()).update(`${purpose}:${expiresAt}`).digest("hex");
 }
 
 /** Mints a fresh token. `ttlSeconds`/`now` are only ever overridden by the e2e test backdoor
  * (api/test/preview-token/route.ts) to mint an already-expired token; every real caller uses the
  * defaults. */
 export function generateHomepagePreviewToken(options: { ttlSeconds?: number; now?: Date } = {}): string {
+  return generateToken(PURPOSE, options);
+}
+
+/** A token bound to one blog post (docs/plans/blog.md §7.4). Same override rules as above. */
+export function generateBlogPreviewToken(postId: string, options: { ttlSeconds?: number; now?: Date } = {}): string {
+  return generateToken(blogPreviewPurpose(postId), options);
+}
+
+function generateToken(purpose: string, options: { ttlSeconds?: number; now?: Date }): string {
   const now = options.now ?? new Date();
   const ttlSeconds = options.ttlSeconds ?? DEFAULT_TTL_SECONDS;
   const expiresAt = Math.floor(now.getTime() / 1000) + ttlSeconds;
-  return `${expiresAt}.${sign(expiresAt)}`;
+  return `${expiresAt}.${sign(purpose, expiresAt)}`;
 }
 
 /** Verifies a `?token=` query value: well-formed, not expired, and not tampered with — the HMAC
@@ -42,6 +58,15 @@ export function generateHomepagePreviewToken(options: { ttlSeconds?: number; now
  * malformed, expired, tampered) returns `false` the same way — never distinguished, so a bad
  * guess learns nothing about which part was wrong. */
 export function verifyHomepagePreviewToken(token: string, now: Date = new Date()): boolean {
+  return verifyToken(PURPOSE, token, now);
+}
+
+/** Verifies a blog preview `?token=` for exactly this post id. */
+export function verifyBlogPreviewToken(token: string, postId: string, now: Date = new Date()): boolean {
+  return verifyToken(blogPreviewPurpose(postId), token, now);
+}
+
+function verifyToken(purpose: string, token: string, now: Date): boolean {
   const parts = token.split(".");
   if (parts.length !== 2) return false;
   const [expiresAtRaw, mac] = parts;
@@ -53,7 +78,7 @@ export function verifyHomepagePreviewToken(token: string, now: Date = new Date()
   if (!Number.isSafeInteger(expiresAt)) return false;
   if (Math.floor(now.getTime() / 1000) > expiresAt) return false;
 
-  const expected = Buffer.from(sign(expiresAt), "hex");
+  const expected = Buffer.from(sign(purpose, expiresAt), "hex");
   let actual: Buffer;
   try {
     actual = Buffer.from(mac, "hex");

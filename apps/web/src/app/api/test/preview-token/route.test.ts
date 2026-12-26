@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { POST } from "./route";
 
 // Same reasoning as apps/admin's api/test/login/route.test.ts — no env manipulation here at
@@ -21,4 +21,24 @@ describe("POST /api/test/preview-token — e2e flag absent (the deployed/product
     const response = await POST(request as never);
     expect(response.status).toBe(404);
   });
+
+  test("404 for a blog-post token request (blogPostId) as well, not 403", async () => {
+    const request = new Request("http://localhost:3100/api/test/preview-token", {
+      method: "POST",
+      headers: { host: "localhost:3100", "content-type": "application/json" },
+      body: JSON.stringify({ blogPostId: "11111111-1111-1111-1111-111111111111" }),
+    });
+    const response = await POST(request as never);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "not_found" });
+  });
+
+  test("404 when the flag is set but NODE_ENV is production", async () => {
+    vi.stubEnv("E2E_TEST_LOGIN", "true");
+    vi.stubEnv("NODE_ENV", "production");
+    const request = new Request("http://localhost:3100/api/test/preview-token", { method: "POST", headers: { host: "localhost:3100" }, body: "{}" });
+    expect((await POST(request as never)).status).toBe(404);
+  });
 });
+
+afterEach(() => vi.unstubAllEnvs());

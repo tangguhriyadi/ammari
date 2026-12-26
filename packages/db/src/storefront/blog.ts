@@ -139,3 +139,42 @@ export function liveBlogPosts<T extends { publishedAt: Date }>(posts: readonly T
 export function liveBlogPost<T extends { publishedAt: Date }>(post: T | null, now: Date): T | null {
   return post && isBlogPostLive(post.publishedAt, now) ? post : null;
 }
+
+/** One post for the admin's signed "Pratinjau" page: ANY status (draft, scheduled or published), only
+ * a soft-deleted post is refused. The caller must have verified the preview token for this exact id
+ * first; nothing here is a public read. Same columns and shape as getPublishedBlogPost. */
+export async function getBlogPostForPreview(id: string, db: Database = defaultDb): Promise<StorefrontBlogPost | null> {
+  const [row] = await db
+    .select({
+      ...summaryColumns,
+      bodyHtml: blogPosts.bodyHtml,
+      seoTitle: blogPosts.seoTitle,
+      seoDescription: blogPosts.seoDescription,
+      ogImageKey: blogPosts.ogImageKey,
+      status: blogPosts.status,
+    })
+    .from(blogPosts)
+    .where(and(eq(blogPosts.id, id), isNull(blogPosts.deletedAt)))
+    .limit(1);
+  if (!row) return null;
+  const links = await db
+    .select({ productId: blogPostProducts.productId })
+    .from(blogPostProducts)
+    .where(eq(blogPostProducts.postId, row.id))
+    .orderBy(asc(blogPostProducts.sortOrder));
+  return {
+    id: row.id,
+    slug: row.slug,
+    title: row.title,
+    excerpt: row.excerpt,
+    coverImage: parseBlogCoverImage(row.coverImage),
+    // A draft has no date yet: the preview shows "now", exactly what publishing would stamp.
+    publishedAt: row.publishedAt ?? new Date(),
+    contentUpdatedAt: row.contentUpdatedAt,
+    bodyHtml: row.bodyHtml,
+    seoTitle: row.seoTitle,
+    seoDescription: row.seoDescription,
+    ogImageKey: row.ogImageKey,
+    productIds: links.map((link) => link.productId),
+  };
+}

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 // Konten > Blog actions (docs/plans/blog.md §5.3): content.manage enforced by the real
 // requirePermission, input validated before any write, and the storefront revalidated only when
@@ -16,6 +16,7 @@ const m = vi.hoisted(() => ({
   changeBlogPostSlug: vi.fn(),
   deleteBlogPost: vi.fn(),
   uploadBlogPostImage: vi.fn(),
+  blogPostExists: vi.fn(),
 }));
 vi.mock("@/lib/revalidate", () => ({ revalidateBlog: m.revalidateBlog }));
 vi.mock("@/lib/admin-revalidate", () => ({ revalidateAdmin: m.revalidateAdmin }));
@@ -26,6 +27,7 @@ vi.mock("@/lib/content/blog", () => ({
   changeBlogPostSlug: m.changeBlogPostSlug,
   deleteBlogPost: m.deleteBlogPost,
   uploadBlogPostImage: m.uploadBlogPostImage,
+  blogPostExists: m.blogPostExists,
 }));
 
 const {
@@ -36,6 +38,7 @@ const {
   changeBlogPostSlugAction,
   deleteBlogPostAction,
   uploadBlogImageAction,
+  createBlogPreviewLinkAction,
 } = await import("./actions");
 
 function uploadForm(overrides: Record<string, string | null> = {}): FormData {
@@ -74,6 +77,7 @@ const ALL_ACTIONS: [string, () => Promise<unknown>][] = [
   ["change slug", () => changeBlogPostSlugAction({ id: ID, revision: 1, newSlug: "slug-baru" })],
   ["delete", () => deleteBlogPostAction({ id: ID, revision: 1 })],
   ["upload image", () => uploadBlogImageAction(uploadForm())],
+  ["preview link", () => createBlogPreviewLinkAction({ id: ID })],
 ];
 
 describe("every blog action requires content.manage", () => {
@@ -187,5 +191,33 @@ describe("uploadBlogImageAction", () => {
     const { ActionError } = await import("@/lib/errors");
     m.uploadBlogPostImage.mockRejectedValueOnce(new ActionError("Artikel tidak ditemukan atau sudah dihapus."));
     expect(await uploadBlogImageAction(uploadForm())).toEqual({ ok: false, error: "Artikel tidak ditemukan atau sudah dihapus." });
+  });
+});
+
+describe("createBlogPreviewLinkAction", () => {
+  let savedSecret: string | undefined;
+  beforeEach(() => {
+    getStaffSessionMock.mockResolvedValue(session(["content.manage"]));
+    savedSecret = process.env.PREVIEW_SECRET;
+    process.env.PREVIEW_SECRET = "test-preview-secret";
+  });
+  afterEach(() => {
+    if (savedSecret === undefined) delete process.env.PREVIEW_SECRET;
+    else process.env.PREVIEW_SECRET = savedSecret;
+  });
+
+  test("links to the public storefront preview of that post with a signed token", async () => {
+    m.blogPostExists.mockResolvedValueOnce(true);
+    const result = await createBlogPreviewLinkAction({ id: ID.toUpperCase() });
+    if (!result.ok) throw new Error(result.error);
+    expect(result.data.url).toMatch(new RegExp(`^http://localhost:3000/preview/blog/${ID}\\?token=\\d+\\.[0-9a-f]{64}$`));
+    expect(m.blogPostExists).toHaveBeenCalledWith(ID);
+  });
+
+  test("a deleted or unknown post gets no link, and a bad id never reaches the lookup", async () => {
+    m.blogPostExists.mockResolvedValueOnce(false);
+    expect(await createBlogPreviewLinkAction({ id: ID })).toEqual({ ok: false, error: "Artikel tidak ditemukan atau sudah dihapus." });
+    expect(await createBlogPreviewLinkAction({ id: "bukan-uuid" })).toMatchObject({ ok: false });
+    expect(m.blogPostExists).toHaveBeenCalledTimes(1);
   });
 });

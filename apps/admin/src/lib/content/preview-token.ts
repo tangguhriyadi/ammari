@@ -11,6 +11,12 @@ import { createHmac } from "node:crypto";
 const PURPOSE = "homepage-draft";
 const TTL_SECONDS = 15 * 60;
 
+/** The purpose a blog post's preview token is bound to: the post id is part of what is signed, so a
+ * link for one post can never open another, nor the homepage preview (and vice versa). */
+export function blogPreviewPurpose(postId: string): string {
+  return `blog-draft:${postId}`;
+}
+
 function getPreviewSecret(): string {
   const secret = process.env.PREVIEW_SECRET;
   if (!secret) throw new Error("PREVIEW_SECRET is not set.");
@@ -21,7 +27,16 @@ function getPreviewSecret(): string {
  * createHomepagePreviewLinkAction below, never generated client-side, never stored anywhere
  * (docs/plans/storefront-cms.md session 6's "Preview" section). */
 export function generateHomepagePreviewToken(now: Date = new Date()): string {
+  return signPreviewToken(PURPOSE, now);
+}
+
+/** Same shape and TTL, signed for one blog post (apps/web's verifyBlogPreviewToken, docs/plans/blog.md §7.4). */
+export function generateBlogPreviewToken(postId: string, now: Date = new Date()): string {
+  return signPreviewToken(blogPreviewPurpose(postId), now);
+}
+
+function signPreviewToken(purpose: string, now: Date): string {
   const expiresAt = Math.floor(now.getTime() / 1000) + TTL_SECONDS;
-  const mac = createHmac("sha256", getPreviewSecret()).update(`${PURPOSE}:${expiresAt}`).digest("hex");
+  const mac = createHmac("sha256", getPreviewSecret()).update(`${purpose}:${expiresAt}`).digest("hex");
   return `${expiresAt}.${mac}`;
 }
