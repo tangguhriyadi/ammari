@@ -16,6 +16,7 @@ import {
   getBlogPostForEdit,
   listBlogPosts,
   listBlogProductOptions,
+  regenerateBlogOgImages,
   saveBlogPost,
   sweepBlogImageDeletions,
   BLOG_IMAGE_DELETE_GRACE_MS,
@@ -638,6 +639,38 @@ describe("blog images", () => {
       await storeImage(key);
       await saveBlogPost(created.id, first.revision, fields({ coverImage: coverOf(key) }), { publish: false, publishAt: "" }, ACTOR, tx);
       expect((await tx.select({ og: blogPosts.ogImageKey }).from(blogPosts).where(eq(blogPosts.id, created.id)))[0]?.og).toBe(`${key}/og.jpg`);
+    });
+  });
+
+  test("regenerateBlogOgImages fills a missing og key, skips deleted and cover-less posts, and counts a failed one", async () => {
+    await withRollback(async (tx) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const published = await createBlogPost(fields({ slug: "satu-artikel", title: "Satu" }), ACTOR, tx);
+      const failing = await createBlogPost(fields({ slug: "dua-artikel", title: "Dua" }), ACTOR, tx);
+      const noCover = await createBlogPost(fields({ slug: "tiga-artikel", title: "Tiga" }), ACTOR, tx);
+      const deleted = await createBlogPost(fields({ slug: "empat-artikel", title: "Empat" }), ACTOR, tx);
+      const keyA = imageKey(published.id, IMAGE_A);
+      const keyB = imageKey(failing.id, IMAGE_B);
+      const keyC = imageKey(deleted.id, IMAGE_C);
+      await storeImage(keyA);
+      await storeImage(keyC);
+      // An old post: a cover, published, but saved before the JPEG existed (og key null).
+      await tx.update(blogPosts).set({ coverImage: coverOf(keyA), status: "published", publishedAt: new Date() }).where(eq(blogPosts.id, published.id));
+      await tx.update(blogPosts).set({ coverImage: coverOf(keyB) }).where(eq(blogPosts.id, failing.id));
+      await tx.update(blogPosts).set({ coverImage: coverOf(keyC), deletedAt: new Date() }).where(eq(blogPosts.id, deleted.id));
+
+      const result = await regenerateBlogOgImages(tx);
+      expect(result).toEqual({ checked: 2, regenerated: 1, failed: 1, changedPublishedSlugs: ["satu-artikel"] });
+      const og = async (id: string) => (await tx.select({ og: blogPosts.ogImageKey, revision: blogPosts.revision }).from(blogPosts).where(eq(blogPosts.id, id)))[0];
+      expect((await og(published.id))?.og).toBe(`${keyA}/og.jpg`);
+      expect((await og(published.id))?.revision).toBe(published.revision);
+      expect((await og(failing.id))?.og).toBeNull();
+      expect((await og(noCover.id))?.og).toBeNull();
+      expect((await og(deleted.id))?.og).toBeNull();
+      expect(storage.objects.has(`${keyC}/og.jpg`)).toBe(false);
+
+      // Repeating it is harmless: nothing changed, so nothing to revalidate.
+      expect((await regenerateBlogOgImages(tx)).changedPublishedSlugs).toEqual([]);
     });
   });
 

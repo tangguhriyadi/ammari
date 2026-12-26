@@ -42,6 +42,16 @@ export interface LlmsTxtInfoPage {
   bodyHtml: string | null;
 }
 
+export interface LlmsTxtBlogPost {
+  title: string;
+  /** Absolute canonical URL. */
+  url: string;
+  excerpt: string;
+}
+
+/** How many of the newest live posts /llms.txt lists. */
+export const LLMS_BLOG_LIMIT = 20;
+
 export interface LlmsTxtInput {
   origin: string;
   products: readonly LlmsTxtProduct[];
@@ -53,6 +63,8 @@ export interface LlmsTxtInput {
   policyPages: readonly { path: string; title: string }[];
   /** /about, only while published (it is a 404 before that): its first paragraph is the summary. */
   aboutPage?: LlmsTxtInfoPage | null;
+  /** Live blog posts, newest first; only the first LLMS_BLOG_LIMIT are written. Empty = no Blog section. */
+  blogPosts?: readonly LlmsTxtBlogPost[];
   /** The published /faq list, plain text; absent or empty = no FAQ section. */
   faq?: readonly { question: string; answer: string }[];
   /** wa.me digits and email from store settings; null = not listed. */
@@ -190,6 +202,16 @@ export function buildLlmsTxt(input: LlmsTxtInput): string {
   if (input.aboutPage) {
     const summary = infoPageSummary(input.aboutPage.bodyHtml);
     out.push("", "## Tentang Ammari", "", `- ${link(input.aboutPage.title, `${input.origin}${input.aboutPage.path}`)}${summary ? `: ${summary}` : ""}`);
+  }
+
+  const blogPosts = (input.blogPosts ?? []).slice(0, LLMS_BLOG_LIMIT);
+  if (blogPosts.length > 0) {
+    out.push("", "## Blog", "", `Artikel terbaru di ${input.origin}/blog`, "");
+    for (const post of blogPosts) {
+      // An excerpt naming the shipping origin or the payment gateway is dropped, the link stays.
+      const excerpt = post.excerpt.replace(/\s+/g, " ").trim();
+      out.push(`- ${link(post.title, post.url)}${excerpt && !containsForbiddenText(excerpt) ? `: ${excerpt}` : ""}`);
+    }
   }
 
   const faqEntries = (input.faq ?? []).map(faqEntry).filter((entry): entry is string[] => entry !== null);

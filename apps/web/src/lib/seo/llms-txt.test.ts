@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { buildLlmsTxt, DEFAULT_LLMS_REASONS, infoPageSummary, type LlmsTxtInput, type LlmsTxtProduct } from "./llms-txt";
+import { buildLlmsTxt, DEFAULT_LLMS_REASONS, infoPageSummary, LLMS_BLOG_LIMIT, type LlmsTxtInput, type LlmsTxtProduct } from "./llms-txt";
 
 const ORIGIN = "https://ammari.id";
 
@@ -135,3 +135,27 @@ describe("infoPageSummary", () => {
     expect(summary!.endsWith("…")).toBe(true);
   });
 });
+
+describe("buildLlmsTxt blog section", () => {
+  const post = (n: number, excerpt = `Ringkasan ${n}`) => ({ title: `Artikel ${n}`, url: `${ORIGIN}/blog/artikel-${n}`, excerpt });
+
+  test("no live post: no Blog section", () => {
+    expect(buildLlmsTxt(INPUT)).not.toContain("## Blog");
+    expect(buildLlmsTxt({ ...INPUT, blogPosts: [] })).not.toContain("## Blog");
+  });
+
+  test("lists title, URL and excerpt, newest first, at most LLMS_BLOG_LIMIT", () => {
+    const text = buildLlmsTxt({ ...INPUT, blogPosts: Array.from({ length: LLMS_BLOG_LIMIT + 3 }, (_, i) => post(i + 1)) });
+    expect(text).toContain("## Blog");
+    expect(text).toContain(`- [Artikel 1](${ORIGIN}/blog/artikel-1): Ringkasan 1`);
+    expect(text.match(/\]\(https:\/\/ammari\.id\/blog\/artikel-/g)).toHaveLength(LLMS_BLOG_LIMIT);
+    expect(text).not.toContain(`Artikel ${LLMS_BLOG_LIMIT + 1}]`);
+  });
+
+  test("an excerpt naming the origin city is dropped, the link stays", () => {
+    const text = buildLlmsTxt({ ...INPUT, blogPosts: [post(1, "Dikirim dari Bandung setiap hari")] });
+    expect(text).toContain(`- [Artikel 1](${ORIGIN}/blog/artikel-1)\n`);
+    expect(text).not.toMatch(/Bandung setiap hari/);
+  });
+});
+

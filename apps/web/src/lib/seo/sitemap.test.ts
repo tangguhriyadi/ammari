@@ -53,3 +53,28 @@ describe("buildSitemap", () => {
     expect(product?.url).toBe(`${ORIGIN}/products/gamis%20aira`);
   });
 });
+
+describe("buildSitemap blog", () => {
+  const empty = { homepagePublishedAt: null, products: [], infoPages: [] };
+  const first = { slug: "tips-gamis", publishedAt: new Date("2026-12-20T03:00:00.000Z"), contentUpdatedAt: new Date("2026-12-22T03:00:00.000Z") };
+  const second = { slug: "memilih-bahan", publishedAt: new Date("2026-12-24T03:00:00.000Z"), contentUpdatedAt: new Date("2026-12-24T03:00:00.000Z") };
+
+  test("lists /blog and each live post with lastmod = the later of published and content-updated", () => {
+    const sitemap = buildSitemap(ORIGIN, empty, [second, first]);
+    expect(sitemap).toContainEqual(expect.objectContaining({ url: `${ORIGIN}/blog`, lastModified: second.contentUpdatedAt }));
+    expect(sitemap).toContainEqual(expect.objectContaining({ url: `${ORIGIN}/blog/tips-gamis`, lastModified: first.contentUpdatedAt }));
+    expect(sitemap).toContainEqual(expect.objectContaining({ url: `${ORIGIN}/blog/memilih-bahan`, lastModified: second.publishedAt }));
+  });
+
+  test("a content date before the publish date never lowers lastmod", () => {
+    const odd = { slug: "aneh", publishedAt: new Date("2026-12-24T03:00:00.000Z"), contentUpdatedAt: new Date("2026-12-01T03:00:00.000Z") };
+    expect(buildSitemap(ORIGIN, empty, [odd])).toContainEqual(expect.objectContaining({ url: `${ORIGIN}/blog/aneh`, lastModified: odd.publishedAt }));
+  });
+
+  test("no live post: neither /blog nor any post; pagination is never listed", () => {
+    const urls = buildSitemap(ORIGIN, empty).map((entry) => entry.url);
+    expect(urls.some((url) => url.includes("/blog"))).toBe(false);
+    expect(buildSitemap(ORIGIN, empty, [first]).some((entry) => entry.url.includes("page="))).toBe(false);
+  });
+});
+

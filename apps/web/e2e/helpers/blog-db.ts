@@ -33,6 +33,10 @@ export interface E2eBlogPost {
   /** A cover key under a foreign prefix, to prove it is not rendered. */
   foreignCover?: boolean;
   mobileCover?: boolean;
+  seoTitle?: string;
+  seoDescription?: string;
+  /** Sets og_image_key to the cover's generated JPEG (`<coverKey>/og.jpg`), as an admin save does. */
+  withOgImage?: boolean;
 }
 
 export const imageKey = (postId: string, prefix = E2E_KEY_PREFIX) => `${prefix}content/blog/${postId}/${randomUUID()}`;
@@ -53,9 +57,9 @@ export async function seedBlogPost(post: E2eBlogPost): Promise<string> {
     };
     const published = post.publishedInMinutes !== null;
     await sql`
-      insert into blog_posts (id, slug, title, excerpt, body_html, cover_image, status, published_at, deleted_at)
+      insert into blog_posts (id, slug, title, excerpt, body_html, cover_image, seo_title, seo_description, og_image_key, status, published_at, deleted_at)
       values (${id}, ${post.slug}, ${post.title}, ${post.excerpt ?? `Ringkasan ${post.title}`}, ${post.bodyHtml ?? `<p>Isi ${post.title}</p>`},
-        ${sql.json(cover)}, ${published ? "published" : "draft"},
+        ${sql.json(cover)}, ${post.seoTitle ?? null}, ${post.seoDescription ?? null}, ${post.withOgImage ? `${cover.storageKey}/og.jpg` : null}, ${published ? "published" : "draft"},
         ${published ? new Date(Date.now() + post.publishedInMinutes! * 60_000) : null}, ${post.deleted ? new Date() : null})`;
     let order = 0;
     for (const productSlug of post.productSlugs ?? []) {

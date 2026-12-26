@@ -17,6 +17,7 @@ const m = vi.hoisted(() => ({
   deleteBlogPost: vi.fn(),
   uploadBlogPostImage: vi.fn(),
   blogPostExists: vi.fn(),
+  regenerateBlogOgImages: vi.fn(),
 }));
 vi.mock("@/lib/revalidate", () => ({ revalidateBlog: m.revalidateBlog }));
 vi.mock("@/lib/admin-revalidate", () => ({ revalidateAdmin: m.revalidateAdmin }));
@@ -28,6 +29,7 @@ vi.mock("@/lib/content/blog", () => ({
   deleteBlogPost: m.deleteBlogPost,
   uploadBlogPostImage: m.uploadBlogPostImage,
   blogPostExists: m.blogPostExists,
+  regenerateBlogOgImages: m.regenerateBlogOgImages,
 }));
 
 const {
@@ -39,6 +41,7 @@ const {
   deleteBlogPostAction,
   uploadBlogImageAction,
   createBlogPreviewLinkAction,
+  regenerateBlogOgImagesAction,
 } = await import("./actions");
 
 function uploadForm(overrides: Record<string, string | null> = {}): FormData {
@@ -78,6 +81,7 @@ const ALL_ACTIONS: [string, () => Promise<unknown>][] = [
   ["delete", () => deleteBlogPostAction({ id: ID, revision: 1 })],
   ["upload image", () => uploadBlogImageAction(uploadForm())],
   ["preview link", () => createBlogPreviewLinkAction({ id: ID })],
+  ["regenerate OG images", () => regenerateBlogOgImagesAction()],
 ];
 
 describe("every blog action requires content.manage", () => {
@@ -87,7 +91,7 @@ describe("every blog action requires content.manage", () => {
       await expect(run()).rejects.toThrow();
       getStaffSessionMock.mockResolvedValueOnce(null);
       await expect(run()).rejects.toThrow();
-      for (const write of [m.createBlogPost, m.saveBlogPost, m.unpublishBlogPost, m.changeBlogPostSlug, m.deleteBlogPost, m.uploadBlogPostImage]) {
+      for (const write of [m.createBlogPost, m.saveBlogPost, m.unpublishBlogPost, m.changeBlogPostSlug, m.deleteBlogPost, m.uploadBlogPostImage, m.regenerateBlogOgImages]) {
         expect(write).not.toHaveBeenCalled();
       }
     });
@@ -219,5 +223,21 @@ describe("createBlogPreviewLinkAction", () => {
     expect(await createBlogPreviewLinkAction({ id: ID })).toEqual({ ok: false, error: "Artikel tidak ditemukan atau sudah dihapus." });
     expect(await createBlogPreviewLinkAction({ id: "bukan-uuid" })).toMatchObject({ ok: false });
     expect(m.blogPostExists).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("regenerateBlogOgImagesAction", () => {
+  beforeEach(() => getStaffSessionMock.mockResolvedValue(session(["content.manage"])));
+
+  test("reports the counts and revalidates only the published posts whose key changed", async () => {
+    m.regenerateBlogOgImages.mockResolvedValueOnce({ checked: 3, regenerated: 2, failed: 1, changedPublishedSlugs: ["tips-gamis"] });
+    expect(await regenerateBlogOgImagesAction()).toEqual({ ok: true, data: { checked: 3, regenerated: 2, failed: 1, revalidationOk: true } });
+    expect(m.revalidateBlog).toHaveBeenCalledWith(["tips-gamis"]);
+  });
+
+  test("nothing changed on the storefront: no revalidation", async () => {
+    m.regenerateBlogOgImages.mockResolvedValueOnce({ checked: 1, regenerated: 1, failed: 0, changedPublishedSlugs: [] });
+    await regenerateBlogOgImagesAction();
+    expect(m.revalidateBlog).not.toHaveBeenCalled();
   });
 });

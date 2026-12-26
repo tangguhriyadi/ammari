@@ -239,6 +239,117 @@ for (const viewport of VIEWPORTS) {
       expect((await request.get("/blog")).status()).toBe(200);
     });
 
+    test("SEO and GEO: meta tags, JSON-LD, sitemap, llms.txt and RSS carry live posts only", async ({ page, request }) => {
+      await clearBlog();
+      await revalidateBlogCaches(BASE, []);
+      expect((await request.get("/blog/rss.xml")).status(), "no live post: no feed").toBe(404);
+
+      const seoId = await seedBlogPost({
+        slug: "panduan-gamis",
+        title: "Panduan Gamis Syar'i",
+        publishedInMinutes: -10,
+        seoTitle: "Panduan Gamis Syar'i | Ammari",
+        seoDescription: "Deskripsi SEO khusus.",
+        withOgImage: true,
+      });
+      const plainId = await seedBlogPost({ slug: "tanpa-og", title: "Tanpa OG & <Tag>", publishedInMinutes: -60, excerpt: "Ringkasan tanpa OG." });
+      await seedBlogPost({ slug: "draf-seo", title: "Draf SEO", publishedInMinutes: null });
+      await seedBlogPost({ slug: "jadwal-seo", title: "Jadwal SEO", publishedInMinutes: DAY_MINUTES });
+      await seedBlogPost({ slug: "hapus-seo", title: "Hapus SEO", publishedInMinutes: -30, deleted: true });
+      await revalidateBlogCaches(BASE, []);
+
+      const meta = (name: string) => page.locator(`meta[name="${name}"], meta[property="${name}"]`).first();
+      const jsonLd = async () =>
+        (await page.locator('script[type="application/ld+json"]').allTextContents()).map((text) => JSON.parse(text) as Record<string, unknown>);
+      const rssLink = page.locator('link[rel="alternate"][type="application/rss+xml"]');
+
+      // --- a post with its own OG JPEG and a SEO title typed with its own " | Ammari"
+      await page.goto("/blog/panduan-gamis");
+      await expect(page).toHaveTitle("Panduan Gamis Syar'i | Ammari");
+      await expect(meta("description")).toHaveAttribute("content", "Deskripsi SEO khusus.");
+      await expect(meta("og:title")).toHaveAttribute("content", "Panduan Gamis Syar'i");
+      await expect(meta("og:type")).toHaveAttribute("content", "article");
+      await expect(meta("article:published_time")).toHaveAttribute("content", /^\d{4}-\d\d-\d\dT/);
+      await expect(meta("article:modified_time")).toHaveAttribute("content", /^\d{4}-\d\d-\d\dT/);
+      const ogImage = new RegExp(`/content/blog/${seoId}/[0-9a-f-]{36}/og\\.jpg$`);
+      await expect(meta("og:image")).toHaveAttribute("content", ogImage);
+      await expect(meta("og:image:width")).toHaveAttribute("content", "1200");
+      await expect(meta("og:image:height")).toHaveAttribute("content", "630");
+      await expect(meta("twitter:image")).toHaveAttribute("content", ogImage);
+      await expect(meta("twitter:card")).toHaveAttribute("content", "summary_large_image");
+      await expect(rssLink).toHaveAttribute("href", /\/blog\/rss\.xml$/);
+      const ogUrl = await meta("og:image").getAttribute("content");
+
+      const graph = await jsonLd();
+      const posting = graph.find((item) => item["@type"] === "BlogPosting")!;
+      expect(posting).toMatchObject({
+        headline: "Panduan Gamis Syar'i",
+        description: "Deskripsi SEO khusus.",
+        image: [ogUrl],
+        author: { "@type": "Organization", name: "Ammari" },
+        publisher: { "@type": "Organization", name: "Ammari", logo: { "@type": "ImageObject", url: expect.stringMatching(/\/logos\/ammari-mark-512\.png$/) } },
+        mainEntityOfPage: { "@type": "WebPage", "@id": expect.stringMatching(/\/blog\/panduan-gamis$/) },
+      });
+      expect(new Date(posting.datePublished as string).getTime()).toBeLessThan(Date.now());
+      expect(new Date(posting.dateModified as string).getTime()).toBeGreaterThanOrEqual(new Date(posting.datePublished as string).getTime());
+      const crumbs = graph.find((item) => item["@type"] === "BreadcrumbList") as { itemListElement: { name: string; position: number }[] };
+      expect(crumbs.itemListElement.map((entry) => entry.name)).toEqual(["Beranda", "Catatan Ammari", "Panduan Gamis Syar'i"]);
+
+      // --- a post without the JPEG falls back to its 1600 cover; the title gets the suffix once
+      await page.goto("/blog/tanpa-og");
+      await expect(page).toHaveTitle("Tanpa OG & <Tag> | Ammari");
+      await expect(meta("description")).toHaveAttribute("content", "Ringkasan tanpa OG.");
+      await expect(meta("og:image")).toHaveAttribute("content", new RegExp(`/content/blog/${plainId}/[0-9a-f-]{36}/1600\\.webp$`));
+      const plainPosting = (await jsonLd()).find((item) => item["@type"] === "BlogPosting")!;
+      expect((plainPosting.image as string[])[0]).toMatch(/1600\.webp$/);
+
+      // --- the listing: the owner's description, the newest post's image, Blog + breadcrumb data
+      await page.goto("/blog");
+      await expect(meta("description")).toHaveAttribute("content", "Tips memilih gamis syar'i dan abaya yang nyaman: panduan bahan, ukuran, busui dan wudhu friendly dari Ammari.");
+      await expect(meta("og:image")).toHaveAttribute("content", ogImage);
+      await expect(meta("twitter:image")).toHaveAttribute("content", ogImage);
+      await expect(meta("og:type")).toHaveAttribute("content", "website");
+      await expect(rssLink).toHaveAttribute("href", /\/blog\/rss\.xml$/);
+      const listing = await jsonLd();
+      const blog = listing.find((item) => item["@type"] === "Blog") as { blogPost: { headline: string }[] };
+      expect(blog.blogPost.map((post) => post.headline)).toEqual(["Panduan Gamis Syar'i", "Tanpa OG & <Tag>"]);
+      expect((listing.find((item) => item["@type"] === "BreadcrumbList") as { itemListElement: unknown[] }).itemListElement).toHaveLength(2);
+
+      // --- sitemap.xml
+      const sitemap = await (await request.get("/sitemap.xml")).text();
+      for (const slug of ["panduan-gamis", "tanpa-og"]) expect(sitemap).toMatch(new RegExp(`<loc>[^<]*/blog/${slug}</loc>\\s*<lastmod>\\d{4}-`));
+      expect(sitemap).toMatch(/<loc>[^<]*\/blog<\/loc>\s*<lastmod>/);
+      for (const slug of ["draf-seo", "jadwal-seo", "hapus-seo"]) expect(sitemap).not.toContain(slug);
+
+      // --- llms.txt
+      const llms = await (await request.get("/llms.txt")).text();
+      expect(llms).toContain("## Blog");
+      expect(llms).toMatch(/- \[Panduan Gamis Syar'i\]\([^)]*\/blog\/panduan-gamis\): Ringkasan Panduan Gamis Syar'i/);
+      expect(llms).toContain("/blog/tanpa-og): Ringkasan tanpa OG.");
+      for (const hidden of ["Draf SEO", "Jadwal SEO", "Hapus SEO"]) expect(llms).not.toContain(hidden);
+
+      // --- RSS: right type, well-formed (escaped title), live posts only, newest first
+      const rss = await request.get("/blog/rss.xml");
+      expect(rss.status()).toBe(200);
+      expect(rss.headers()["content-type"]).toContain("application/rss+xml");
+      const xml = await rss.text();
+      await page.goto("/");
+      const parsed = await page.evaluate((text) => {
+        const doc = new DOMParser().parseFromString(text, "application/xml");
+        return {
+          error: doc.querySelector("parsererror") !== null,
+          titles: [...doc.querySelectorAll("item > title")].map((node) => node.textContent),
+          links: [...doc.querySelectorAll("item > link")].map((node) => node.textContent ?? ""),
+          self: doc.querySelector("channel > link")?.textContent,
+        };
+      }, xml);
+      expect(parsed.error).toBe(false);
+      expect(parsed.titles).toEqual(["Panduan Gamis Syar'i", "Tanpa OG & <Tag>"]);
+      expect(parsed.links.every((link) => /\/blog\/(panduan-gamis|tanpa-og)$/.test(link))).toBe(true);
+      expect(xml).toContain("<pubDate>");
+      for (const hidden of ["Draf SEO", "Jadwal SEO", "Hapus SEO"]) expect(xml).not.toContain(hidden);
+    });
+
     test("a cover or body image from another deploy's key prefix is not rendered", async ({ page }) => {
       await clearBlog();
       const foreign = `dev/content/blog/0b6f6a2e-4c1d-4a8e-9f2b-1c3d5e7f9a0b/5d2c8e4a-7b6f-4e1a-8c3d-9f0a1b2c3d4e`;

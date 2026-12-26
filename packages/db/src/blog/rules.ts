@@ -25,6 +25,30 @@ export function isValidBlogSlug(slug: string): boolean {
   return slug.length >= BLOG_SLUG_MIN_LENGTH && slug.length <= BLOG_SLUG_MAX_LENGTH && BLOG_SLUG_REGEX.test(slug);
 }
 
+export const BLOG_SITE_NAME = "Ammari";
+
+/** A trailing "| Ammari" (the pipe form the site template adds), in any spacing or case. */
+const TRAILING_SITE_NAME = /\s*[|\uFF5C]\s*ammari\s*$/i;
+
+/** A title with every trailing "| Ammari" removed, because the page title template appends one
+ * itself (a seo_title typed as "Gamis Syar'i | Ammari" would otherwise render "... | Ammari | Ammari"). */
+export function stripSiteNameSuffix(title: string): string {
+  let result = title.trim();
+  for (let guard = 0; guard < 10 && TRAILING_SITE_NAME.test(result); guard += 1) result = result.replace(TRAILING_SITE_NAME, "").trim();
+  return result;
+}
+
+/** The title a post carries into <title>/og:title: the SEO title, else the post title, with the
+ * site suffix stripped. A SEO title that is nothing but the suffix falls back to the post title. */
+export function blogDisplayTitle(seoTitle: string | null | undefined, title: string): string {
+  return stripSiteNameSuffix(seoTitle ?? "") || stripSiteNameSuffix(title) || title.trim();
+}
+
+/** The final <title>, as Google shows it: the display title plus the site template's " | Ammari". */
+export function blogPageTitle(seoTitle: string | null | undefined, title: string): string {
+  return `${blogDisplayTitle(seoTitle, title)} | ${BLOG_SITE_NAME}`;
+}
+
 /** A published post is visible from its `published_at` on; a later one is "scheduled". Every
  * storefront reader applies this at request time, on rows cached with future dates included, so a
  * scheduled post appears without a job, a revalidation or a deploy (plan §6.2). The boundary is

@@ -87,6 +87,49 @@ export async function listBlogPosts(now: Date = new Date(), db: Database = defau
     });
 }
 
+export interface BlogOgRegenerationResult {
+  /** Posts with a cover that were looked at. */
+  checked: number;
+  /** Posts whose OG JPEG was written (and whose og_image_key now points at it). */
+  regenerated: number;
+  /** Posts whose JPEG could not be generated (cover files missing in storage, say); logged. */
+  failed: number;
+  /** Slugs of PUBLISHED posts whose key changed, for the storefront revalidation. */
+  changedPublishedSlugs: string[];
+}
+
+/** One-off ("Buat ulang gambar pratinjau"): rewrites the 1200x630 OG JPEG of every non-deleted post that
+ * has a cover and points og_image_key at it. For posts saved before the JPEG existed or whose
+ * generation failed. The key is derived from the cover key, so rewriting is idempotent. The UPDATE
+ * is conditional on the cover still being the one used (a concurrent cover change wins) and leaves
+ * the revision alone, so an open editor is not made stale. Sequential: each one is an image resize. */
+export async function regenerateBlogOgImages(db: Database = defaultDb): Promise<BlogOgRegenerationResult> {
+  const rows = await db
+    .select({ id: blogPosts.id, slug: blogPosts.slug, status: blogPosts.status, coverImage: blogPosts.coverImage, ogImageKey: blogPosts.ogImageKey })
+    .from(blogPosts)
+    .where(isNull(blogPosts.deletedAt));
+  const result: BlogOgRegenerationResult = { checked: 0, regenerated: 0, failed: 0, changedPublishedSlugs: [] };
+  for (const row of rows) {
+    const cover = parseBlogCoverImage(row.coverImage);
+    if (!cover) continue;
+    result.checked += 1;
+    const ogImageKey = await generateHeroOgImage(cover.storageKey);
+    if (!ogImageKey) {
+      result.failed += 1;
+      continue;
+    }
+    result.regenerated += 1;
+    if (ogImageKey === row.ogImageKey) continue;
+    const updated = await db
+      .update(blogPosts)
+      .set({ ogImageKey })
+      .where(and(eq(blogPosts.id, row.id), isNull(blogPosts.deletedAt), sql`${blogPosts.coverImage}->>'storageKey' = ${cover.storageKey}`))
+      .returning({ id: blogPosts.id });
+    if (updated.length > 0 && row.status === "published") result.changedPublishedSlugs.push(row.slug);
+  }
+  return result;
+}
+
 /** A post that exists and is not soft-deleted (the "Pratinjau" link is only minted for one). */
 export async function blogPostExists(id: string, db: Database = defaultDb): Promise<boolean> {
   const [row] = await db.select({ id: blogPosts.id }).from(blogPosts).where(and(eq(blogPosts.id, id), isNull(blogPosts.deletedAt))).limit(1);

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { BLOG_SLUG_MAX_LENGTH, isBlogPostLive, isValidBlogSlug, parseBlogCoverImage } from "../src/blog/rules";
+import { BLOG_SLUG_MAX_LENGTH, blogDisplayTitle, blogPageTitle, isBlogPostLive, isValidBlogSlug, parseBlogCoverImage, stripSiteNameSuffix } from "../src/blog/rules";
 
 describe("isValidBlogSlug", () => {
   test("accepts lowercase words joined by single hyphens, 3-80 characters", () => {
@@ -75,5 +75,30 @@ describe("parseBlogCoverImage", () => {
 
   test("drops unknown keys", () => {
     expect(parseBlogCoverImage({ ...base, src: "https://evil.example/x.png" })).toEqual(base);
+  });
+});
+
+describe("site name suffix", () => {
+  test("strips a trailing | Ammari in any spacing or case, repeated too", () => {
+    for (const title of ["Gamis Syar'i | Ammari", "Gamis Syar'i|Ammari", "Gamis Syar'i  |  AMMARI  ", "Gamis Syar'i | ammari | Ammari", "Gamis Syar'i \uFF5C Ammari"]) {
+      expect(stripSiteNameSuffix(title)).toBe("Gamis Syar'i");
+    }
+  });
+
+  test("leaves Ammari inside the title and non-pipe separators alone", () => {
+    expect(stripSiteNameSuffix("Catatan Ammari untuk Ibu")).toBe("Catatan Ammari untuk Ibu");
+    expect(stripSiteNameSuffix("Gamis - Ammari")).toBe("Gamis - Ammari");
+    expect(stripSiteNameSuffix("Ammari | Gamis")).toBe("Ammari | Gamis");
+  });
+
+  test("the page title never doubles the suffix", () => {
+    expect(blogPageTitle("Gamis Syar'i | Ammari", "Judul")).toBe("Gamis Syar'i | Ammari");
+    expect(blogPageTitle(null, "Judul | ammari")).toBe("Judul | Ammari");
+    expect(blogPageTitle(null, "Judul")).toBe("Judul | Ammari");
+  });
+
+  test("a SEO title that is only the suffix falls back to the post title", () => {
+    expect(blogDisplayTitle("| Ammari", "Judul Artikel")).toBe("Judul Artikel");
+    expect(blogDisplayTitle("", "Judul Artikel")).toBe("Judul Artikel");
   });
 });

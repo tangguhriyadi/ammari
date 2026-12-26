@@ -1,5 +1,6 @@
 import type { MetadataRoute } from "next";
 import { getStorefrontSitemapData } from "@ammari/db/storefront";
+import { getLiveBlogIndexOrEmpty } from "@/lib/content/blog-data";
 import { buildSitemap } from "@/lib/seo/sitemap";
 import { siteOrigin } from "@/lib/site-origin";
 
@@ -10,5 +11,8 @@ import { siteOrigin } from "@/lib/site-origin";
 export const dynamic = "force-dynamic";
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  return buildSitemap(siteOrigin(), await getStorefrontSitemapData());
+  // Live posts only: the index is filtered by publish time per request, so a scheduled post joins
+  // the sitemap on its own once it is due and a draft or deleted one is never in it.
+  const [data, blogPosts] = await Promise.all([getStorefrontSitemapData(), getLiveBlogIndexOrEmpty()]);
+  return buildSitemap(siteOrigin(), data, blogPosts);
 }

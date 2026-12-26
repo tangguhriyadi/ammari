@@ -134,6 +134,11 @@ test.describe("Konten > Blog", () => {
     await page.getByText("SEO (opsional)").click();
     await page.locator("#blog-seo-title").fill("Panduan gamis untuk busui");
     await expect(page.getByTestId("google-preview")).toContainText("Panduan gamis untuk busui | Ammari");
+    // A SEO title typed with its own suffix never shows it twice.
+    await page.locator("#blog-seo-title").fill("Panduan gamis untuk busui | Ammari");
+    await expect(page.getByTestId("google-preview")).toContainText("Panduan gamis untuk busui | Ammari");
+    await expect(page.getByTestId("google-preview")).not.toContainText("| Ammari | Ammari");
+    await page.locator("#blog-seo-title").fill("Panduan gamis untuk busui");
     // Body: an h3 before any h2 and the origin city both warn (never block).
     const body = page.getByTestId("blog-body-editor").locator('[contenteditable="true"]');
     // Caret at the end of the existing paragraph, then a new line. page.keyboard, not

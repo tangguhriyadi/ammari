@@ -5,6 +5,7 @@ import { requirePermission } from "@/lib/auth/require-permission";
 import { listBlogPosts, sweepBlogImageDeletions } from "@/lib/content/blog";
 import type { BlogDisplayStatus } from "@/lib/content/blog-schemas";
 import { rootCrumbs } from "@/lib/nav/breadcrumb";
+import { RegenerateOgButton } from "./_components/regenerate-og-button";
 import { BlogStatusBadge } from "./_components/blog-status-badge";
 
 // Konten > Blog (docs/plans/blog.md §5.1): every post with its status, publish date (WIB) and
@@ -37,9 +38,12 @@ export default async function BlogListPage({ searchParams }: { searchParams: Pro
         title="Blog"
         description="Artikel Catatan Ammari di toko online: tulis, jadwalkan, dan terbitkan."
         actions={
-          <Link href="/content/blog/new">
-            <Button>Tulis artikel</Button>
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            {all.length > 0 && <RegenerateOgButton />}
+            <Link href="/content/blog/new">
+              <Button>Tulis artikel</Button>
+            </Link>
+          </div>
         }
       />
       <div className="flex flex-col gap-3">

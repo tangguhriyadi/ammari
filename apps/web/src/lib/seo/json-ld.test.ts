@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { buildBreadcrumbJsonLd, buildHomeVideoObjectsJsonLd, buildOrganizationJsonLd, buildProductJsonLd, buildVideoObjectJsonLd, buildWebSiteJsonLd, isoDuration, serializeJsonLd, type ProductJsonLdInput } from "./json-ld";
+import { buildBlogJsonLd, buildBlogPostingJsonLd, buildBreadcrumbJsonLd, buildHomeVideoObjectsJsonLd, buildOrganizationJsonLd, buildProductJsonLd, buildVideoObjectJsonLd, buildWebSiteJsonLd, isoDuration, serializeJsonLd, type ProductJsonLdInput } from "./json-ld";
 
 const ORIGIN = "https://ammari.id";
 
@@ -336,3 +336,44 @@ describe("buildHomeVideoObjectsJsonLd (homepage Video section)", () => {
     ]);
   });
 });
+
+describe("buildBlogPostingJsonLd", () => {
+  const input = {
+    origin: ORIGIN,
+    slug: "tips-gamis",
+    headline: "Tips memilih gamis",
+    description: "Ringkasan.",
+    image: "https://img.ammari.id/content/blog/p/i/og.jpg",
+    datePublished: new Date("2026-12-20T03:00:00.000Z"),
+    dateModified: new Date("2026-12-22T03:00:00.000Z"),
+  };
+
+  test("carries the headline, the OG image, both dates and an Organization author and publisher with a logo", () => {
+    expect(buildBlogPostingJsonLd(input)).toMatchObject({
+      "@type": "BlogPosting",
+      headline: "Tips memilih gamis",
+      description: "Ringkasan.",
+      image: ["https://img.ammari.id/content/blog/p/i/og.jpg"],
+      datePublished: "2026-12-20T03:00:00.000Z",
+      dateModified: "2026-12-22T03:00:00.000Z",
+      author: { "@type": "Organization", "@id": `${ORIGIN}/#organization`, name: "Ammari" },
+      publisher: { "@type": "Organization", name: "Ammari", logo: { "@type": "ImageObject", url: `${ORIGIN}/logos/ammari-mark-512.png` } },
+      mainEntityOfPage: { "@type": "WebPage", "@id": `${ORIGIN}/blog/tips-gamis` },
+      isPartOf: { "@id": `${ORIGIN}/blog#blog` },
+    });
+  });
+
+  test("a headline over 110 characters is cut with an ellipsis", () => {
+    const ld = buildBlogPostingJsonLd({ ...input, headline: "x".repeat(130) }) as { headline: string };
+    expect(ld.headline).toHaveLength(110);
+    expect(ld.headline.endsWith("…")).toBe(true);
+  });
+});
+
+describe("buildBlogJsonLd", () => {
+  test("a Blog with the shown posts as stubs", () => {
+    const ld = buildBlogJsonLd({ origin: ORIGIN, description: "d", posts: [{ slug: "a-b-c", title: "Judul", datePublished: new Date("2026-12-20T03:00:00.000Z") }] });
+    expect(ld).toMatchObject({ "@type": "Blog", "@id": `${ORIGIN}/blog#blog`, blogPost: [{ "@type": "BlogPosting", url: `${ORIGIN}/blog/a-b-c`, headline: "Judul" }] });
+  });
+});
+
