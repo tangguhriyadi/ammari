@@ -64,6 +64,15 @@ const nextConfig: NextConfig = {
           { key: "Cache-Control", value: "no-store, no-cache, must-revalidate" },
         ],
       },
+      // A blog post's signed preview (docs/plans/blog.md §7.4): same posture as /preview/home. The
+      // post id is in the path, the token in the query: never cached, never indexed.
+      {
+        source: "/preview/blog/:id",
+        headers: [
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+          { key: "Cache-Control", value: "no-store, no-cache, must-revalidate" },
+        ],
+      },
       // The "Masuk ke akun" confirm page carries a one-time login token in its URL
       // (docs/plans/cart-checkout.md §9.3, session 14): never indexed or cached, and the URL never
       // sent to another site. `same-origin`, not `no-referrer`: under `no-referrer` browsers send

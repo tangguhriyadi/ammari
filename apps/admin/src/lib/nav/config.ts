@@ -13,6 +13,7 @@ import {
   LayoutDashboard,
   ListTree,
   Megaphone,
+  Newspaper,
   Package,
   PackageCheck,
   Plug,
@@ -222,6 +223,16 @@ export const NAV_ITEMS: readonly NavItem[] = [
     label: "Halaman Info",
     href: "/content/pages",
     icon: FileText,
+    group: "Konten",
+    permissionKeys: ["content.manage"],
+    mobilePrimary: false,
+  },
+  {
+    // Blog "Catatan Ammari" (docs/plans/blog.md §5): articles with their own status and publish
+    // date. Same content.manage gate as every other Konten item (owner answer 7).
+    label: "Blog",
+    href: "/content/blog",
+    icon: Newspaper,
     group: "Konten",
     permissionKeys: ["content.manage"],
     mobilePrimary: false,

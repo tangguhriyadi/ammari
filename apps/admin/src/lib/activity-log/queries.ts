@@ -18,6 +18,7 @@ import {
   goodsReceipts,
   importBatches,
   infoPages,
+  blogPosts,
   journalEntries,
   orders,
   productImages,
@@ -167,6 +168,7 @@ export async function resolveSearchTargets(db: Database, q: string, cap: number 
     db.select({ entityType: typed("cost_component"), id: asText(costComponents, costComponents.id) }).from(costComponents).where(ilike(costComponents.name, pattern)),
     db.select({ entityType: typed("size_chart"), id: asText(sizeCharts, sizeCharts.id) }).from(sizeCharts).where(ilike(sizeCharts.name, pattern)),
     db.select({ entityType: typed("info_page"), id: asText(infoPages, infoPages.id) }).from(infoPages).where(or(ilike(infoPages.title, pattern), ilike(infoPages.slug, pattern))),
+    db.select({ entityType: typed("blog_post"), id: asText(blogPosts, blogPosts.id) }).from(blogPosts).where(or(ilike(blogPosts.title, pattern), ilike(blogPosts.slug, pattern))),
     db.select({ entityType: typed("import_batch"), id: asText(importBatches, importBatches.id) }).from(importBatches).where(ilike(importBatches.filename, pattern)),
     db.select({ entityType: typed("customer"), id: asText(customers, customers.id) }).from(customers).where(or(ilike(customers.name, pattern), ilike(customers.email, pattern), ilike(customers.phone, pattern))),
     db.select({ entityType: typed("voucher"), id: asText(vouchers, vouchers.id) }).from(vouchers).where(inArray(vouchers.customerId, matchedCustomerIds)),
@@ -573,6 +575,11 @@ const LOOKUPS: Record<string, Lookup> = {
   info_page: async (db, ids) => {
     const rows = await db.select({ id: infoPages.id, slug: infoPages.slug, title: infoPages.title }).from(infoPages).where(inArray(infoPages.id, uuids(ids)));
     return byId(rows, (row) => ({ label: row.title, href: `/content/pages/${encodeURIComponent(row.slug)}` }));
+  },
+  // A soft-deleted post still resolves (its title, no link): the log keeps describing it.
+  blog_post: async (db, ids) => {
+    const rows = await db.select({ id: blogPosts.id, title: blogPosts.title, deletedAt: blogPosts.deletedAt }).from(blogPosts).where(inArray(blogPosts.id, uuids(ids)));
+    return byId(rows, (row) => ({ label: row.title, href: row.deletedAt ? null : `/content/blog/${row.id}` }));
   },
   storefront_homepage_section: async (db, ids) => {
     const rows = await db.select({ id: storefrontHomepageSections.id, key: storefrontHomepageSections.key }).from(storefrontHomepageSections).where(inArray(storefrontHomepageSections.id, uuids(ids)));

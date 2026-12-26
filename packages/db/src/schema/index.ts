@@ -18,3 +18,4 @@ export * from "./record-attachments";
 export * from "./midtrans-payouts";
 export * from "./media";
 export * from "./analytics";
+export * from "./blog";

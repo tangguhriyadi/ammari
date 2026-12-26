@@ -1,8 +1,9 @@
 # Plan: Visitor analytics (Pengunjung)
 
 Status (2026-12-22): **Approved.** Owner answers to the open questions are recorded in §12 and
-written into the sections below. **S1 to S4 built and committed; S5 built** (not yet committed). S6 is
-not started.
+written into the sections below. **S1 to S5 built and committed; S6 (docs, `scheduleOrderAttribution`
+unit test) built**, not yet committed. **Collection went live in prod on 2026-12-23 at 06:25 WIB**
+(`ANALYTICS_ENABLED=true`); see the go-live record after the S6 notes.
 
 Owner decisions: first-party only (no GA, no third-party script or service), and the dashboard
 shows visitors and page views, traffic sources, the sales funnel, and device and city.
@@ -104,6 +105,50 @@ S2 notes (where the build differs from or adds to the text below):
 - Collection must not start before S4's hourly cron exists: until then yesterday's salt is deleted
   only by the first request of the next day (security review).
 
+S4 notes (where the build differs from or adds to the text below):
+- No migration. Attribution lives in `apps/web/src/lib/analytics/`:
+  - `attribution.ts`: `recordOrderAttribution(deps, orderId, { headers, at })`, with a result of
+    `recorded`, `off`, `opted_out`, `bot`, `no_address`, `salt_failed` or `failed`. It reuses the
+    ingest's `optedOut` (now exported) and bot check, the same visitor-key derivation, and the same salt
+    store.
+  - `attribute-order.ts`: `scheduleOrderAttribution(orderId)`, called by `placeOrderAction` right after
+    `placeOrder` succeeds. It copies the request headers and the placing time before the response,
+    schedules the insert in `after()`, and never throws (a failure only logs), so it cannot fail or
+    delay the order.
+- The salt day is the Jakarta day of the placing instant (`at`), not of when the task runs. If that
+  day's salt is already gone the attribution is skipped, never keyed under another day's salt.
+- The insert reads `day` and `placed_at` from the order row itself (`orders.created_at`), so they always
+  agree with the order. `ON CONFLICT (order_id) DO NOTHING` keeps the first row on a repeat submit.
+- Skipped (no row) for analytics off, a bad `DEPLOY_ENV`, GPC/DNT/prefetch, a bot UA or a verified-bot
+  header, and, in production only, a missing `CF-Connecting-IP`. Logs are hourly-throttled per kind and
+  carry only `errorLogFields`.
+- Rollup: `packages/commerce/src/analytics/rollup.ts`.
+  - `rollupDay(db, day)` rebuilds one Jakarta day in one transaction: delete that day's `analytics_daily*`
+    rows, then one `INSERT ... SELECT` with data-modifying CTEs, so a re-run replaces and never adds.
+  - `runAnalyticsRollup` runs today minus 3 days through yesterday (a payment can land a day later), then
+    deletes salts of finished days as the backstop to the ingest. Today is never rolled up. A failing day
+    is logged and reported while the others still run.
+  - Days in the future, malformed, or older than 88 days throw `RollupDayError` (raw events go at 90).
+  - Bounds: top 500 pages (rest summed as `/(lainnya)`), top 50 campaigns a day (rest `(lainnya)`),
+    products by inner join.
+  - A purchase is a paid-like order (`paid`, `refunded`, `partially_refunded`, `chargeback`, with
+    `paid_at`) placed that day. It joins the visitor's latest session that began before the order. An
+    order with no such session still counts in the day's purchases and revenue but in no source row and
+    not in `funnel_purchase`.
+- Route: `POST /api/internal/analytics/rollup` (`apps/web/src/app/api/internal/analytics/rollup/route.ts`),
+  bearer-authorized like the other cron routes, under the shared advisory lock (`CRON_JOBS` gained
+  `analyticsRollup`). 200 with the days done, 200 `{skipped:"running"}` if another cron job holds the
+  lock, 500 when any day failed. It is not behind `ANALYTICS_ENABLED`: with collection off it writes empty
+  days.
+- `deploy/cron/cron.sh` and `deploy-prod/cron/cron.sh`: one call an hour (first about 30 s after start,
+  240 s max time). A failed or skipped call retries on the next 5-minute tick, and 3 failures in a row log
+  an `ALERT` line on every further one.
+- Tests: `attribution.test.ts` (DB: the same key as the beacon, the placing Jakarta day, repeat call,
+  every skip reason), `rollup.test.ts` (DB: idempotent re-run, 30-minute sessions, midnight split, source
+  from the first page view, link-in-bio flag, purchase on the placing day, the 88-day guard),
+  `route.test.ts` (auth, skipped, failed) and, added in S6, `attribute-order.test.ts` (the scheduling
+  wrapper: runs in `after()` not inline, copies the headers and time, never throws).
+
 S5 notes (where the build differs from or adds to the text below):
 - Page `apps/admin/src/app/(shell)/visitors/`, loaders and pure helpers in `apps/admin/src/lib/visitors/`
   (`range.ts`, `metrics.ts`, `queries.ts`, `access.ts`). `analytics.view` is checked in the page and again
@@ -121,6 +166,26 @@ S5 notes (where the build differs from or adds to the text below):
 - The opt-out buttons use `MAIN_SITE_URL` (so dev points at the dev site, prod at ammari.id).
 - e2e `visitors.spec.ts`: seeded rollups for yesterday and the day before (global-setup), empty custom range
   and "Hari ini", both layouts, plus a role without `analytics.view`.
+
+S6 notes (docs only, plus one unit test):
+- Cloudflare: a "Visitor analytics: location headers" section in `deploy-prod/cloudflare/README.md` and
+  `deploy/cloudflare/README.md`. Settings now enabled: "Add visitor location headers" is **ON for both
+  `ammari.my.id` (dev) and `ammari.id` (prod)**. The verified-bot rule (`x-ammari-verified-bot`) is **not
+  set**, so bots are filtered by the UA list alone; §3.4 item 2 stays optional.
+- `docs/SPEC.md`: new §5.5 (tables, privacy design, retention, rollup), `analytics.view` in the §9
+  permission list and role notes.
+- `ANALYTICS_ENABLED` documented in `deploy/env/web.env.example` (`false`; dev may opt in) and
+  `deploy-prod/env/web.env.example` (`true`, live).
+- The staff opt-out is documented in SPEC §5.5: `?ammari_optout=1` sets the device flag, `=0` clears it,
+  and the parameter is removed from the URL.
+- S4 leftovers closed: the S4 notes above, and `attribute-order.test.ts` for `scheduleOrderAttribution`.
+
+Go-live record:
+- **2026-12-23 06:25 WIB: collection went live in prod** (`ANALYTICS_ENABLED=true`), after S4's hourly
+  cron was deployed (§10). Admin's Pengunjung page shows data from that time on.
+- **`pg-backup.sh` with the `analytics_salts` data exclusion is installed on the prod VPS** (owner
+  answer 9). The script lives outside the routine rsync, so a later change to it must be installed by hand
+  again.
 
 ## 1. Scope and non-goals
 
@@ -416,10 +481,10 @@ Each session ends with `/code-review` and stops for the owner to commit.
 | --- | --- | --- | --- |
 | **S1** ✅ | Migration 0083 + schema, permission + admin label, migration test, retention rules + test, backup exclusion | database, typescript | Opus |
 | **S2** ✅ | Pure lib (source, link-in-bio flag, UA, bots, schema, key, bucket) by TDD; `/api/a` + salt + `after()` insert; route tests; p95 | security, typescript, silent-failure-hunter | Opus |
-| **S3** | Beacon + `track()`, staff opt-out flag handling, hooks in PDP/cart/checkout, `/links` `utm_medium=linkinbio`, layout gating, bundle size, Lighthouse, web e2e | react, typescript | Sonnet |
-| **S4** | Purchase attribution in `placeOrderAction`; rollup + internal route + `CRON_JOBS` + `cron.sh`; rollup tests | database, silent-failure-hunter, security | Opus |
-| **S5** | Admin `/visitors` + opt-out button; admin e2e at both viewports | react, typescript, database | Sonnet |
-| **S6** | Docs: Cloudflare README, SPEC.md (tables, permission, retention), `ANALYTICS_ENABLED` in `web.env.example` | none | Sonnet |
+| **S3** ✅ | Beacon + `track()`, staff opt-out flag handling, hooks in PDP/cart/checkout, `/links` `utm_medium=linkinbio`, layout gating, bundle size, Lighthouse, web e2e | react, typescript | Sonnet |
+| **S4** ✅ | Purchase attribution in `placeOrderAction`; rollup + internal route + `CRON_JOBS` + `cron.sh`; rollup tests | database, silent-failure-hunter, security | Opus |
+| **S5** ✅ | Admin `/visitors` + opt-out button; admin e2e at both viewports | react, typescript, database | Sonnet |
+| **S6** ✅ | Docs: Cloudflare README, SPEC.md (tables, permission, retention), `ANALYTICS_ENABLED` in `web.env.example` | none | Sonnet |
 
 Go-live (owner answer 10): paste the privacy paragraph, then set `ANALYTICS_ENABLED=true` on prod
 **right after S4 deploys**. Admin's page (S5) shows the data collected from then on. Cloudflare

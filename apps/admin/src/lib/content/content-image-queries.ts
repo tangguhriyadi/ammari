@@ -6,7 +6,7 @@ import { buildHeroOgImageKey } from "@ammari/db/storefront-settings";
 import { buildImageObjectKey } from "@/lib/products/image-keys";
 import { IMAGE_SIZES, RETINA_IMAGE_SIZES, logUploadTiming, processUploadedImage, type ContentImageSize } from "@/lib/products/image-processing";
 import { ActionError } from "@/lib/errors";
-import { buildContentImageStorageKey } from "./content-image-keys";
+import { buildBlogImageStorageKey, buildContentImageStorageKey } from "./content-image-keys";
 
 // ---------- Content image upload (docs/plans/storefront-cms.md, session 5) ----------
 //
@@ -35,13 +35,23 @@ export const MIN_CONTENT_IMAGE_DESKTOP_HEIGHT = 600;
 export const MIN_CONTENT_IMAGE_MOBILE_WIDTH = 750;
 export const MIN_CONTENT_IMAGE_MOBILE_HEIGHT = 1000;
 
-function assertMinDimensions(variant: ContentImageVariant, width: number, height: number): void {
-  const isMobile = variant === "mobile";
-  const minWidth = isMobile ? MIN_CONTENT_IMAGE_MOBILE_WIDTH : MIN_CONTENT_IMAGE_DESKTOP_WIDTH;
-  const minHeight = isMobile ? MIN_CONTENT_IMAGE_MOBILE_HEIGHT : MIN_CONTENT_IMAGE_DESKTOP_HEIGHT;
-  if (width < minWidth || height < minHeight) {
+export interface MinImageDimensions {
+  width: number;
+  height: number;
+  /** Named in the "too small" message: "untuk <label>". */
+  label: string;
+}
+
+function minDimensionsFor(variant: ContentImageVariant): MinImageDimensions {
+  return variant === "mobile"
+    ? { width: MIN_CONTENT_IMAGE_MOBILE_WIDTH, height: MIN_CONTENT_IMAGE_MOBILE_HEIGHT, label: "crop mobile" }
+    : { width: MIN_CONTENT_IMAGE_DESKTOP_WIDTH, height: MIN_CONTENT_IMAGE_DESKTOP_HEIGHT, label: "gambar ini" };
+}
+
+function assertMinDimensions(min: MinImageDimensions, width: number, height: number): void {
+  if (width < min.width || height < min.height) {
     throw new ActionError(
-      `Gambar terlalu kecil untuk ${isMobile ? "crop mobile" : "gambar ini"}, minimal ${minWidth}x${minHeight} piksel ` +
+      `Gambar terlalu kecil untuk ${min.label}, minimal ${min.width}x${min.height} piksel ` +
         `(gambar yang diunggah berukuran ${width}x${height} piksel).`,
     );
   }
@@ -81,18 +91,53 @@ export async function uploadContentImage(input: {
   variant: ContentImageVariant;
   fileBuffer: Buffer;
 }): Promise<UploadedContentImage> {
+  return uploadImageObjects({
+    fileBuffer: input.fileBuffer,
+    minDimensions: minDimensionsFor(input.variant),
+    timingLabel: `content image (${input.sectionKey}/${input.variant})`,
+    buildStorageKey: (imageId) => buildContentImageStorageKey({ keyPrefix: getStorageKeyPrefix(), sectionKey: input.sectionKey, imageId }),
+  });
+}
+
+/** Minimum size of an image inside a blog article's body (docs/plans/blog.md §4.2): it renders
+ * at the text column's width (about 720px), so 600px wide is the smallest that does not look
+ * soft. Lower than a cover, which runs full width. */
+export const MIN_BLOG_INLINE_IMAGE_WIDTH = 600;
+export const MIN_BLOG_INLINE_IMAGE_HEIGHT = 300;
+
+/** A blog post's cover (the content minimums, desktop or mobile crop) or an inline body image,
+ * stored under `content/blog/<postId>/<imageId>`. The caller checks the post exists first. */
+export async function uploadBlogImage(input: {
+  postId: string;
+  kind: "cover" | "inline";
+  variant: ContentImageVariant;
+  fileBuffer: Buffer;
+}): Promise<UploadedContentImage> {
+  const minDimensions =
+    input.kind === "inline"
+      ? { width: MIN_BLOG_INLINE_IMAGE_WIDTH, height: MIN_BLOG_INLINE_IMAGE_HEIGHT, label: "foto di isi artikel" }
+      : minDimensionsFor(input.variant);
+  return uploadImageObjects({
+    fileBuffer: input.fileBuffer,
+    minDimensions,
+    timingLabel: `blog image (${input.kind}/${input.variant})`,
+    buildStorageKey: (imageId) => buildBlogImageStorageKey({ keyPrefix: getStorageKeyPrefix(), postId: input.postId, imageId }),
+  });
+}
+
+async function uploadImageObjects(input: {
+  fileBuffer: Buffer;
+  minDimensions: MinImageDimensions;
+  timingLabel: string;
+  buildStorageKey: (imageId: string) => string;
+}): Promise<UploadedContentImage> {
   const sharpStarted = performance.now();
   const processed = await processUploadedImage(input.fileBuffer, { includeRetina: true });
   const sharpMs = performance.now() - sharpStarted;
-  assertMinDimensions(input.variant, processed.width, processed.height);
+  assertMinDimensions(input.minDimensions, processed.width, processed.height);
 
   const storage = getStorageClient();
-  const imageId = randomUUID();
-  const storageKey = buildContentImageStorageKey({
-    keyPrefix: getStorageKeyPrefix(),
-    sectionKey: input.sectionKey,
-    imageId,
-  });
+  const storageKey = input.buildStorageKey(randomUUID());
 
   const buffers: [ContentImageSize, Buffer][] = [
     ...IMAGE_SIZES.map((size): [ContentImageSize, Buffer] => [size, processed.sizes[size]]),
@@ -112,7 +157,7 @@ export async function uploadContentImage(input: {
     await deleteContentImageObjects(storageKey, putSizes);
     throw new ActionError("Gagal mengunggah gambar ke penyimpanan. Coba lagi.");
   }
-  logUploadTiming(`content image (${input.sectionKey}/${input.variant})`, {
+  logUploadTiming(input.timingLabel, {
     sharpMs,
     s3Ms: performance.now() - s3Started,
     inputBytes: input.fileBuffer.length,

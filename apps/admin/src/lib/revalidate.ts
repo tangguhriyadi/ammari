@@ -122,6 +122,28 @@ export function revalidateStorefrontLayout(): Promise<RevalidateOutcome> {
   return postRevalidate({ layouts: ["/"], tags: [HOMEPAGE_CACHE_TAG] });
 }
 
+// MUST match apps/web's lib/content/blog-data.ts (docs/plans/blog.md §6.2, S4), hand-synced like
+// the tags above: `storefront:blog` covers the listing, the nav/footer flag, sitemap, llms.txt and
+// RSS; one `storefront:blog:post:<slug>` per post page. Unlike info pages (see the note at the end of
+// this file), the blog DOES stay on `unstable_cache`: apps/web's e2e/blog.spec.ts proves that this
+// exact call (same paths and tags, same secret-gated route) shows an edit, a publish and an
+// unpublish on the very next request, while the cached copy is demonstrably served before it.
+const BLOG_CACHE_TAG = "storefront:blog";
+function blogPostCacheTag(slug: string): string {
+  return `storefront:blog:post:${slug}`;
+}
+
+/** After any blog write that the storefront can see (a published post saved, published,
+ * unpublished, renamed or deleted): the shared blog tag and each named post's tag. Pass the old
+ * slug too after a rename, so the old URL stops serving the cached post. Never throws. */
+export function revalidateBlog(slugs: readonly string[]): Promise<RevalidateOutcome> {
+  const unique = [...new Set(slugs)].slice(0, 9);
+  return postRevalidate({
+    paths: ["/blog", ...unique.map((slug) => `/blog/${slug}`)],
+    tags: [BLOG_CACHE_TAG, ...unique.map(blogPostCacheTag)],
+  });
+}
+
 // Info pages (session 8) are NOT revalidated here, on purpose: they are `dynamic =
 // "force-dynamic"` with a plain, uncached `getPublishedInfoPage` call on apps/web. An earlier
 // version of this plan cached them with `unstable_cache`, matching the homepage's own pattern,

@@ -14,9 +14,11 @@ import { isCartEnabled } from "@/lib/cart-flag";
  * (requireConsentedSession). No search icon: there's no catalog/search page yet (Phase 3); the
  * cart icon is behind the cart flag (see below).
  *
- * Desktop (lg+) is wordmark left, account right, and an EMPTY center column: the center used to
- * hold a one-item "Navigasi utama" nav with a "Koleksi" link (to /#koleksi), removed on the
- * owner's request since a lone link read as a page title. The 3-column grid
+ * Desktop (lg+) is wordmark left, account right, and a center column that is EMPTY unless a blog
+ * post is live (`showBlog`): then it holds "KOLEKSI · BLOG" (owner answer 2, docs/plans/blog.md
+ * §6.1). The center used to hold a one-item nav with a lone "Koleksi" link, removed on the
+ * owner's request since a lone link read as a page title; with Blog beside it it no longer does.
+ * `showBlog` comes from the root layout (this component stays DB-free). The 3-column grid
  * (`1fr auto 1fr`) is kept as is: the mobile wordmark still needs the centered `auto` column,
  * and on desktop the two `1fr` columns keep the logo and account icon pinned to the edges at the
  * same positions as before. Mobile is unchanged (its menu, MobileNav, still links Koleksi).
@@ -27,12 +29,12 @@ import { isCartEnabled } from "@/lib/cart-flag";
  * env read, not a dynamic API, so ISR still applies. The count itself is never rendered here:
  * `CartLink` fetches it per page in the browser (an ISR-cached page must not carry one visitor's
  * cart). Flag off: no icon, no fetch, the header is exactly as before. */
-export function Header() {
+export function Header({ showBlog = false }: { showBlog?: boolean }) {
   return (
     <HeaderShell>
       <Container className="relative grid h-full grid-cols-[1fr_auto_1fr] items-center">
         <div className="flex items-center">
-          <MobileNav />
+          <MobileNav showBlog={showBlog} />
           <Link href="/" aria-label="Ammari, beranda" className="hidden lg:block">
             <Wordmark />
           </Link>
@@ -42,6 +44,17 @@ export function Header() {
           <Link href="/" aria-label="Ammari, beranda" className="lg:hidden">
             <Wordmark />
           </Link>
+          {showBlog && (
+            <nav aria-label="Navigasi utama" className="hidden items-center gap-3 text-[13px] font-normal tracking-[0.12em] text-ink uppercase lg:flex">
+              <Link href="/#koleksi" className="hover:text-ink-muted">
+                Koleksi
+              </Link>
+              <span aria-hidden="true">·</span>
+              <Link href="/blog" className="hover:text-ink-muted">
+                Blog
+              </Link>
+            </nav>
+          )}
         </div>
 
         <div className="flex items-center justify-end">

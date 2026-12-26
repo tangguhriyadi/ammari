@@ -64,6 +64,20 @@ describe("MobileNav", () => {
     expectClosingThenRemoved();
   });
 
+  test("Blog is linked right after Koleksi only when a post is live", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<MobileNav />);
+    await user.click(screen.getByRole("button", { name: "Buka menu" }));
+    expect(screen.queryByRole("link", { name: "Blog" })).toBeNull();
+    unmount();
+
+    render(<MobileNav showBlog />);
+    await user.click(screen.getByRole("button", { name: "Buka menu" }));
+    const links = [...screen.getByRole("navigation", { name: "Navigasi utama" }).querySelectorAll("a")];
+    expect(links.map((link) => link.textContent)).toEqual(["Koleksi", "Blog", "Akun", "Syarat & Ketentuan", "Kebijakan Privasi"]);
+    expect(screen.getByRole("link", { name: "Blog" })).toHaveAttribute("href", "/blog");
+  });
+
   test("Escape closes with the animation and returns focus to the toggle", async () => {
     render(<MobileNav />);
     const user = await openMenu();

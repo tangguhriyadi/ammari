@@ -1,4 +1,7 @@
 import sanitizeHtml from "sanitize-html";
+import { isAllowedBlogHref } from "./blog-href";
+
+export { isAllowedBlogHref };
 
 // docs/plans/storefront-cms.md ("Storefront description: rich-text editor + sanitization") —
 // the TipTap editor is configured to only ever PRODUCE these 7 shapes (Document/Paragraph/Text/
@@ -83,4 +86,170 @@ export function sanitizeStorefrontDescriptionHtml(html: string): string {
  * in apps/web's 5 info-page routes. */
 export function sanitizeInfoPageHtml(html: string): string {
   return sanitize(html, INFO_PAGE_ALLOWED_TAGS, MAX_INFO_PAGE_HTML_LENGTH);
+}
+
+// ---------- Blog posts (docs/plans/blog.md §4.1) ----------
+//
+// A third allowlist, wider than the info pages' and kept separate so neither of the other two
+// widens with it: h3 (articles nest a second heading level), links, and figures holding images.
+// Still no free-form attributes: only the ones listed below survive, each validated by value.
+//
+// Images carry NO `src`. The editor stores `data-key` (an object key under content/blog/<postId>/)
+// plus alt and dimensions, and apps/web builds `src`/`srcset` from the key at render time, so a
+// body can never point at a third-party URL, a tracking pixel or an arbitrary path in our bucket.
+// An image without a valid key, a non-empty alt, and positive integer width and height is
+// dropped whole; a figure left without an image is dropped with its caption.
+//
+// Links keep only `href`, and only https:, mailto: or a site-relative path. `rel`/`target` are
+// never taken from input; the renderer sets them. A link with any other href is unwrapped (its
+// text stays).
+//
+// Structure (a figure holding exactly one image and an optional caption, a caption of plain text)
+// is the editor's job, not checked here: it is a layout property, not a security one, and every
+// tag and attribute that can appear is already one of the allowed ones.
+
+const BLOG_POST_ALLOWED_TAGS = [...INFO_PAGE_ALLOWED_TAGS, "h3", "a", "figure", "img", "figcaption"];
+
+/** Generous for a ~900-word article with a dozen figures; same bound as an info page. */
+export const MAX_BLOG_POST_HTML_LENGTH = 200_000;
+
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+/** An inline image's storage key prefix (no size or extension): an optional environment prefix
+ * (S3_KEY_PREFIX, e.g. "dev/"), then content/blog/<postId>/<imageId>. */
+export const BLOG_IMAGE_KEY_PATTERN = `^(?:[a-z0-9_-]+/)*content/blog/${UUID}/${UUID}$`;
+const BLOG_IMAGE_KEY_REGEX = new RegExp(BLOG_IMAGE_KEY_PATTERN);
+const DIMENSION_REGEX = /^[1-9]\d{0,4}$/;
+const SIZES_REGEX = /^[1-9]\d{0,4}(?:,[1-9]\d{0,4})*$/;
+// A tag name no allowlist contains: transformTags renames a rejected element to it, and
+// `disallowedTagsMode: "discard"` then drops the tag and keeps its text.
+const REJECTED_TAG = "rejected-by-blog-sanitizer";
+
+export function sanitizeBlogPostHtml(html: string): string {
+  if (html.length > MAX_BLOG_POST_HTML_LENGTH) {
+    throw new ContentTooLargeError(MAX_BLOG_POST_HTML_LENGTH);
+  }
+  return sanitizeHtml(html, {
+    allowedTags: BLOG_POST_ALLOWED_TAGS,
+    allowedAttributes: { a: ["href"], img: ["data-key", "alt", "width", "height", "data-sizes"] },
+    allowedSchemes: ["https", "mailto"],
+    allowedSchemesAppliedToAttributes: ["href"],
+    allowProtocolRelative: false,
+    disallowedTagsMode: "discard",
+    nonTextTags: ["script", "style", "textarea", "option", "noscript"],
+    transformTags: {
+      a: (_tagName, attribs): sanitizeHtml.Tag => {
+        const href = attribs.href;
+        if (href === undefined || !isAllowedBlogHref(href)) return { tagName: REJECTED_TAG, attribs: {} };
+        return { tagName: "a", attribs: { href: href.trim() } };
+      },
+      img: (_tagName, attribs): sanitizeHtml.Tag => {
+        const key = attribs["data-key"];
+        const alt = attribs.alt?.trim();
+        const { width, height } = attribs;
+        if (
+          key === undefined ||
+          !BLOG_IMAGE_KEY_REGEX.test(key) ||
+          !alt ||
+          width === undefined ||
+          height === undefined ||
+          !DIMENSION_REGEX.test(width) ||
+          !DIMENSION_REGEX.test(height)
+        ) {
+          return { tagName: REJECTED_TAG, attribs: {} };
+        }
+        const sizes = attribs["data-sizes"];
+        const kept: sanitizeHtml.Attributes = { "data-key": key, alt, width, height };
+        if (sizes !== undefined && SIZES_REGEX.test(sizes)) kept["data-sizes"] = sizes;
+        return { tagName: "img", attribs: kept };
+      },
+    },
+    // A figure whose image was rejected (or that never had one) is dropped with its caption.
+    exclusiveFilter: (frame) => frame.tag === "figure" && !frame.mediaChildren.includes("img"),
+  });
+}
+
+// ---------- Blog post render (docs/plans/blog.md §6.1, S4) ----------
+
+/** True when `key` is exactly `<prefix>content/blog/<postId>/<imageId>`: this deploy's own
+ * S3_KEY_PREFIX ("" on prod, "dev/" on dev) directly followed by the blog folder. The sanitizer
+ * accepts any prefix segments (it cannot know the deploy), so the storefront applies this before
+ * building a URL: a body saved on dev can never name a prod object, nor the reverse. */
+export function isBlogImageKeyUnderPrefix(key: string, prefix: string): boolean {
+  return key.startsWith(prefix) && BLOG_OWN_KEY_REGEX.test(key.slice(prefix.length));
+}
+const BLOG_OWN_KEY_REGEX = new RegExp(`^content/blog/${UUID}/${UUID}$`);
+
+export interface BlogImageToRender {
+  key: string;
+  alt: string;
+  width: number;
+  height: number;
+  /** The `data-sizes` variant list, or null when the image has none. */
+  sizes: number[] | null;
+}
+
+export interface BlogRenderedImage {
+  src: string;
+  srcset: string;
+  sizes: string;
+}
+
+/** Turns a stored key into URLs, or returns null to drop that image (a foreign key prefix, say). */
+export type BlogImageResolver = (image: BlogImageToRender) => BlogRenderedImage | null;
+
+/** The body as it goes to the page: sanitized again (so a bad row never reaches the browser), then
+ * each key-only image rebuilt as a real, lazy `<img>` through `resolveImage`, and every link given
+ * its `rel`/`target` here, never taken from stored input. External (https) links open in a new tab
+ * with `rel="noopener"`; site-relative and mailto links get neither. An image the resolver refuses
+ * is dropped, and a figure left without any image goes with its caption. A figure may hold several
+ * images; nothing here assumes one. */
+export function renderBlogPostHtml(html: string, options: { resolveImage: BlogImageResolver }): string {
+  const clean = sanitizeBlogPostHtml(html);
+  return sanitizeHtml(clean, {
+    allowedTags: BLOG_POST_ALLOWED_TAGS,
+    allowedAttributes: {
+      a: ["href", "rel", "target"],
+      img: ["src", "srcset", "sizes", "width", "height", "alt", "loading", "decoding"],
+    },
+    allowedSchemes: ["https", "http", "mailto"],
+    allowedSchemesAppliedToAttributes: ["href", "src"],
+    allowProtocolRelative: false,
+    disallowedTagsMode: "discard",
+    nonTextTags: ["script", "style", "textarea", "option", "noscript"],
+    transformTags: {
+      a: (_tagName, attribs): sanitizeHtml.Tag => {
+        const href = attribs.href;
+        if (href === undefined) return { tagName: REJECTED_TAG, attribs: {} };
+        if (/^https:/i.test(href)) return { tagName: "a", attribs: { href, rel: "noopener", target: "_blank" } };
+        return { tagName: "a", attribs: { href } };
+      },
+      img: (_tagName, attribs): sanitizeHtml.Tag => {
+        const key = attribs["data-key"];
+        if (key === undefined) return { tagName: REJECTED_TAG, attribs: {} };
+        const sizes = attribs["data-sizes"] ? attribs["data-sizes"].split(",").map(Number) : null;
+        const width = Number(attribs.width);
+        const height = Number(attribs.height);
+        // The first pass already validated these; checked again so this pass never emits "NaN".
+        if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || (sizes !== null && !sizes.every((size) => Number.isInteger(size) && size > 0))) {
+          return { tagName: REJECTED_TAG, attribs: {} };
+        }
+        const resolved = options.resolveImage({ key, alt: attribs.alt ?? "", width, height, sizes });
+        if (!resolved) return { tagName: REJECTED_TAG, attribs: {} };
+        return {
+          tagName: "img",
+          attribs: {
+            src: resolved.src,
+            srcset: resolved.srcset,
+            sizes: resolved.sizes,
+            width: String(width),
+            height: String(height),
+            alt: attribs.alt ?? "",
+            loading: "lazy",
+            decoding: "async",
+          },
+        };
+      },
+    },
+    exclusiveFilter: (frame) => frame.tag === "figure" && !frame.mediaChildren.includes("img"),
+  });
 }

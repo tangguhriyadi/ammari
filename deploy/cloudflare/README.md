@@ -75,3 +75,29 @@ in `deploy/docker-compose.yml` — confirmed working syntax, including the `trus
 validated against that exact image during development). Then docs/deploy.md's own
 "curl the VPS IP directly, bypassing Cloudflare, must fail" step — that's the real proof this is
 actually enforced, not just configured.
+
+## Visitor analytics: location headers (docs/plans/visitor-analytics.md §3.4)
+
+The Pengunjung page shows city, region and country from three request headers that only Cloudflare
+adds: `cf-ipcountry`, `cf-region` and `cf-ipcity`. The code works without them (location is stored
+as null and shown as "Tidak diketahui"), so none of this blocks a deploy.
+
+Settings now enabled on **`ammari.my.id` (dev)**:
+
+1. **Rules → Settings → Managed Transforms → "Add visitor location headers"**: **ON**. This is what
+   adds `cf-region` and `cf-ipcity` (and `cf-ipcountry` if IP Geolocation is on).
+2. **Network → IP Geolocation**: ON (the default), which `cf-ipcountry` itself needs.
+3. **Verified-bot rule: not set.** The optional Request Header Transform Rule on path `/api/a` that
+   would send `x-ammari-verified-bot` (`to_string(cf.client.bot)`) is not configured, so bots are
+   filtered by the in-house User-Agent list alone (`apps/web/src/lib/analytics/bots.ts`). The ingest
+   treats a missing header as "not a verified bot". Add the rule later only if the zone's plan
+   allows `cf.client.bot`.
+
+Nothing else changes on the origin: Caddy forwards request headers unchanged and answers 404 only for
+`/api/internal/*`. In production the ingest also needs `CF-Connecting-IP`, which Cloudflare always
+sends. Prod's zone `ammari.id` has the same toggle ON (see `deploy-prod/cloudflare/README.md`).
+
+**Check it works**: after the first visits, the Pengunjung page's city table fills in. If it stays
+on "Tidak diketahui" after 100 production events with no `cf-ipcountry`, the web container logs one
+warning (`[analytics] ... cf-ipcountry`), which means the transform is off or the request did not
+come through Cloudflare.

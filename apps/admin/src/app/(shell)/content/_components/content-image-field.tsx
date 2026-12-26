@@ -4,6 +4,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Loader2, X } from "lucide-react";
 import { Button, Input, Label } from "@ammari/ui";
 import { CONTENT_MAX_LONG_EDGE, downscaleImageForUpload } from "@/lib/products/client-image-resize";
+import { clientValidationError } from "@/lib/products/client-image-validation";
+import type { ActionResult } from "@/lib/action-result";
 import { uploadContentImageAction } from "../actions";
 
 // ---------- Content image upload field (docs/plans/storefront-cms.md, session 5) ----------
@@ -33,27 +35,6 @@ export interface ContentImageCropValue {
 export interface ContentImageFieldValue extends ContentImageCropValue {
   altText: string;
   mobile: ContentImageCropValue | null;
-}
-
-// Mirrors use-photo-staging.ts's own client-side check — an immediate, specific Indonesian
-// message for the common case, before ever reaching the network. The server (processUploadedImage
-// via content-image-queries.ts) re-validates independently by content-sniffing the actual bytes,
-// so this is a UX nicety only, never the real guard.
-const ACCEPTED_CLIENT_TYPES = ["image/jpeg", "image/png", "image/webp"];
-const MAX_CLIENT_FILE_SIZE_BYTES = 10 * 1024 * 1024;
-
-function clientValidationError(file: File): string | null {
-  if (!ACCEPTED_CLIENT_TYPES.includes(file.type)) {
-    // Covers the iOS/iPadOS edge case too: accept="image/jpeg,image/png,image/webp" on the
-    // <input> below makes Safari hand over a transcoded JPEG for a HEIC photo picked from the
-    // library, but a HEIC opened directly via the Files app can still arrive as image/heic/heif
-    // — this is the clear Indonesian rejection for exactly that case, not a server error.
-    return "Format file harus JPEG, PNG, atau WebP. Foto HEIC dari iPhone/iPad akan otomatis diubah ke JPEG saat dipilih dari Galeri. Jika masih gagal, coba ekspor foto sebagai JPEG terlebih dahulu.";
-  }
-  if (file.size > MAX_CLIENT_FILE_SIZE_BYTES) {
-    return "Ukuran file maksimal 10 MB.";
-  }
-  return null;
 }
 
 function CropPreview({
@@ -105,8 +86,12 @@ function CropPreview({
   );
 }
 
+/** Uploads one picked (already downscaled) file; the blog cover passes its own (plan blog.md §5.2). */
+export type ContentImageUpload = (variant: "desktop" | "mobile", file: File, fileName: string) => Promise<ActionResult<ContentImageCropValue>>;
+
 export function ContentImageField({
   sectionKey,
+  upload,
   label,
   value,
   onChange,
@@ -116,8 +101,13 @@ export function ContentImageField({
   mobileButtonLabel = "Unggah crop mobile",
   lowResolutionBelowLongEdge,
   disabled = false,
+  onUploadingChange,
+  "data-testid": testId,
 }: {
-  sectionKey: "hero" | "feature_block";
+  /** The homepage section the upload is stored under, when `upload` is not given. */
+  sectionKey?: "hero" | "feature_block";
+  /** Replaces the homepage upload action (the blog's cover goes under content/blog/<postId>/). */
+  upload?: ContentImageUpload;
   label: string;
   value: ContentImageFieldValue | null;
   onChange: (value: ContentImageFieldValue | null) => void;
@@ -130,6 +120,10 @@ export function ContentImageField({
    * scaled up, and look soft, on large or high-density screens. */
   lowResolutionBelowLongEdge?: number;
   disabled?: boolean;
+  /** Told when an upload starts and ends, so the parent can hold its save meanwhile (a save sent
+   * mid-upload would go out with the old image and drop the new one). */
+  onUploadingChange?: (uploading: boolean) => void;
+  "data-testid"?: string;
 }) {
   const idPrefix = useId();
   const [desktopError, setDesktopError] = useState<string | null>(null);
@@ -151,6 +145,10 @@ export function ContentImageField({
   useEffect(() => {
     latestValueRef.current = value;
   }, [value]);
+  const anyUploading = desktopUploading || mobileUploading;
+  useEffect(() => {
+    onUploadingChange?.(anyUploading);
+  }, [anyUploading, onUploadingChange]);
 
   async function handleFile(variant: "desktop" | "mobile", file: File) {
     const setError = variant === "desktop" ? setDesktopError : setMobileError;
@@ -175,12 +173,16 @@ export function ContentImageField({
         setStatus(null);
       }
 
-      const formData = new FormData();
-      formData.set("sectionKey", sectionKey);
-      formData.set("variant", variant);
-      formData.set("file", resized.file, file.name);
-
-      const result = await uploadContentImageAction(formData);
+      let result: ActionResult<ContentImageCropValue>;
+      if (upload) {
+        result = await upload(variant, resized.file, file.name);
+      } else {
+        const formData = new FormData();
+        formData.set("sectionKey", sectionKey ?? "");
+        formData.set("variant", variant);
+        formData.set("file", resized.file, file.name);
+        result = await uploadContentImageAction(formData);
+      }
       if (!result.ok) {
         setError(result.error);
         return;
@@ -202,7 +204,7 @@ export function ContentImageField({
   }
 
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-dashed border-neutral-300 p-3">
+    <div className="flex flex-col gap-3 rounded-lg border border-dashed border-neutral-300 p-3" data-testid={testId}>
       <span className="text-sm font-medium text-neutral-700">{label}</span>
 
       <input

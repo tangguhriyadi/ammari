@@ -26,7 +26,7 @@ function pageRoutes(dir = APP_DIR, prefix = ""): string[] {
 
 describe("storedPath", () => {
   test("public routes are stored as they are", () => {
-    for (const route of ["/", "/about", "/checkout", "/checkout/finish", "/links", "/products/gamis-basic-hitam", "/products/a1"]) {
+    for (const route of ["/", "/about", "/checkout", "/checkout/finish", "/links", "/products/gamis-basic-hitam", "/products/a1", "/blog", "/blog/tips-memilih-gamis"]) {
       expect(storedPath(route), route).toBe(route);
     }
   });
@@ -46,6 +46,10 @@ describe("storedPath", () => {
       "/%6Frders/ORD-1",
       "/orders/ORD-1/x",
       "/products/Gamis",
+      "/blog/Tips",
+      "/blog/a--b",
+      "/blog/tips/extra",
+      `/blog/${"a".repeat(81)}`,
       "/products/gamis--a",
       "/products/gamis/extra",
       `/products/${"a".repeat(151)}`,

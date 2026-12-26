@@ -797,6 +797,39 @@ differ); policy decisions D-1..D-27: [docs/plans/accounting-decisions.md](plans/
 - The apps connect to Postgres as their own role, which cannot TRUNCATE or own tables; only the migrator connects as
   the table owner (`env/migrator.env`; plan runbook R1).
 
+### 5.5 Visitor analytics (migration 0083, `docs/plans/visitor-analytics.md`)
+
+First-party only: no GA, no third-party script or service. A beacon in `apps/web` posts to
+`POST /api/a`; admin's "Pengunjung" page (`/visitors`, `analytics.view`) reads the rollups. No
+cookie, no localStorage visitor id and no stored IP: a visitor is an HMAC of IP + User-Agent under a
+salt that exists for one Jakarta day, so a person cannot be followed across days. Collection is off
+unless `ANALYTICS_ENABLED=true` (apps/web; live in prod since 2026-12-23) and skips GPC/DNT, bots,
+prefetches and staff devices (`?ammari_optout=1` sets the opt-out flag on a device, `?ammari_optout=0`
+clears it; admin's "Jangan hitung perangkat ini di statistik" button uses it).
+
+- `analytics_salts` — one row per Jakarta day (32-byte salt); created by the ingest, deleted when the
+  day is over (ingest and the hourly rollup). Its data is **excluded from backups**
+  (`pg_dump --exclude-table-data=analytics_salts`, `deploy-prod/backup/pg-backup.sh`), so a restored
+  database can never re-identify old visitor keys.
+- `analytics_events` — raw events (`page_view`, `view_item`, `add_to_cart`, `begin_checkout`):
+  16-byte `visitor_key`, `path` (a route allowlist, anything else `/(lainnya)`), `product_id` (no FK),
+  referrer host only, UTM values, classified `source`, `device`, `browser`, and `country` / `region` /
+  `city` from Cloudflare headers (null when unknown). **Retention 90 days.**
+- `analytics_order_attribution` — the visitor key of the request that placed a web order (unique
+  `order_id`, FK ON DELETE CASCADE), so a paid order joins its session. **Retention 90 days** from
+  `placed_at`; `orders` never holds the key.
+- `analytics_daily`, `analytics_daily_pages`, `analytics_daily_products`, `analytics_daily_sources`,
+  `analytics_daily_devices`, `analytics_daily_locations` — per-Jakarta-day rollups (counts only, no
+  visitor key), rebuilt hourly for the last three finished days (today is never rolled up; admin's "Hari ini" runs the same SQL live and rolls it back) by `POST /api/internal/analytics/rollup`
+  (`CRON_JOBS` `analyticsRollup`, `deploy*/cron/cron.sh`). **Kept indefinitely.** A session is one
+  visitor key's events with no gap over 30 minutes; its source, campaign, device and location come from
+  its first page view; a purchase is a paid order counted on the day it was placed. Conversion rate =
+  sessions with a paid purchase ÷ all sessions.
+- Retention: the two raw tables are in `RETENTION_RULES` (`packages/commerce/src/maintenance/retention.ts`,
+  daily job). The rollup refuses days older than 88 days so a day is never rebuilt from deleted events.
+- Cloudflare: "Add visitor location headers" is ON for both zones; the verified-bot header rule is not
+  set (bots are filtered by the UA list). See `deploy-prod/cloudflare/README.md`.
+
 ## 6. Overview dashboard metrics
 
 - **Omzet** (canonical revenue, owner decision 2026-10-24,
@@ -886,7 +919,7 @@ differ); policy decisions D-1..D-27: [docs/plans/accounting-decisions.md](plans/
   `packing.print_cards`, `stock.view`, `stock.adjust`, `production.manage`, `products.manage`,
   `inventory.view`, `inventory.manage`, `inventory.receive`, `finance.view_profit`,
   `settings.manage`, `integrations.manage`, `customers.view`, `customers.manage`, `customers.export`, `vouchers.void`,
-  `ads_expenses.manage`, `staff.manage`, `roles.manage`, `audit_log.view`). A startup/seed step syncs them into the `permissions` table, and any key the
+  `ads_expenses.manage`, `analytics.view`, `staff.manage`, `roles.manage`, `audit_log.view`). A startup/seed step syncs them into the `permissions` table, and any key the
   code matches by literal value also ships in a migration (CLAUDE.md). Roles and role→permission
   mappings live in the database and are editable from the admin UI.
 - Growth keys (migration 0042, docs/plans/growth.md §7, §8.1): `ads_expenses.manage` (+
@@ -896,6 +929,9 @@ differ); policy decisions D-1..D-27: [docs/plans/accounting-decisions.md](plans/
   Voucher (CS, owner, super_admin); `customers.manage` records a promo withdrawal (same three);
   `customers.export` downloads the promo contacts (owner, super_admin only); `vouchers.void`
   voids or extends a voucher (owner, super_admin; never CS).
+- Visitor analytics (migration 0083, §5.5): `analytics.view` opens "Pengunjung" (visitors, page views,
+  sources, funnel, device and city; aggregates only, no personal data). Held by `super_admin` and
+  `owner` only; not marked sensitive, and shipped in the migration, not only in the seed.
 - Inventory split (§5.1a): `inventory.view` reads raw-material stock, suppliers and purchases;
   `inventory.receive` posts a goods receipt (purchase or production output) and nothing else, so
   the person standing next to the delivery can receive without editing documents;

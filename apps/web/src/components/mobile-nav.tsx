@@ -7,8 +7,11 @@ import { Menu, X } from "lucide-react";
 import { Curtain } from "./curtain";
 import { useReportMenuOpen } from "./header-shell";
 
+const KOLEKSI_LINK = { href: "/#koleksi", label: "Koleksi" };
+// Linked only while a post is live (the root layout decides), right after "Koleksi".
+const BLOG_LINK = { href: "/blog", label: "Blog" };
+
 const LINKS: { href: string; label: string }[] = [
-  { href: "/#koleksi", label: "Koleksi" },
   { href: "/account", label: "Akun" },
   { href: "/terms-of-service", label: "Syarat & Ketentuan" },
   { href: "/privacy-policy", label: "Kebijakan Privasi" },
@@ -21,7 +24,8 @@ const LINKS: { href: string; label: string }[] = [
  *
  * The panel unrolls from under the header and rolls back up (Curtain); every way of closing it
  * (toggle, a link, Escape, a route change) runs the same close animation. */
-export function MobileNav() {
+export function MobileNav({ showBlog = false }: { showBlog?: boolean }) {
+  const links = [KOLEKSI_LINK, ...(showBlog ? [BLOG_LINK] : []), ...LINKS];
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -71,7 +75,7 @@ export function MobileNav() {
         contentClassName="px-4 py-4"
       >
         <nav aria-label="Navigasi utama" className="flex flex-col gap-1">
-          {LINKS.map((link) => (
+          {links.map((link) => (
             <Link
               key={link.href}
               href={link.href}

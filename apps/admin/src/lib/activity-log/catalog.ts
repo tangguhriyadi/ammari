@@ -500,6 +500,18 @@ export const AUDIT_CATALOG: Record<string, EntityTypeEntry> = {
       delete: { label: "Tabel ukuran dihapus" },
     },
   },
+  blog_post: {
+    label: "Artikel blog",
+    area: "content",
+    actions: {
+      create: { label: "Artikel blog dibuat" },
+      update: { label: "Artikel blog diubah" },
+      publish: { label: "Artikel blog diterbitkan" },
+      unpublish: { label: "Artikel blog dijadikan draf" },
+      change_slug: { label: "Slug artikel blog diubah" },
+      delete: { label: "Artikel blog dihapus" },
+    },
+  },
   info_page: {
     label: "Halaman info",
     area: "content",

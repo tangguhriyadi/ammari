@@ -39,6 +39,15 @@ export function getStoragePublicBaseUrl(): string {
   return base.replace(/\/+$/, "");
 }
 
+/** This deploy's own object key prefix ("" on prod, "dev/" on dev), the same S3_KEY_PREFIX apps/admin
+ * writes under. apps/web holds no S3 credentials, but this one value is needed to refuse a blog
+ * image key that belongs to another deploy (lib/content/blog-body.ts): the keys stored in the body
+ * and cover are only checked for SHAPE by the sanitizer. Unset = "" (prod's value), so a dev deploy
+ * must set it in web.env or its blog photos are not shown. Server-only (not NEXT_PUBLIC_). */
+export function getStorageKeyPrefix(): string {
+  return process.env.S3_KEY_PREFIX ?? "";
+}
+
 /** Pure — no env access, safe to call from a Client Component. `storageKey` is the directory-like
  * prefix stored on `product_images`/a homepage section's `ContentImage`, WITHOUT a size or
  * extension (buildImageStorageKey/buildContentImageStorageKey in apps/admin); this appends the

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { generateHomepagePreviewToken } from "@/lib/preview/token";
+import { generateBlogPreviewToken, generateHomepagePreviewToken } from "@/lib/preview/token";
 import { isE2ePreviewTokenRequestAllowed } from "@/lib/preview/e2e-gate";
 
 // e2e-only backdoor, mirroring apps/admin's app/api/test/login/route.ts — mints a real preview
@@ -23,6 +23,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const ttlSecondsRaw = (body as { ttlSeconds?: unknown } | null)?.ttlSeconds;
   const ttlSeconds = typeof ttlSecondsRaw === "number" ? ttlSecondsRaw : undefined;
 
-  const token = generateHomepagePreviewToken(ttlSeconds !== undefined ? { ttlSeconds } : {});
+  const blogPostId = (body as { blogPostId?: unknown } | null)?.blogPostId;
+  const options = ttlSeconds !== undefined ? { ttlSeconds } : {};
+  const token = typeof blogPostId === "string" ? generateBlogPreviewToken(blogPostId, options) : generateHomepagePreviewToken(options);
   return NextResponse.json({ token });
 }
