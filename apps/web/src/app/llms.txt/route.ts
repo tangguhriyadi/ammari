@@ -1,6 +1,7 @@
 import { sanitizeInfoPageHtml, sanitizeStorefrontDescriptionHtml } from "@ammari/content-sanitize";
 import { getStorefrontSitemapData } from "@ammari/db/storefront";
 import type { InfoPageSlug } from "@ammari/db/schema";
+import { getLiveBlogIndexOrEmpty } from "@/lib/content/blog-data";
 import { getCachedPublishedHomepageContent } from "@/lib/content/homepage-data";
 import { buildHomepageView } from "@/lib/content/homepage-view";
 import { getCachedPublishedFaqItems } from "@/lib/content/extra-pages-data";
@@ -57,7 +58,7 @@ async function loadProduct(slug: string, origin: string, now: Date): Promise<Llm
 export async function GET(): Promise<Response> {
   const origin = siteOrigin();
   const now = new Date();
-  const [sitemapData, homepage, shoppingPages, aboutPublished, faqItems, whatsappNumber, contact] = await Promise.all([
+  const [sitemapData, homepage, shoppingPages, aboutPublished, faqItems, whatsappNumber, contact, blogIndex] = await Promise.all([
     getStorefrontSitemapData(),
     getCachedPublishedHomepageContent(),
     Promise.all(
@@ -70,6 +71,7 @@ export async function GET(): Promise<Response> {
     getCachedPublishedFaqItems(),
     getWhatsappNumber(),
     getStoreContact(),
+    getLiveBlogIndexOrEmpty(),
   ]);
   const products = (await Promise.all(sitemapData.products.map((product) => loadProduct(product.slug, origin, now)))).filter(
     (product): product is LlmsTxtProduct => product !== null,
@@ -81,6 +83,7 @@ export async function GET(): Promise<Response> {
     reasons: buildHomepageView(homepage).whyAmmari?.points.map((point) => ({ title: point.title, text: point.text })) ?? [],
     shoppingPages,
     aboutPage: aboutPublished ? { path: "/about", title: "Tentang Ammari", bodyHtml: sanitizeInfoPageHtml(aboutPublished.body).replace(/<h[1-6][^>]*>[\s\S]*?<\/h[1-6]>/gi, "") } : null,
+    blogPosts: blogIndex.map((post) => ({ title: post.title, url: `${origin}/blog/${post.slug}`, excerpt: post.excerpt })),
     faq: faqItems ?? [],
     policyPages: POLICY_PAGES,
     whatsappNumber,

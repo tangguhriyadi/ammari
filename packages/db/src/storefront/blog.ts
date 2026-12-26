@@ -23,6 +23,8 @@ export interface StorefrontBlogPostSummary {
   title: string;
   excerpt: string;
   coverImage: BlogCoverImage | null;
+  /** The 1200x630 JPEG generated from the cover (link previews, JSON-LD); null until generated. */
+  ogImageKey: string | null;
   publishedAt: Date;
   contentUpdatedAt: Date;
 }
@@ -33,7 +35,6 @@ export interface StorefrontBlogPost extends StorefrontBlogPostSummary {
   bodyHtml: string;
   seoTitle: string | null;
   seoDescription: string | null;
-  ogImageKey: string | null;
   productIds: string[];
 }
 
@@ -47,6 +48,7 @@ const summaryColumns = {
   title: blogPosts.title,
   excerpt: blogPosts.excerpt,
   coverImage: blogPosts.coverImage,
+  ogImageKey: blogPosts.ogImageKey,
   publishedAt: blogPosts.publishedAt,
   contentUpdatedAt: blogPosts.contentUpdatedAt,
 };
@@ -57,6 +59,7 @@ function toSummary(row: {
   title: string;
   excerpt: string;
   coverImage: unknown;
+  ogImageKey: string | null;
   publishedAt: Date | null;
   contentUpdatedAt: Date;
 }): StorefrontBlogPostSummary | null {
@@ -68,6 +71,7 @@ function toSummary(row: {
     title: row.title,
     excerpt: row.excerpt,
     coverImage: parseBlogCoverImage(row.coverImage),
+    ogImageKey: row.ogImageKey,
     publishedAt: row.publishedAt,
     contentUpdatedAt: row.contentUpdatedAt,
   };
@@ -87,7 +91,6 @@ export async function getPublishedBlogPost(slug: string, db: Database = defaultD
       bodyHtml: blogPosts.bodyHtml,
       seoTitle: blogPosts.seoTitle,
       seoDescription: blogPosts.seoDescription,
-      ogImageKey: blogPosts.ogImageKey,
     })
     .from(blogPosts)
     .where(and(published, eq(blogPosts.slug, slug)))
@@ -105,7 +108,6 @@ export async function getPublishedBlogPost(slug: string, db: Database = defaultD
     bodyHtml: row.bodyHtml,
     seoTitle: row.seoTitle,
     seoDescription: row.seoDescription,
-    ogImageKey: row.ogImageKey,
     productIds: links.map((link) => link.productId),
   };
 }
@@ -150,7 +152,6 @@ export async function getBlogPostForPreview(id: string, db: Database = defaultDb
       bodyHtml: blogPosts.bodyHtml,
       seoTitle: blogPosts.seoTitle,
       seoDescription: blogPosts.seoDescription,
-      ogImageKey: blogPosts.ogImageKey,
       status: blogPosts.status,
     })
     .from(blogPosts)
@@ -168,13 +169,13 @@ export async function getBlogPostForPreview(id: string, db: Database = defaultDb
     title: row.title,
     excerpt: row.excerpt,
     coverImage: parseBlogCoverImage(row.coverImage),
+    ogImageKey: row.ogImageKey,
     // A draft has no date yet: the preview shows "now", exactly what publishing would stamp.
     publishedAt: row.publishedAt ?? new Date(),
     contentUpdatedAt: row.contentUpdatedAt,
     bodyHtml: row.bodyHtml,
     seoTitle: row.seoTitle,
     seoDescription: row.seoDescription,
-    ogImageKey: row.ogImageKey,
     productIds: links.map((link) => link.productId),
   };
 }

@@ -1,8 +1,8 @@
 # Plan: Blog "Catatan Ammari" (`/blog`)
 
 Status (2026-12-25): **Approved.** The owner answered all of §12 on 2026-12-25, and the answers are
-written into the sections below. **S1, S2, S3 and S4 built** (see the notes at the end of §10);
-S5–S6 are not built yet.
+written into the sections below. **S1, S2, S3, S4 and S5 built** (see the notes at the end of §10);
+S6 is not built yet.
 
 Goal: the owner's wife can write, schedule and publish articles from admin (Konten → Blog), and
 they appear on the main site at `/blog` with full SEO/GEO plumbing (JSON-LD, sitemap, llms.txt,
@@ -814,6 +814,25 @@ and there is nothing for the storefront to show.
 - **Tests:** content-sanitize `blog-render` (12), db `migration-0085` (3) and `getBlogPostForPreview` (2), admin
   sweep/deferred-deletion (6), preview token (admin 1, web 4), preview action (2), web `blog-view` (14), `blog-body` (6),
   `blog-picture` (5), header/footer/mobile-nav, `paths`; e2e `blog.spec.ts` (5 tests x 390/1280, chromium and webkit).
+
+### S5 notes (built 2026-12-26; where the build differs from or adds to the text above)
+
+- **No migration.** S5 reads `og_image_key` (S1 column); `ogImageKey` moved from the post to the summary type so the
+  listing can use the newest post's image. Rollback to S4 just drops the meta/JSON-LD/RSS/sitemap/llms additions.
+- **Image choice** (`lib/content/blog-og.ts`, one function for og:image, twitter:image and the JSON-LD `image`): the
+  generated JPEG, else the cover 1600 WebP, else the site image. The JPEG key is used only when it is exactly
+  `<cover key>/og.jpg` and the cover is under this deploy's prefix. `/blog` uses the newest live post's image.
+- **Title:** `blogPageTitle` (`@ammari/db/blog-rules`) strips any trailing "| Ammari" (any spacing/case, repeated) and
+  appends it once. og:title is the stripped title. The admin Google preview calls the same function.
+- **JSON-LD:** `BlogPosting` (+ `BreadcrumbList`) on posts; `Blog` (+ breadcrumb) on `/blog`.
+- **Sitemap / llms.txt / RSS** read `getLiveBlogIndex()` (request-time live filter), so a draft, a scheduled or a deleted
+  post is in none of them. `/blog` is in the sitemap only with a live post. llms.txt "## Blog": newest 20. RSS: newest 20
+  at `/blog/rss.xml`, 404 with no live post, **no `<enclosure>`** (length unknown). The `<link rel=alternate>` is on `/blog`
+  and every post.
+- **OG regeneration:** a save already regenerates a null/failed OG JPEG (S3). New one-off: the "Buat ulang gambar
+  pratinjau" button on Konten > Blog (`regenerateBlogOgImagesAction`) rewrites the JPEG of every non-deleted post with a
+  cover, updates `og_image_key` without bumping the revision, and revalidates published posts whose key changed.
+- **Not done here:** the Lighthouse pass (CLS 0, LCP) from the S5 row; the web e2e already asserts zero layout shift.
 
 ## 11. Known limits / follow-ups
 

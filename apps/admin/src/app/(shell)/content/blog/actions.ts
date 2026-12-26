@@ -144,3 +144,22 @@ export async function createBlogPreviewLinkAction(input: z.input<typeof previewI
     return { url: `${getMainSiteUrl()}/preview/blog/${id}?token=${encodeURIComponent(generateBlogPreviewToken(id))}` };
   });
 }
+
+export interface RegenerateOgData {
+  checked: number;
+  regenerated: number;
+  failed: number;
+  revalidationOk: boolean;
+}
+
+/** "Buat ulang gambar pratinjau": rewrites every post's link-preview image from its cover. For posts
+ * saved before the image existed, or whose generation failed. Safe to repeat. */
+export async function regenerateBlogOgImagesAction(): Promise<ActionResult<RegenerateOgData>> {
+  await requirePermission("content.manage");
+  return runAction(async () => {
+    const result = await blog.regenerateBlogOgImages();
+    let revalidationOk = true;
+    if (result.changedPublishedSlugs.length > 0) revalidationOk = (await revalidateBlog(result.changedPublishedSlugs)).ok;
+    return { checked: result.checked, regenerated: result.regenerated, failed: result.failed, revalidationOk };
+  });
+}

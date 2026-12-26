@@ -3,6 +3,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getLiveBlogIndex } from "@/lib/content/blog-data";
 import { paginateBlogPosts, parseBlogPage } from "@/lib/content/blog-view";
+import { blogListingMetadata, blogOgImageFor, BLOG_LISTING_DESCRIPTION } from "@/lib/content/blog-metadata";
+import { buildBlogJsonLd, buildBreadcrumbJsonLd, BLOG_BREADCRUMB_NAME, HOME_BREADCRUMB_NAME } from "@/lib/seo/json-ld";
+import { siteOrigin } from "@/lib/site-origin";
+import { JsonLd } from "@/components/json-ld";
 import { Container } from "@/components/container";
 import { Eyebrow } from "@/components/eyebrow";
 import { BlogCard } from "@/components/blog/blog-card";
@@ -14,15 +18,11 @@ import { BlogHeroCard } from "@/components/blog/blog-hero-card";
 // plain crawlable link to ?page=N.
 export const dynamic = "force-dynamic";
 
-const DESCRIPTION = "Tips memilih gamis syar'i dan abaya yang nyaman: panduan bahan, ukuran, busui dan wudhu friendly dari Ammari.";
-
 export async function generateMetadata({ searchParams }: PageProps<"/blog">): Promise<Metadata> {
   const page = parseBlogPage((await searchParams).page);
-  return {
-    title: "Catatan Ammari | Ammari",
-    description: DESCRIPTION,
-    alternates: { canonical: page !== null && page > 1 ? `/blog?page=${page}` : "/blog" },
-  };
+  // The newest live post's image (its generated JPEG, else its cover), else the site image.
+  const newest = (await getLiveBlogIndex())[0] ?? { ogImageKey: null, coverImage: null };
+  return blogListingMetadata(page ?? 1, await blogOgImageFor(newest));
 }
 
 export default async function BlogListingPage({ searchParams }: PageProps<"/blog">) {
@@ -31,8 +31,21 @@ export default async function BlogListingPage({ searchParams }: PageProps<"/blog
   const listing = paginateBlogPosts(await getLiveBlogIndex(), page);
   if (!listing) notFound();
 
+  const origin = siteOrigin();
+  const blogJsonLd = buildBlogJsonLd({
+    origin,
+    description: BLOG_LISTING_DESCRIPTION,
+    posts: [...(listing.hero ? [listing.hero] : []), ...listing.cards].map((post) => ({ slug: post.slug, title: post.title, datePublished: post.publishedAt })),
+  });
+  const breadcrumbJsonLd = buildBreadcrumbJsonLd([
+    { name: HOME_BREADCRUMB_NAME, url: `${origin}/` },
+    { name: BLOG_BREADCRUMB_NAME, url: `${origin}/blog` },
+  ]);
+
   return (
     <Container className="py-10 md:py-14">
+      <JsonLd data={blogJsonLd} />
+      <JsonLd data={breadcrumbJsonLd} />
       <header className="mb-8 flex flex-col gap-2">
         <Eyebrow>Blog</Eyebrow>
         <h1 className="font-serif text-[30px] leading-tight font-normal text-ink">Catatan Ammari</h1>

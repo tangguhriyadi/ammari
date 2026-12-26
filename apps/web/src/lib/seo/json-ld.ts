@@ -295,3 +295,71 @@ export function buildVideoObjectJsonLd(input: VideoObjectJsonLdInput): JsonLd {
     duration: isoDuration(input.durationMs),
   };
 }
+
+// ---------- Blog "Catatan Ammari" (docs/plans/blog.md §7.2) ----------
+
+export const BLOG_BREADCRUMB_NAME = "Catatan Ammari";
+
+/** A BlogPosting is always authored and published by the Organization (owner answer 6, never a
+ * person). `@id` ties it to the homepage's Organization entity. */
+function organizationRef(origin: string): JsonLd {
+  return { "@type": "Organization", "@id": `${origin}/#organization`, name: SITE_NAME, url: `${origin}/` };
+}
+
+export interface BlogPostingJsonLdInput {
+  origin: string;
+  slug: string;
+  /** The post title, at most 110 characters in `headline` (Google's limit). */
+  headline: string;
+  description: string;
+  /** Absolute: the same image as og:image. */
+  image: string;
+  datePublished: Date;
+  /** max(published_at, content_updated_at). */
+  dateModified: Date;
+}
+
+export function buildBlogPostingJsonLd(input: BlogPostingJsonLdInput): JsonLd {
+  const url = `${input.origin}/blog/${input.slug}`;
+  return {
+    "@context": "https://schema.org",
+    "@type": "BlogPosting",
+    "@id": `${url}#blogposting`,
+    headline: input.headline.length > 110 ? `${input.headline.slice(0, 109).trimEnd()}…` : input.headline,
+    description: input.description,
+    image: [input.image],
+    url,
+    datePublished: input.datePublished.toISOString(),
+    dateModified: input.dateModified.toISOString(),
+    inLanguage: "id-ID",
+    author: organizationRef(input.origin),
+    publisher: { ...organizationRef(input.origin), logo: { "@type": "ImageObject", url: `${input.origin}${ORGANIZATION_LOGO_PATH}` } },
+    mainEntityOfPage: { "@type": "WebPage", "@id": url },
+    isPartOf: { "@id": `${input.origin}/blog#blog` },
+  };
+}
+
+/** /blog: the Blog entity with the posts of the page shown, as stubs. */
+export function buildBlogJsonLd(params: {
+  origin: string;
+  description: string;
+  posts: readonly { slug: string; title: string; datePublished: Date }[];
+}): JsonLd {
+  return {
+    "@context": "https://schema.org",
+    "@type": "Blog",
+    "@id": `${params.origin}/blog#blog`,
+    url: `${params.origin}/blog`,
+    name: BLOG_BREADCRUMB_NAME,
+    description: params.description,
+    inLanguage: "id-ID",
+    publisher: { "@id": `${params.origin}/#organization` },
+    blogPost: params.posts.map((post) => ({
+      "@type": "BlogPosting",
+      "@id": `${params.origin}/blog/${post.slug}#blogposting`,
+      headline: post.title.length > 110 ? `${post.title.slice(0, 109).trimEnd()}…` : post.title,
+      url: `${params.origin}/blog/${post.slug}`,
+      datePublished: post.datePublished.toISOString(),
+    })),
+  };
+}

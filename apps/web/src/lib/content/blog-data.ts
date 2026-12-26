@@ -126,3 +126,14 @@ export const getCachedBlogProductTiles = unstable_cache(
   ["storefront-blog-product-tiles"],
   { tags: [PRODUCTS_CACHE_TAG, BLOG_CACHE_TAG], revalidate: BLOG_CACHE_REVALIDATE_SECONDS },
 );
+
+/** For the sitemap and llms.txt, which also list products and pages: a failed blog read logs and
+ * leaves the blog out instead of turning the whole file into a 500 (same posture as the nav flag). */
+export const getLiveBlogIndexOrEmpty = cache(async (): Promise<StorefrontBlogPostSummary[]> => {
+  try {
+    return await getLiveBlogIndex();
+  } catch (error) {
+    console.error("blog: failed to read the post index; the blog is left out of this response", error);
+    return [];
+  }
+});

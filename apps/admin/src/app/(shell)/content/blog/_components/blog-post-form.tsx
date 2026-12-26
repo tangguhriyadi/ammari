@@ -480,7 +480,8 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
               />
             </div>
             <GooglePreview
-              title={values.seoTitle.trim() || seoTitleFallback}
+              title={seoTitleFallback}
+              seoTitle={values.seoTitle}
               slug={values.slug}
               description={values.seoDescription.trim() || seoDescriptionFallback}
             />
