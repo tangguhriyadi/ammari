@@ -6,6 +6,7 @@ import { runAction, type ActionResult } from "@/lib/action-result";
 import { revalidateAdmin } from "@/lib/admin-revalidate";
 import { revalidateBlog } from "@/lib/revalidate";
 import * as blog from "@/lib/content/blog";
+import type { UploadedContentImage } from "@/lib/content/content-image-queries";
 import { blogPostFieldsSchema, blogPublishAtSchema, blogRevisionSchema, blogSlugSchema, type BlogPostFieldsInput } from "@/lib/content/blog-schemas";
 
 // Konten > Blog (docs/plans/blog.md §5.3). Every action: content.manage on the server, Zod on the
@@ -21,7 +22,8 @@ export interface BlogWriteData {
   revalidationOk: boolean;
 }
 
-const idSchema = z.uuid();
+/** Lowercased: image keys are built from the id, and the folder rule matches a lowercase id. */
+const idSchema = z.uuid().transform((id) => id.toLowerCase());
 
 /** The first issue, keyed by the form's own field name ("title", not "fields.title"). */
 function firstIssue(error: z.ZodError): { ok: false; error: string; fieldErrors: Record<string, string> } {
@@ -104,4 +106,21 @@ export async function deleteBlogPostAction(input: z.input<typeof revisionInputSc
   const parsed = revisionInputSchema.safeParse(input);
   if (!parsed.success) return firstIssue(parsed.error);
   return runAction(async () => afterWrite(await blog.deleteBlogPost(parsed.data.id, parsed.data.revision, session.staffUser.id)));
+}
+
+const uploadInputSchema = z.object({
+  postId: idSchema,
+  kind: z.enum(["cover", "inline"]),
+  variant: z.enum(["desktop", "mobile"]),
+});
+
+/** "Unggah gambar" for the cover (desktop or phone crop) and "Foto" in the body editor. Storage
+ * only: the image joins the post with the next save (plan §5.3). */
+export async function uploadBlogImageAction(formData: FormData): Promise<ActionResult<UploadedContentImage>> {
+  await requirePermission("content.manage");
+  const file = formData.get("file");
+  if (!(file instanceof File)) return { ok: false, error: "File tidak ditemukan." };
+  const parsed = uploadInputSchema.safeParse({ postId: formData.get("postId"), kind: formData.get("kind"), variant: formData.get("variant") });
+  if (!parsed.success) return { ok: false, error: "Input tidak valid." };
+  return runAction(async () => blog.uploadBlogPostImage({ ...parsed.data, fileBuffer: Buffer.from(await file.arrayBuffer()) }));
 }

@@ -1,8 +1,12 @@
 import { describe, expect, test } from "vitest";
 import {
+  blogBodyImageKeys,
+  blogCoverImageSchema,
   blogDisplayStatus,
+  blogLintWarnings,
   blogPostFieldsSchema,
   hasBlogBodyText,
+  isBlogImageKeyOfPost,
   slugifyBlogTitle,
   truncateForPreview,
 } from "./blog-schemas";
@@ -97,5 +101,63 @@ describe("truncateForPreview", () => {
     const long = truncateForPreview("kata ".repeat(30), 60);
     expect(long.endsWith(" …")).toBe(true);
     expect(long.length).toBeLessThanOrEqual(62);
+  });
+});
+
+const POST = "0b6f6a2e-4c1d-4a8e-9f2b-1c3d5e7f9a0b";
+const IMAGE = "1c7a6b3f-5d2e-4b9f-8a3c-2d4e6f8a0b1c";
+
+describe("blog images (S3)", () => {
+  const cover = { storageKey: `content/blog/${POST}/${IMAGE}`, altText: " Gamis hitam ", width: 1600, height: 900, mobileStorageKey: null, mobileWidth: null, mobileHeight: null };
+
+  test("cover: alt required and trimmed, the phone crop all or nothing, a key with .. or a scheme refused", () => {
+    expect(blogCoverImageSchema.parse(cover).altText).toBe("Gamis hitam");
+    expect(blogCoverImageSchema.safeParse({ ...cover, altText: "  " }).error?.issues[0]?.message).toBe("Teks alternatif foto sampul wajib diisi.");
+    expect(blogCoverImageSchema.safeParse({ ...cover, mobileStorageKey: `content/blog/${POST}/${IMAGE}` }).success).toBe(false);
+    expect(blogCoverImageSchema.safeParse({ ...cover, mobileStorageKey: `content/blog/${POST}/${IMAGE}`, mobileWidth: 750, mobileHeight: 1000 }).success).toBe(true);
+    for (const storageKey of ["content/../secret", "https://evil.test/a", "/content/blog/a", ""]) {
+      expect(blogCoverImageSchema.safeParse({ ...cover, storageKey }).success).toBe(false);
+    }
+  });
+
+  test("fields: an absent cover stays undefined (unchanged), null removes it", () => {
+    const base = { title: "Judul", slug: "judul-artikel", excerpt: "", bodyHtml: "", seoTitle: "", seoDescription: "", productIds: [] };
+    expect(blogPostFieldsSchema.parse(base).coverImage).toBeUndefined();
+    expect(blogPostFieldsSchema.parse({ ...base, coverImage: null }).coverImage).toBeNull();
+  });
+
+  test("isBlogImageKeyOfPost: only this post's folder, with or without the env prefix", () => {
+    expect(isBlogImageKeyOfPost(`content/blog/${POST}/${IMAGE}`, POST)).toBe(true);
+    expect(isBlogImageKeyOfPost(`dev/content/blog/${POST}/${IMAGE}`, POST)).toBe(true);
+    expect(isBlogImageKeyOfPost(`content/blog/${IMAGE}/${IMAGE}`, POST)).toBe(false);
+    expect(isBlogImageKeyOfPost(`content/hero/${IMAGE}`, POST)).toBe(false);
+    expect(isBlogImageKeyOfPost(`content/blog/${POST}/${IMAGE}/1600`, POST)).toBe(false);
+  });
+
+  test("blogBodyImageKeys: every data-key once, in order", () => {
+    const html = `<figure><img data-key="a/${IMAGE}" alt="x" width="1" height="1" /></figure><p>t</p><img alt="y" data-key="b" /><img data-key="a/${IMAGE}" />`;
+    expect(blogBodyImageKeys(html)).toEqual([`a/${IMAGE}`, "b"]);
+    expect(blogBodyImageKeys("<p>tanpa foto</p>")).toEqual([]);
+  });
+});
+
+describe("blogLintWarnings", () => {
+  const clean = { title: "Tips gamis", excerpt: "Ringkasan", bodyHtml: "<h2>Bahan</h2><h3>Katun</h3><p>Isi</p>" };
+
+  test("a clean article has no warnings", () => {
+    expect(blogLintWarnings(clean)).toEqual([]);
+  });
+
+  test("naming the origin city or the payment gateway warns, in the title, excerpt or body", () => {
+    expect(blogLintWarnings({ ...clean, bodyHtml: "<p>Produksi di <strong>Bandung</strong>.</p>" })).toHaveLength(1);
+    expect(blogLintWarnings({ ...clean, title: "Dikirim  dari gudang kami" })).toHaveLength(1);
+    expect(blogLintWarnings({ ...clean, excerpt: "Bayar lewat Midtrans" })).toHaveLength(1);
+    // A word boundary: "Bandungan" is not the city rule's target.
+    expect(blogLintWarnings({ ...clean, bodyHtml: "<p>Bandungan</p>" })).toEqual([]);
+  });
+
+  test("an h3 before any h2 warns; h2 then h3 does not", () => {
+    expect(blogLintWarnings({ ...clean, bodyHtml: "<h3>Sub</h3><h2>Bagian</h2>" })).toHaveLength(1);
+    expect(blogLintWarnings({ ...clean, bodyHtml: "<p>a</p><h3>Sub</h3>" })).toHaveLength(1);
   });
 });

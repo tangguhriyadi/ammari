@@ -1,5 +1,9 @@
 import { and, eq } from "drizzle-orm";
-import { describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import sharp from "sharp";
+import { InMemoryStorageClient } from "@ammari/storage";
+import { __setStorageClientForTests, getStorageKeyPrefix } from "@/lib/storage";
+import { buildImageObjectKey } from "@/lib/products/image-keys";
 import { withRollback, type TestTx } from "@ammari/db/test-utils";
 import { insertProductVariant } from "@ammari/db/test-fixtures";
 import { auditLog, blogPostProducts, blogPosts, blogSlugRedirects, products } from "@ammari/db/schema";
@@ -14,6 +18,7 @@ import {
   listBlogProductOptions,
   saveBlogPost,
   unpublishBlogPost,
+  uploadBlogPostImage,
 } from "./blog";
 import type { BlogPostFields } from "./blog-schemas";
 
@@ -362,6 +367,227 @@ describe("deleteBlogPost and listBlogPosts", () => {
         ["Lama", "published"],
       ]);
       expect(await auditActions(tx, gone.id)).toEqual(["create", "publish", "delete"]);
+    });
+  });
+});
+
+// ---------- S3: cover, inline images, OG JPEG, orphan cleanup ----------
+
+const IMAGE_A = "1c7a6b3f-5d2e-4b9f-8a3c-2d4e6f8a0b1c";
+const IMAGE_B = "2d8b7c4a-6e3f-4c0a-9b4d-3e5f7a9b1c2d";
+const IMAGE_C = "3e9c8d5b-7f4a-4d1b-8c5e-4f6a8b0c2d3e";
+
+/** As the upload builds it, under this deploy's key prefix (S3_KEY_PREFIX). */
+function imageKey(postId: string, imageId: string): string {
+  return `${getStorageKeyPrefix()}content/blog/${postId}/${imageId}`;
+}
+
+function coverOf(storageKey: string, overrides: Record<string, unknown> = {}) {
+  return { storageKey, altText: "Gamis hitam", width: 1600, height: 900, mobileStorageKey: null, mobileWidth: null, mobileHeight: null, ...overrides };
+}
+
+function bodyWithImage(key: string): string {
+  return `<p>Isi artikel</p><figure><img data-key="${key}" alt="Foto" width="800" height="600" /><figcaption>Keterangan</figcaption></figure>`;
+}
+
+async function jpeg(width: number, height: number): Promise<Buffer> {
+  return sharp({ create: { width, height, channels: 3, background: { r: 105, g: 90, b: 90 } } }).jpeg().toBuffer();
+}
+
+describe("blog images", () => {
+  let storage: InMemoryStorageClient;
+
+  beforeEach(() => {
+    storage = new InMemoryStorageClient();
+    __setStorageClientForTests(storage);
+  });
+  afterEach(() => {
+    __setStorageClientForTests(undefined);
+    vi.restoreAllMocks();
+  });
+
+  /** Stands in for an upload: the 1600px WebP the OG generator reads, the 800px preview and the
+   * 400px variant the "still stored" check reads. */
+  async function storeImage(key: string): Promise<void> {
+    const webp = await sharp(await jpeg(1600, 900)).webp().toBuffer();
+    await storage.put(buildImageObjectKey(key, 400), webp, "image/webp");
+    await storage.put(buildImageObjectKey(key, 1600), webp, "image/webp");
+    await storage.put(buildImageObjectKey(key, 800), webp, "image/webp");
+  }
+
+  function hasObjectsUnder(key: string): boolean {
+    return [...storage.objects.keys()].some((objectKey) => objectKey.startsWith(`${key}/`));
+  }
+
+  test("the cover is saved with the revision guard, publishes, and gets a 1200x630 OG JPEG", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const key = imageKey(created.id, IMAGE_A);
+      await storeImage(key);
+      const published = await saveBlogPost(created.id, created.revision, fields({ coverImage: coverOf(key, { altText: "  Gamis hitam  ", sizes: [400, 800, 1600] }) }), { publish: true, publishAt: "" }, ACTOR, tx);
+      const [row] = await tx.select({ coverImage: blogPosts.coverImage, ogImageKey: blogPosts.ogImageKey, status: blogPosts.status }).from(blogPosts).where(eq(blogPosts.id, created.id));
+      expect(row).toMatchObject({ status: "published", ogImageKey: `${key}/og.jpg`, coverImage: { storageKey: key, altText: "Gamis hitam", sizes: [400, 800, 1600] } });
+      const og = await sharp(storage.objects.get(`${key}/og.jpg`)!.body).metadata();
+      expect([og.format, og.width, og.height]).toEqual(["jpeg", 1200, 630]);
+      expect(published.revision).toBe(created.revision + 1);
+      const [audit] = await tx.select({ after: auditLog.after }).from(auditLog).where(and(eq(auditLog.entityId, created.id), eq(auditLog.action, "publish")));
+      expect(audit?.after).toMatchObject({ cover: { storageKey: key, altText: "Gamis hitam" } });
+    });
+  });
+
+  test("a save without coverImage keeps the cover; null removes it, and a published post cannot lose it", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const key = imageKey(created.id, IMAGE_A);
+      await storeImage(key);
+      const withCover = await saveBlogPost(created.id, created.revision, fields({ coverImage: coverOf(key) }), { publish: false, publishAt: "" }, ACTOR, tx);
+      const kept = await saveBlogPost(created.id, withCover.revision, fields({ title: "Judul baru" }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect((await getBlogPostForEdit(created.id, tx))?.coverImage?.storageKey).toBe(key);
+      const published = await saveBlogPost(created.id, kept.revision, fields(), { publish: true, publishAt: "" }, ACTOR, tx);
+      const refused = await rejection(() => saveBlogPost(created.id, published.revision, fields({ coverImage: null }), { publish: false, publishAt: "" }, ACTOR, tx));
+      expect(refused).toMatchObject({ field: "coverImage", message: "Foto sampul wajib diisi sebelum artikel terbit." });
+      await unpublishBlogPost(created.id, published.revision, ACTOR, tx);
+      await saveBlogPost(created.id, published.revision + 1, fields({ coverImage: null }), { publish: false, publishAt: "" }, ACTOR, tx);
+      const [row] = await tx.select({ coverImage: blogPosts.coverImage, ogImageKey: blogPosts.ogImageKey }).from(blogPosts).where(eq(blogPosts.id, created.id));
+      expect(row).toEqual({ coverImage: null, ogImageKey: null });
+    });
+  });
+
+  test("replacing the cover and removing a body image delete exactly those objects (with the old OG), after the save", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const [coverA, coverB, inline, inlineKept] = [IMAGE_A, IMAGE_B, IMAGE_C, "4fad9e6c-8a5b-4e2c-9d6f-5a7b9c1d3e4f"].map((id) => imageKey(created.id, id));
+      for (const key of [coverA!, coverB!, inline!, inlineKept!]) await storeImage(key);
+      const first = await saveBlogPost(
+        created.id,
+        created.revision,
+        fields({ coverImage: coverOf(coverA!), bodyHtml: bodyWithImage(inline!) + bodyWithImage(inlineKept!) }),
+        { publish: false, publishAt: "" },
+        ACTOR,
+        tx,
+      );
+      expect(storage.objects.has(`${coverA}/og.jpg`)).toBe(true);
+      await saveBlogPost(created.id, first.revision, fields({ coverImage: coverOf(coverB!), bodyHtml: bodyWithImage(inlineKept!) }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect(hasObjectsUnder(coverA!)).toBe(false);
+      expect(hasObjectsUnder(inline!)).toBe(false);
+      expect(hasObjectsUnder(coverB!)).toBe(true);
+      expect(hasObjectsUnder(inlineKept!)).toBe(true);
+      expect(storage.objects.has(`${coverB}/og.jpg`)).toBe(true);
+    });
+  });
+
+  test("a refused save deletes nothing", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const key = imageKey(created.id, IMAGE_A);
+      await storeImage(key);
+      const saved = await saveBlogPost(created.id, created.revision, fields({ bodyHtml: bodyWithImage(key) }), { publish: false, publishAt: "" }, ACTOR, tx);
+      await rejection(() => saveBlogPost(created.id, saved.revision - 1, fields({ bodyHtml: "<p>tanpa foto</p>" }), { publish: false, publishAt: "" }, ACTOR, tx));
+      await rejection(() => saveBlogPost(created.id, saved.revision, fields({ bodyHtml: "<p>tanpa foto</p>", excerpt: "" }), { publish: true, publishAt: "" }, ACTOR, tx));
+      expect(hasObjectsUnder(key)).toBe(true);
+    });
+  });
+
+  test("a cover or body image of another post is refused before anything is written", async () => {
+    await withRollback(async (tx) => {
+      const mine = await createBlogPost(fields(), ACTOR, tx);
+      const other = await createBlogPost(fields({ slug: "artikel-lain" }), ACTOR, tx);
+      const foreign = imageKey(other.id, IMAGE_A);
+      expect(await rejection(() => saveBlogPost(mine.id, mine.revision, fields({ coverImage: coverOf(foreign) }), { publish: false, publishAt: "" }, ACTOR, tx))).toMatchObject({
+        field: "coverImage",
+      });
+      expect(
+        await rejection(() => saveBlogPost(mine.id, mine.revision, fields({ coverImage: coverOf(imageKey(mine.id, IMAGE_A), { mobileStorageKey: foreign, mobileWidth: 750, mobileHeight: 1000 }) }), { publish: false, publishAt: "" }, ACTOR, tx)),
+      ).toMatchObject({ field: "coverImage" });
+      expect(await rejection(() => saveBlogPost(mine.id, mine.revision, fields({ bodyHtml: bodyWithImage(foreign) }), { publish: false, publishAt: "" }, ACTOR, tx))).toMatchObject({
+        field: "bodyHtml",
+      });
+      expect((await getBlogPostForEdit(mine.id, tx))?.revision).toBe(mine.revision);
+    });
+  });
+
+  test("a never-saved post cannot carry images", async () => {
+    await withRollback(async (tx) => {
+      const id = "0b6f6a2e-4c1d-4a8e-9f2b-1c3d5e7f9a0b";
+      expect(await rejection(() => createBlogPost(fields({ coverImage: coverOf(imageKey(id, IMAGE_A)) }), ACTOR, tx))).toMatchObject({ field: "coverImage" });
+      expect(await rejection(() => createBlogPost(fields({ bodyHtml: bodyWithImage(imageKey(id, IMAGE_A)) }), ACTOR, tx))).toMatchObject({ field: "bodyHtml" });
+    });
+  });
+
+  test("an OG failure never fails the save, and the next save retries it", async () => {
+    await withRollback(async (tx) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const key = imageKey(created.id, IMAGE_A);
+      // Only the small variant exists: the image passes the "stored" check, but the OG JPEG
+      // (cut from the 1600px variant) cannot be generated.
+      await storage.put(buildImageObjectKey(key, 400), Buffer.from("x"), "image/webp");
+      const first = await saveBlogPost(created.id, created.revision, fields({ coverImage: coverOf(key) }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect((await tx.select({ og: blogPosts.ogImageKey }).from(blogPosts).where(eq(blogPosts.id, created.id)))[0]?.og).toBeNull();
+      await storeImage(key);
+      await saveBlogPost(created.id, first.revision, fields({ coverImage: coverOf(key) }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect((await tx.select({ og: blogPosts.ogImageKey }).from(blogPosts).where(eq(blogPosts.id, created.id)))[0]?.og).toBe(`${key}/og.jpg`);
+    });
+  });
+
+  test("uploadBlogPostImage stores under the post's folder, and refuses a missing or deleted post, a too-small inline photo, or an inline phone crop", async () => {
+    await withRollback(async (tx) => {
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const [ok, small] = [await jpeg(800, 600), await jpeg(500, 400)];
+      const inline = await uploadBlogPostImage({ postId: created.id, kind: "inline", variant: "desktop", fileBuffer: ok }, tx);
+      expect(inline.storageKey).toMatch(new RegExp(`^(?:[a-z0-9_-]+/)*content/blog/${created.id}/[0-9a-f-]{36}$`));
+      expect(hasObjectsUnder(inline.storageKey)).toBe(true);
+      expect(await rejection(() => uploadBlogPostImage({ postId: created.id, kind: "inline", variant: "desktop", fileBuffer: small }, tx))).toMatchObject({
+        message: expect.stringContaining("minimal 600x300"),
+      });
+      // The cover keeps the homepage minimum.
+      await rejection(() => uploadBlogPostImage({ postId: created.id, kind: "cover", variant: "desktop", fileBuffer: ok }, tx));
+      await rejection(() => uploadBlogPostImage({ postId: created.id, kind: "inline", variant: "mobile", fileBuffer: ok }, tx));
+      await deleteBlogPost(created.id, created.revision, ACTOR, tx);
+      expect(await rejection(() => uploadBlogPostImage({ postId: created.id, kind: "inline", variant: "desktop", fileBuffer: ok }, tx))).toMatchObject({
+        message: "Artikel tidak ditemukan atau sudah dihapus.",
+      });
+    });
+  });
+
+  test("an image key not in storage (undo after a save deleted it, or made up) is refused; one already saved is not re-checked", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const [stored, gone] = [imageKey(created.id, IMAGE_A), imageKey(created.id, IMAGE_B)];
+      await storeImage(stored);
+      const saved = await saveBlogPost(created.id, created.revision, fields({ coverImage: coverOf(stored), bodyHtml: bodyWithImage(stored) }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect(await rejection(() => saveBlogPost(created.id, saved.revision, fields({ bodyHtml: bodyWithImage(stored) + bodyWithImage(gone) }), { publish: false, publishAt: "" }, ACTOR, tx))).toMatchObject({
+        field: "bodyHtml",
+      });
+      expect(await rejection(() => saveBlogPost(created.id, saved.revision, fields({ coverImage: coverOf(gone) }), { publish: false, publishAt: "" }, ACTOR, tx))).toMatchObject({
+        field: "coverImage",
+      });
+      // The stored image vanishing from storage later does not block saving the post.
+      storage.objects.clear();
+      await saveBlogPost(created.id, saved.revision, fields({ title: "Judul lain", coverImage: coverOf(stored), bodyHtml: bodyWithImage(stored) }), { publish: false, publishAt: "" }, ACTOR, tx);
+    });
+  });
+
+  test("a key under another deploy's prefix is refused, even in this post's folder", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const foreignDeploy = `otherenv/content/blog/${created.id}/${IMAGE_A}`;
+      expect(await rejection(() => saveBlogPost(created.id, created.revision, fields({ bodyHtml: bodyWithImage(foreignDeploy) }), { publish: false, publishAt: "" }, ACTOR, tx))).toMatchObject({
+        field: "bodyHtml",
+      });
+    });
+  });
+
+  test("a soft delete keeps every image", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const [cover, inline] = [imageKey(created.id, IMAGE_A), imageKey(created.id, IMAGE_B)];
+      await storeImage(cover);
+      await storeImage(inline);
+      const saved = await saveBlogPost(created.id, created.revision, fields({ coverImage: coverOf(cover), bodyHtml: bodyWithImage(inline) }), { publish: false, publishAt: "" }, ACTOR, tx);
+      await deleteBlogPost(created.id, saved.revision, ACTOR, tx);
+      expect(hasObjectsUnder(cover) && hasObjectsUnder(inline)).toBe(true);
     });
   });
 });

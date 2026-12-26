@@ -1,4 +1,7 @@
 import sanitizeHtml from "sanitize-html";
+import { isAllowedBlogHref } from "./blog-href";
+
+export { isAllowedBlogHref };
 
 // docs/plans/storefront-cms.md ("Storefront description: rich-text editor + sanitization") —
 // the TipTap editor is configured to only ever PRODUCE these 7 shapes (Document/Paragraph/Text/
@@ -120,26 +123,6 @@ const SIZES_REGEX = /^[1-9]\d{0,4}(?:,[1-9]\d{0,4})*$/;
 // A tag name no allowlist contains: transformTags renames a rejected element to it, and
 // `disallowedTagsMode: "discard"` then drops the tag and keeps its text.
 const REJECTED_TAG = "rejected-by-blog-sanitizer";
-
-/** https:, mailto: or a site-relative path ("/..."), nothing else. Rejects protocol-relative
- * ("//host") and the "/\host" form browsers also treat as protocol-relative, any whitespace,
- * control character or backslash inside the URL, and credentials in an https URL. Takes the
- * already entity-decoded attribute value, as sanitize-html passes it. */
-export function isAllowedBlogHref(href: string): boolean {
-  const value = href.trim();
-  // eslint-disable-next-line no-control-regex
-  if (value === "" || /[\s\\\u0000-\u001f\u007f]/.test(value)) return false;
-  if (/^mailto:/i.test(value)) return value.length > "mailto:".length;
-  if (/^https:\/\//i.test(value)) {
-    try {
-      const url = new URL(value);
-      return url.protocol === "https:" && url.hostname !== "" && url.username === "" && url.password === "";
-    } catch {
-      return false;
-    }
-  }
-  return /^\/(?![/\\])/.test(value) || value === "/";
-}
 
 export function sanitizeBlogPostHtml(html: string): string {
   if (html.length > MAX_BLOG_POST_HTML_LENGTH) {

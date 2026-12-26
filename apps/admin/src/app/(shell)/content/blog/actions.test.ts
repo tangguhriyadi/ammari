@@ -15,6 +15,7 @@ const m = vi.hoisted(() => ({
   unpublishBlogPost: vi.fn(),
   changeBlogPostSlug: vi.fn(),
   deleteBlogPost: vi.fn(),
+  uploadBlogPostImage: vi.fn(),
 }));
 vi.mock("@/lib/revalidate", () => ({ revalidateBlog: m.revalidateBlog }));
 vi.mock("@/lib/admin-revalidate", () => ({ revalidateAdmin: m.revalidateAdmin }));
@@ -24,9 +25,26 @@ vi.mock("@/lib/content/blog", () => ({
   unpublishBlogPost: m.unpublishBlogPost,
   changeBlogPostSlug: m.changeBlogPostSlug,
   deleteBlogPost: m.deleteBlogPost,
+  uploadBlogPostImage: m.uploadBlogPostImage,
 }));
 
-const { createBlogPostAction, saveBlogPostAction, publishBlogPostAction, unpublishBlogPostAction, changeBlogPostSlugAction, deleteBlogPostAction } = await import("./actions");
+const {
+  createBlogPostAction,
+  saveBlogPostAction,
+  publishBlogPostAction,
+  unpublishBlogPostAction,
+  changeBlogPostSlugAction,
+  deleteBlogPostAction,
+  uploadBlogImageAction,
+} = await import("./actions");
+
+function uploadForm(overrides: Record<string, string | null> = {}): FormData {
+  const formData = new FormData();
+  const values: Record<string, string | null> = { postId: ID, kind: "inline", variant: "desktop", ...overrides };
+  for (const [key, value] of Object.entries(values)) if (value !== null) formData.set(key, value);
+  formData.set("file", new File([new Uint8Array([0xff, 0xd8, 0xff])], "foto.jpg", { type: "image/jpeg" }));
+  return formData;
+}
 
 const ID = "0b6f6a2e-4c1d-4a8e-9f2b-1c3d5e7f9a0b";
 const FIELDS = { title: "Judul", slug: "judul-artikel", excerpt: "", bodyHtml: "<p>Isi</p>", seoTitle: "", seoDescription: "", productIds: [] };
@@ -55,6 +73,7 @@ const ALL_ACTIONS: [string, () => Promise<unknown>][] = [
   ["unpublish", () => unpublishBlogPostAction({ id: ID, revision: 1 })],
   ["change slug", () => changeBlogPostSlugAction({ id: ID, revision: 1, newSlug: "slug-baru" })],
   ["delete", () => deleteBlogPostAction({ id: ID, revision: 1 })],
+  ["upload image", () => uploadBlogImageAction(uploadForm())],
 ];
 
 describe("every blog action requires content.manage", () => {
@@ -64,7 +83,7 @@ describe("every blog action requires content.manage", () => {
       await expect(run()).rejects.toThrow();
       getStaffSessionMock.mockResolvedValueOnce(null);
       await expect(run()).rejects.toThrow();
-      for (const write of [m.createBlogPost, m.saveBlogPost, m.unpublishBlogPost, m.changeBlogPostSlug, m.deleteBlogPost]) {
+      for (const write of [m.createBlogPost, m.saveBlogPost, m.unpublishBlogPost, m.changeBlogPostSlug, m.deleteBlogPost, m.uploadBlogPostImage]) {
         expect(write).not.toHaveBeenCalled();
       }
     });
@@ -140,5 +159,33 @@ describe("storefront revalidation", () => {
     m.unpublishBlogPost.mockRejectedValueOnce(new ActionError("Artikel ini baru diubah di tab/perangkat lain. Muat ulang halaman."));
     expect(await unpublishBlogPostAction({ id: ID, revision: 1 })).toEqual({ ok: false, error: "Artikel ini baru diubah di tab/perangkat lain. Muat ulang halaman." });
     expect(m.revalidateBlog).not.toHaveBeenCalled();
+  });
+});
+
+describe("uploadBlogImageAction", () => {
+  beforeEach(() => {
+    getStaffSessionMock.mockResolvedValue(session(["content.manage"]));
+  });
+
+  test("a bad post id, kind or variant, or no file, never reaches the upload", async () => {
+    const bad: Record<string, string | null>[] = [{ postId: "bukan-uuid" }, { kind: "avatar" }, { variant: "tablet" }, { postId: null }];
+    for (const overrides of bad) {
+      expect(await uploadBlogImageAction(uploadForm(overrides))).toMatchObject({ ok: false });
+    }
+    const noFile = uploadForm();
+    noFile.delete("file");
+    expect(await uploadBlogImageAction(noFile)).toEqual({ ok: false, error: "File tidak ditemukan." });
+    expect(m.uploadBlogPostImage).not.toHaveBeenCalled();
+  });
+
+  test("passes the post, kind, variant and the file's bytes; a refusal comes back as an error", async () => {
+    const uploaded = { storageKey: `content/blog/${ID}/x`, width: 800, height: 600, previewUrl: "https://cdn.test/x.webp", sizes: [400, 800] };
+    m.uploadBlogPostImage.mockResolvedValueOnce(uploaded);
+    expect(await uploadBlogImageAction(uploadForm({ kind: "cover", variant: "mobile" }))).toEqual({ ok: true, data: uploaded });
+    expect(m.uploadBlogPostImage).toHaveBeenCalledWith({ postId: ID, kind: "cover", variant: "mobile", fileBuffer: expect.any(Buffer) });
+
+    const { ActionError } = await import("@/lib/errors");
+    m.uploadBlogPostImage.mockRejectedValueOnce(new ActionError("Artikel tidak ditemukan atau sudah dihapus."));
+    expect(await uploadBlogImageAction(uploadForm())).toEqual({ ok: false, error: "Artikel tidak ditemukan atau sudah dihapus." });
   });
 });

@@ -48,6 +48,86 @@ function optionalText(max: number, tooLong: string) {
     .transform((value) => (value === "" ? null : value));
 }
 
+export const BLOG_IMAGE_ALT_MAX_LENGTH = 200;
+export const BLOG_IMAGE_CAPTION_MAX_LENGTH = 300;
+
+const UUID_SOURCE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+/** Same segment rule as parseBlogCoverImage (@ammari/db/blog-rules): no `..`, scheme or slash. */
+const STORAGE_KEY_REGEX = /^[a-z0-9_-]+(?:\/[a-z0-9_-]+)*$/;
+/** The widths the upload pipeline writes (lib/products/image-processing.ts IMAGE_SIZES +
+ * RETINA_IMAGE_SIZES); a srcset entry for any other width would point at nothing. */
+const STORED_IMAGE_WIDTHS = [400, 800, 1600, 2400, 3200];
+const imageSizesSchema = z
+  .array(z.number().refine((width) => STORED_IMAGE_WIDTHS.includes(width), "Ukuran foto tidak valid."))
+  .min(1)
+  .max(STORED_IMAGE_WIDTHS.length);
+/** Generous for any photo the pipeline accepts (its input limit is 40 MP). */
+const dimensionSchema = z.number().int().positive().max(20_000);
+
+/** The cover as the editor sends it: the upload's key and size, alt text, and the optional phone
+ * crop (all three mobile fields or none). Where the key may point (this post's own folder) is
+ * checked by lib/content/blog.ts, which knows the post id. */
+export const blogCoverImageSchema = z
+  .object({
+    storageKey: z.string().regex(STORAGE_KEY_REGEX, "Foto sampul tidak valid."),
+    altText: z
+      .string()
+      .trim()
+      .min(1, "Teks alternatif foto sampul wajib diisi.")
+      .max(BLOG_IMAGE_ALT_MAX_LENGTH, `Teks alternatif maksimal ${BLOG_IMAGE_ALT_MAX_LENGTH} karakter.`),
+    width: dimensionSchema,
+    height: dimensionSchema,
+    mobileStorageKey: z.string().regex(STORAGE_KEY_REGEX, "Foto versi HP tidak valid.").nullable(),
+    mobileWidth: dimensionSchema.nullable(),
+    mobileHeight: dimensionSchema.nullable(),
+    sizes: imageSizesSchema.optional(),
+    mobileSizes: imageSizesSchema.optional(),
+  })
+  .refine(
+    (cover) => {
+      const set = [cover.mobileStorageKey, cover.mobileWidth, cover.mobileHeight].filter((value) => value !== null).length;
+      return set === 0 || set === 3;
+    },
+    { message: "Foto versi HP tidak lengkap. Unggah ulang.", path: ["mobileStorageKey"] },
+  );
+
+/** True when `storageKey` is an image of this post: `[<env prefix>/]content/blog/<postId>/<uuid>`.
+ * A cover or body image of another post is refused on save, because the orphan cleanup after a
+ * save deletes the images a post stops using, and must never reach another post's files. */
+export function isBlogImageKeyOfPost(storageKey: string, postId: string): boolean {
+  // The id is spliced into a pattern: anything but a lowercase UUID matches nothing.
+  if (!new RegExp(`^${UUID_SOURCE}$`).test(postId)) return false;
+  return new RegExp(`^(?:[a-z0-9_-]+/)*content/blog/${postId}/${UUID_SOURCE}$`).test(storageKey);
+}
+
+/** Every inline image key in (sanitized) body HTML, in document order, without duplicates. */
+export function blogBodyImageKeys(html: string): string[] {
+  const keys = new Set<string>();
+  for (const match of html.matchAll(/<img\b[^>]*?\bdata-key="([^"]+)"/gi)) keys.add(match[1]!);
+  return [...keys];
+}
+
+/** The storefront's rule (apps/web lib/seo/llms-txt.ts): never name the shipping origin or the
+ * payment gateway. Owner answer 9 keeps it for the blog as a warning in the editor. */
+const FORBIDDEN_TEXT = /dikirim\s+dari|\bbandung\b|midtrans/i;
+
+/** Soft warnings under the editor (plan §4.2). They never block a save or a publish. */
+export function blogLintWarnings(input: { title: string; excerpt: string; bodyHtml: string }): string[] {
+  const warnings: string[] = [];
+  // Photo alt text is published too (and read by screen readers and crawlers).
+  const altText = [...input.bodyHtml.matchAll(/\balt="([^"]*)"/gi)].map((match) => match[1]).join(" ");
+  const bodyText = `${input.bodyHtml.replace(/<[^>]*>/g, " ").replace(/&nbsp;/gi, " ")} ${altText}`;
+  if (FORBIDDEN_TEXT.test(`${input.title}\n${input.excerpt}\n${bodyText}`)) {
+    warnings.push('Artikel menyebut kota asal pengiriman atau nama payment gateway (mis. "Bandung", "dikirim dari"). Toko online tidak pernah menyebutnya: hapus kata itu.');
+  }
+  const firstH2 = input.bodyHtml.search(/<h2[\s>]/i);
+  const firstH3 = input.bodyHtml.search(/<h3[\s>]/i);
+  if (firstH3 !== -1 && (firstH2 === -1 || firstH3 < firstH2)) {
+    warnings.push("Ada subjudul (H3) sebelum judul bagian (H2). Mulai bagian dengan H2 agar struktur artikel jelas untuk Google.");
+  }
+  return warnings;
+}
+
 /** The text fields the editor sends on every save and publish. */
 export const blogPostFieldsSchema = z.object({
   title: z.string().trim().min(1, "Judul wajib diisi.").max(BLOG_TITLE_MAX_LENGTH, `Judul maksimal ${BLOG_TITLE_MAX_LENGTH} karakter.`),
@@ -61,6 +141,8 @@ export const blogPostFieldsSchema = z.object({
     .array(z.uuid("Produk tidak valid."))
     .max(BLOG_MAX_LINKED_PRODUCTS, `Maksimal ${BLOG_MAX_LINKED_PRODUCTS} produk per artikel.`)
     .refine((ids) => new Set(ids).size === ids.length, "Produk yang sama dipilih lebih dari sekali."),
+  /** null removes the cover; absent (undefined) leaves it as it is. */
+  coverImage: blogCoverImageSchema.nullable().optional(),
 });
 export type BlogPostFieldsInput = z.input<typeof blogPostFieldsSchema>;
 export type BlogPostFields = z.output<typeof blogPostFieldsSchema>;

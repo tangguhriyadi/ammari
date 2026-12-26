@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 
-// Direct ammari_e2e access for content-blog.spec.ts: things the S2 admin cannot do yet (the cover
-// upload is S3), a publishable product for the picker, and reading the redirect table. Same
+// Direct ammari_e2e access for content-blog.spec.ts: a publishable product for the picker, and
+// reading back what the admin stored (post row, redirect table). Same
 // fail-closed guards as link-page-seed.ts. Touches only rows this spec creates (title or name
 // prefix "E2E Blog").
 
@@ -25,22 +25,6 @@ async function e2eDb() {
 
 export const E2E_BLOG_PREFIX = "E2E Blog";
 
-const COVER = {
-  storageKey: "content/blog/e2e/cover",
-  altText: "Gamis contoh",
-  width: 1600,
-  height: 900,
-  mobileStorageKey: null,
-  mobileWidth: null,
-  mobileHeight: null,
-};
-
-/** Stands in for the S3 cover upload. */
-export async function setBlogCover(postId: string): Promise<void> {
-  const { db, sql } = await e2eDb();
-  await db.execute(sql`update blog_posts set cover_image = ${JSON.stringify(COVER)}::jsonb where id = ${postId}`);
-}
-
 /** An active product published on the storefront (all the picker needs), with its own fabric. */
 export async function createPublishedProduct(label: string): Promise<{ id: string; name: string }> {
   const { db, sql } = await e2eDb();
@@ -61,12 +45,21 @@ export async function blogRedirectTarget(fromSlug: string): Promise<string | nul
   return row?.slug ?? null;
 }
 
-export async function blogPostState(postId: string): Promise<{ status: string; deleted: boolean; slug: string } | null> {
+export interface BlogPostState {
+  status: string;
+  deleted: boolean;
+  slug: string;
+  bodyHtml: string;
+  coverStorageKey: string | null;
+  coverAltText: string | null;
+  ogImageKey: string | null;
+}
+
+export async function blogPostState(postId: string): Promise<BlogPostState | null> {
   const { db, sql } = await e2eDb();
-  const [row] = (await db.execute(sql`select status, deleted_at is not null as deleted, slug from blog_posts where id = ${postId}`)) as unknown as {
-    status: string;
-    deleted: boolean;
-    slug: string;
-  }[];
+  const [row] = (await db.execute(sql`
+    select status, deleted_at is not null as deleted, slug, body_html as "bodyHtml",
+      cover_image->>'storageKey' as "coverStorageKey", cover_image->>'altText' as "coverAltText", og_image_key as "ogImageKey"
+    from blog_posts where id = ${postId}`)) as unknown as BlogPostState[];
   return row ?? null;
 }

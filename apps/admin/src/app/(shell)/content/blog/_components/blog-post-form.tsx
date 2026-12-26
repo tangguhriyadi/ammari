@@ -7,11 +7,13 @@ import { formatDateTime } from "@ammari/ui/lib";
 import { BLOG_EXCERPT_MAX_LENGTH, BLOG_SEO_DESCRIPTION_MAX_LENGTH, BLOG_SEO_TITLE_MAX_LENGTH } from "@ammari/db/blog-rules";
 import type { ActionResult } from "@/lib/action-result";
 import type { BlogLinkedProduct, BlogProductOption } from "@/lib/content/blog";
-import { slugifyBlogTitle, type BlogDisplayStatus } from "@/lib/content/blog-schemas";
+import { blogLintWarnings, slugifyBlogTitle, type BlogDisplayStatus, type BlogPostFieldsInput } from "@/lib/content/blog-schemas";
 import { jakartaLocalToUtc, utcToJakartaLocal } from "@/lib/products/discount";
 import { STOREFRONT_STALE_MESSAGE } from "@/lib/storefront-stale";
 import { useUnsavedChangesGuard } from "@/lib/use-unsaved-changes-guard";
 import { RichTextEditor } from "@/app/(shell)/products/_components/rich-text-editor";
+import type { BodyImageUpload } from "@/app/(shell)/products/_components/rich-text-blog-dialogs";
+import { ContentImageField, type ContentImageFieldValue, type ContentImageUpload } from "@/app/(shell)/content/_components/content-image-field";
 import {
   changeBlogPostSlugAction,
   createBlogPostAction,
@@ -19,15 +21,17 @@ import {
   publishBlogPostAction,
   saveBlogPostAction,
   unpublishBlogPostAction,
+  uploadBlogImageAction,
   type BlogWriteData,
 } from "../actions";
 import { BlogProductPicker } from "./blog-product-picker";
 import { BlogStatusBadge } from "./blog-status-badge";
 import { GooglePreview } from "./google-preview";
 
-// The blog post editor (docs/plans/blog.md §5.2). S2 scope: text fields, slug, SEO with the
-// Google preview, linked products, status and publish date, delete. The cover upload and the
-// body's h3/link/image tools come in S3; "Pratinjau" comes with the storefront preview route (S4).
+// The blog post editor (docs/plans/blog.md §5.2): text fields, slug, cover (S3), body with h2/h3,
+// links and images (S3), SEO with the Google preview, linked products, status and publish date,
+// delete. "Pratinjau" comes with the storefront preview route (S4). Images are keyed by post id,
+// so the cover and body photos are disabled until the first save.
 //
 // Every successful write refreshes the page, and the page remounts this form with `key` set to
 // the new revision, so the form always starts from what the server saved (including the
@@ -44,7 +48,9 @@ export interface BlogPostFormPost {
   seoDescription: string | null;
   displayStatus: BlogDisplayStatus;
   publishedAt: Date | null;
-  hasCover: boolean;
+  cover: ContentImageFieldValue | null;
+  /** Preview URLs of the body's images, by storage key (built on the server). */
+  imagePreviewUrls: Record<string, string>;
   products: BlogLinkedProduct[];
   slugLocked: boolean;
 }
@@ -69,6 +75,32 @@ function initialValues(post: BlogPostFormPost | undefined): TextValues {
   };
 }
 
+type CoverInput = NonNullable<BlogPostFieldsInput["coverImage"]>;
+
+function coverPayload(cover: ContentImageFieldValue | null): CoverInput | null {
+  if (!cover) return null;
+  return {
+    storageKey: cover.storageKey,
+    altText: cover.altText,
+    width: cover.width,
+    height: cover.height,
+    mobileStorageKey: cover.mobile?.storageKey ?? null,
+    mobileWidth: cover.mobile?.width ?? null,
+    mobileHeight: cover.mobile?.height ?? null,
+    ...(cover.sizes ? { sizes: cover.sizes } : {}),
+    ...(cover.mobile?.sizes ? { mobileSizes: cover.mobile.sizes } : {}),
+  };
+}
+
+function uploadFormData(postId: string, kind: "cover" | "inline", variant: "desktop" | "mobile", file: File, fileName: string): FormData {
+  const formData = new FormData();
+  formData.set("postId", postId);
+  formData.set("kind", kind);
+  formData.set("variant", variant);
+  formData.set("file", file, fileName);
+  return formData;
+}
+
 function Counter({ value, max, id }: { value: string; max: number; id: string }) {
   const length = value.trim().length;
   return (
@@ -88,6 +120,8 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
   const [values, setValues] = useState<TextValues>(() => initialValues(post));
   const [savedValues] = useState<TextValues>(() => initialValues(post));
   const [linked, setLinked] = useState<BlogLinkedProduct[]>(post?.products ?? []);
+  const [cover, setCover] = useState<ContentImageFieldValue | null>(post?.cover ?? null);
+  const [coverUploading, setCoverUploading] = useState(false);
   const [publishAt, setPublishAt] = useState(isPublished && post?.publishedAt ? utcToJakartaLocal(post.publishedAt) : "");
   const savedPublishAt = isPublished && post?.publishedAt ? utcToJakartaLocal(post.publishedAt) : "";
   // The slug follows the title until it is edited by hand, or once the post has been published.
@@ -101,6 +135,8 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
   // /new create a duplicate draft) and the unsaved-changes guard stays off.
   const [settled, setSettled] = useState(false);
   const busy = pending || settled;
+  // Writes wait for a cover upload in flight; the fields stay editable meanwhile.
+  const writeBlocked = busy || coverUploading;
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [slugDialogOpen, setSlugDialogOpen] = useState(false);
   const [newSlug, setNewSlug] = useState(post?.slug ?? "");
@@ -110,8 +146,12 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
   const [seoOpen, setSeoOpen] = useState(() => Boolean(post?.seoTitle || post?.seoDescription));
 
   const productsChanged = linked.map((product) => product.id).join(",") !== (post?.products ?? []).map((product) => product.id).join(",");
+  const coverChanged = JSON.stringify(coverPayload(cover)) !== JSON.stringify(coverPayload(post?.cover ?? null));
   const hasUnsavedEdits =
-    (Object.keys(values) as (keyof TextValues)[]).some((key) => values[key] !== savedValues[key]) || productsChanged || publishAt !== savedPublishAt;
+    (Object.keys(values) as (keyof TextValues)[]).some((key) => values[key] !== savedValues[key]) ||
+    productsChanged ||
+    coverChanged ||
+    publishAt !== savedPublishAt;
   useUnsavedChangesGuard(hasUnsavedEdits && !busy);
 
   function update<K extends keyof TextValues>(key: K, value: TextValues[K]) {
@@ -122,9 +162,16 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
     });
   }
 
-  function fieldsPayload() {
-    return { ...values, productIds: linked.map((product) => product.id) };
+  function fieldsPayload(): BlogPostFieldsInput {
+    // A never-saved post has no cover (images need the post id): leave the field out.
+    return { ...values, productIds: linked.map((product) => product.id), ...(post ? { coverImage: coverPayload(cover) } : {}) };
   }
+
+  const uploadCover: ContentImageUpload | undefined = post
+    ? (variant, file, fileName) => uploadBlogImageAction(uploadFormData(post.id, "cover", variant, file, fileName))
+    : undefined;
+  const uploadBodyImage: BodyImageUpload | null = post ? (file, fileName) => uploadBlogImageAction(uploadFormData(post.id, "inline", "desktop", file, fileName)) : null;
+  const lintWarnings = blogLintWarnings(values);
 
   function finish(result: ActionResult<BlogWriteData>, successMessage: string, onDone: (data: BlogWriteData) => void) {
     if (!result.ok) {
@@ -230,7 +277,7 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          handleSave();
+          if (!writeBlocked) handleSave();
         }}
         className="flex max-w-3xl flex-col gap-4"
         data-testid="blog-post-form"
@@ -248,7 +295,7 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
             <Label htmlFor="blog-title" required>
               Judul
             </Label>
-            <Input id="blog-title" value={values.title} onChange={(event) => update("title", event.target.value)} error={fieldErrors.title} required />
+            <Input id="blog-title" readOnly={busy} value={values.title} onChange={(event) => update("title", event.target.value)} error={fieldErrors.title} required />
           </div>
 
           <div className="flex flex-col gap-1.5">
@@ -260,7 +307,7 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
               <Input
                 id="blog-slug"
                 value={values.slug}
-                readOnly={post?.slugLocked}
+                readOnly={post?.slugLocked || busy}
                 aria-describedby="blog-slug-hint"
                 onChange={(event) => {
                   setSlugFollowsTitle(false);
@@ -301,6 +348,7 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
             </div>
             <Textarea
               id="blog-excerpt"
+              readOnly={busy}
               rows={3}
               value={values.excerpt}
               onChange={(event) => update("excerpt", event.target.value)}
@@ -316,9 +364,23 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
           {neverSaved ? (
             <p className="text-sm text-neutral-600">Simpan draf dulu untuk menambahkan foto.</p>
           ) : (
-            <p className="text-sm text-neutral-600">
-              {post?.hasCover ? "Foto sampul sudah ada." : "Belum ada foto sampul."} Unggah foto sampul akan segera tersedia. Foto sampul wajib sebelum terbit.
-            </p>
+            <>
+              <p className="text-sm text-neutral-600">Tampil di atas artikel, di daftar artikel, dan saat link dibagikan. Wajib sebelum terbit.</p>
+              <ContentImageField
+                upload={uploadCover}
+                label="Foto sampul"
+                value={cover}
+                onChange={setCover}
+                allowMobileCrop
+                mobileTitle="Foto versi HP (opsional)"
+                mobileHelp="Dipakai di layar sempit (ponsel) jika diisi. Jika tidak, foto sampul dipakai untuk semua ukuran layar."
+                mobileButtonLabel="Unggah foto versi HP"
+                lowResolutionBelowLongEdge={1600}
+                disabled={busy}
+                onUploadingChange={setCoverUploading}
+                data-testid="blog-cover-field"
+              />
+            </>
           )}
           {fieldErrors.coverImage && <FieldError id="blog-cover-error">{fieldErrors.coverImage}</FieldError>}
         </Card>
@@ -330,9 +392,24 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
             content={values.bodyHtml}
             onChange={(html) => update("bodyHtml", html)}
             error={fieldErrors.bodyHtml}
-            allowHeading
+            headingLevels={[2, 3]}
+            allowLinks
+            allowImages
+            imageUpload={uploadBodyImage}
+            imagesDisabledHint="Simpan draf dulu untuk menambahkan foto."
+            imagePreviewUrls={post?.imagePreviewUrls}
+            disabled={busy}
             data-testid="blog-body-editor"
           />
+          {lintWarnings.length > 0 && (
+            <ul className="flex flex-col gap-1" data-testid="blog-lint-warnings">
+              {lintWarnings.map((warning) => (
+                <li key={warning} className="text-sm text-amber-800">
+                  {warning}
+                </li>
+              ))}
+            </ul>
+          )}
         </Card>
 
         <Card className="flex flex-col gap-3" data-testid="blog-products-section">
@@ -361,6 +438,7 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
               </div>
               <Input
                 id="blog-seo-title"
+                readOnly={busy}
                 value={values.seoTitle}
                 placeholder={seoTitleFallback || "Kosongkan untuk memakai judul"}
                 onChange={(event) => update("seoTitle", event.target.value)}
@@ -375,6 +453,7 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
               </div>
               <Textarea
                 id="blog-seo-description"
+                readOnly={busy}
                 rows={2}
                 value={values.seoDescription}
                 placeholder={seoDescriptionFallback || "Kosongkan untuk memakai ringkasan"}
@@ -399,6 +478,7 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
               <Input
                 id="blog-publish-at"
                 type="datetime-local"
+                readOnly={busy}
                 value={publishAt}
                 onChange={(event) => setPublishAt(event.target.value)}
                 error={fieldErrors.publishedAt}
@@ -420,13 +500,13 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
                   type="button"
                   variant="secondary"
                   onClick={handleUnpublish}
-                  disabled={busy || hasUnsavedEdits}
+                  disabled={writeBlocked || hasUnsavedEdits}
                   title={hasUnsavedEdits ? "Simpan dulu perubahan lain" : undefined}
                 >
                   Jadikan draf
                 </Button>
               ) : (
-                <Button type="button" onClick={handlePublish} loading={pending} disabled={busy}>
+                <Button type="button" onClick={handlePublish} loading={pending} disabled={writeBlocked}>
                   {scheduledFuture ? "Jadwalkan" : "Terbitkan"}
                 </Button>
               )}
@@ -441,7 +521,7 @@ export function BlogPostForm({ post, productOptions }: { post?: BlogPostFormPost
         )}
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" variant={post && !isPublished ? "secondary" : "primary"} loading={pending} disabled={busy}>
+          <Button type="submit" variant={post && !isPublished ? "secondary" : "primary"} loading={pending} disabled={writeBlocked}>
             {isPublished ? "Simpan perubahan" : "Simpan draf"}
           </Button>
           {post && (

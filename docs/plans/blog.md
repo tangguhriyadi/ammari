@@ -1,8 +1,8 @@
 # Plan: Blog "Catatan Ammari" (`/blog`)
 
 Status (2026-12-25): **Approved.** The owner answered all of §12 on 2026-12-25, and the answers are
-written into the sections below. **S1 and S2 built** (see the S1 and S2 notes at the end of §10); S3–S6
-are not built yet.
+written into the sections below. **S1, S2 and S3 built** (see the S1, S2 and S3 notes at the end of §10);
+S4–S6 are not built yet.
 
 Goal: the owner's wife can write, schedule and publish articles from admin (Konten → Blog), and
 they appear on the main site at `/blog` with full SEO/GEO plumbing (JSON-LD, sitemap, llms.txt,
@@ -652,6 +652,128 @@ and there is nothing for the storefront to show.
   a publish was not reliably visible within the same apps/web process. S4 must verify that
   tag-revalidation of the blog caches actually shows a publish on the next request (the plan's
   `fresh-after-save` e2e), before relying on it.
+
+### S3 notes (built 2026-12-26; where the build differs from or adds to the text above)
+
+- **No migration.** S3 is admin code on the S1 columns (`cover_image`, `og_image_key`), plus
+  one new subpath in `@ammari/content-sanitize`. Rollback to S2 hides the cover field and the new
+  editor tools again. Covers and body images already saved stay in the DB and the bucket, and S2
+  keeps them as they are, because it never sends `coverImage`.
+- **Cover** (§5.2):
+  - The cover uses the shared `ContentImageField` with a new `upload` prop, so it goes under
+    `content/blog/<postId>/<imageId>` through the same pipeline: sniff, EXIF rotate, metadata
+    strip, WebP 400/800/1600 (+ retina).
+  - Alt text is required. The optional phone crop ("Foto versi HP") is supported. Below 1600 px the
+    long-edge hint shows.
+  - The cover is part of the editor's save, so it carries the same revision guard.
+  - `coverImage` absent means unchanged, and `null` removes the cover. A published post cannot drop
+    its cover.
+- **OG JPEG:** `generateHeroOgImage` is reused unchanged. It writes `<coverKey>/og.jpg` (1200×630),
+  stored in `og_image_key`.
+  - It is generated when the cover changes, or when an earlier attempt failed (null).
+  - It runs before the transaction, from an unlocked read of the same revision, which the
+    transaction re-checks. No pooled connection is held during the S3 calls.
+  - It never fails the save: null falls back to the site OG image.
+- **Upload action:** `uploadBlogImageAction(formData: postId, kind cover|inline, variant)`.
+  - It requires `content.manage`, and the post must exist and not be deleted.
+  - Inline images have no phone crop.
+  - **Inline minimum is 600×300.** The plan named no minimum. A body image renders at the text
+    column's width; the cover keeps the homepage's 1200×600.
+- **Editor** (§4.2): `RichTextEditor` grew opt-in props. The product description and info-page
+  editors are unchanged, and `allowHeading` is kept as an alias for `[2]`.
+  - **Props:**
+    - `headingLevels`;
+    - `allowLinks`;
+    - `allowImages`, which also takes `imageUpload`, `imagePreviewUrls` and `imagesDisabledHint`.
+  - **Links are a small custom mark, not `@tiptap/extension-link`.** The custom mark has no autolink
+    and no linkify dependency, and needs no new package. Its href check is
+    `isAllowedBlogHref` from the new client-safe subpath `@ammari/content-sanitize/blog-href`, the
+    exact function the server sanitizer uses.
+  - **`blogImage`** is an atom node serialized as
+    `figure > img[data-key alt width height data-sizes] + figcaption`, with no `src`. The editor
+    shows previews from server-built URLs keyed by storage key.
+  - **The caption is plain text**, a node attribute. §4.1 also allows `em`; the editor does not
+    produce it.
+  - **Dialogs** are portalled to `<body>`, so Enter confirms the dialog and never saves the post.
+    They are:
+    - link: Enter confirms, and empty removes the link;
+    - "Tambah foto": file, required alt, optional caption;
+    - "Ubah keterangan foto": shown when an image is selected.
+  - **Toolbar:**
+    - active states come from `useEditorState`, since TipTap 3 does not re-render on every
+      transaction;
+    - commands run on click, with mousedown only keeping the selection, so screen readers can
+      use them;
+    - the contenteditable is a labelled `role="textbox"`.
+  - **Paste guard:**
+    - an image-only paste or drop is refused with a toast;
+    - pasted `<img>` the editor did not upload is stripped, so cut-and-paste of the post's own
+      image still works;
+    - a mixed paste (text plus image, as Word copies) keeps its text.
+  - **While a save is in flight:** the editor and fields are read-only, and saving waits for a
+    cover upload in flight.
+- **Lint row** (`blogLintWarnings`, soft, never blocks):
+  - the storefront's forbidden-text rule (`dikirim dari`, `bandung`, `midtrans`), over the
+    title, excerpt, body and image alt text;
+  - an h3 before any h2.
+- **Server-side image rules** (lib/content/blog.ts):
+  - Every cover and body key must be this post's own, under this deploy's key prefix:
+    `<S3_KEY_PREFIX>content/blog/<postId>/<uuid>`.
+  - A key that is new in this save must exist in storage (its 400px variant). This catches an
+    editor Undo that brings back an image a previous save already deleted.
+  - A never-saved post cannot carry images.
+  - Cover dimensions are capped at 20 000 px, and `sizes` must be widths the pipeline writes.
+- **Orphan cleanup:**
+  - It runs after the save commits: keys of the stored cover and body minus the keys still used,
+    limited to this post's own folder. It also removes an old cover's og.jpg.
+  - It never throws. Soft delete keeps every image.
+  - Uploaded but never saved images stay orphans, the accepted trade-off of upload-then-reference.
+- **Tests:**
+  - `rich-text-blog-extensions.test.ts` (7, jsdom) checks the editor ↔ sanitizer contract both
+    ways (h2/h3, links, figures with and without a caption), bad links and images dropped on
+    load, node view previews, and the paste guard;
+  - `blog.test.ts` (+11 image tests, 31 in all): cover save and publish, OG 1200×630, OG retry,
+    replace and remove cleanup, a refused save deleting nothing, another post's or deploy's key
+    refused, a missing key refused, images refused on create, upload checks, soft delete keeping
+    images;
+  - `blog-schemas.test.ts` (+7, 20 in all);
+  - `actions.test.ts` (+3, 16 in all: upload RBAC, validation, wiring);
+  - e2e `content-blog.spec.ts`:
+    - never-saved: "Foto" is disabled with the hint;
+    - the write flow uploads a real cover (memory storage), checks the stored key, alt and og key,
+      adds an h3, a link (bad href refused, Enter confirms without saving) and a body photo (alt
+      required), checks the stored body shape, and shows both lint warnings;
+    - the e2e helper's direct cover write (`setBlogCover`) is gone.
+- **`/code-review` follow-ups** (TypeScript, React and security reviewers; no CRITICAL findings).
+  Fixed in S3:
+  - an Undo could bring back an image already deleted: new keys are now checked against storage;
+  - the OG JPEG was generated inside the transaction;
+  - the env prefix was not pinned;
+  - ids are now lowercased at the action boundary;
+  - `isBlogImageKeyOfPost` now validates its id before building a pattern;
+  - cover dimension and size bounds;
+  - writes are now held during a cover upload, and the fields are read-only while saving;
+  - the paste guard swallowed mixed text+image pastes;
+  - dialogs: focus restored on cancel, Enter confirms, `useId` ids, aria-required and
+    describedby;
+  - the toolbar now runs commands on click;
+  - the contenteditable now has a name;
+  - `clientValidationError` moved to `lib/products/client-image-validation.ts`, so the plain
+    editors stay light;
+  - `@ammari/content-sanitize` added to `transpilePackages`.
+- **For S4** (accepted here, owned by the storefront session):
+  - Cleanup deletes a live post's old images right after commit, before the storefront
+    revalidates. A cached page, or a failed revalidation (up to the 1 h TTL), can briefly point at
+    deleted image variants. S4 should either delay deletion for live posts until revalidation
+    succeeds, or accept and document the window.
+  - Alt and caption lengths are capped only in the dialog. The 200 000-character body cap
+    applies, and the renderer must not assume short alt text.
+- **Not changed:**
+  - "Hapus foto" has no confirm (Undo covers it);
+  - focus after a product reorder.
+- **Test-only quirk:** in `next dev`, a keystroke sent in the same instant as a click in the
+  editor can land at the old caret. The e2e pauses 150 ms after placing the caret. No person
+  types that fast.
 
 ## 11. Known limits / follow-ups
 

@@ -10,3 +10,10 @@ import type { HomepageSectionKey } from "@ammari/db/schema";
 export function buildContentImageStorageKey(params: { keyPrefix: string; sectionKey: HomepageSectionKey; imageId: string }): string {
   return `${params.keyPrefix}content/${params.sectionKey}/${params.imageId}`;
 }
+
+/** A blog image (cover or inline, docs/plans/blog.md §1): `content/blog/<postId>/<imageId>`, the
+ * shape `BLOG_IMAGE_KEY_PATTERN` (@ammari/content-sanitize) accepts in a body. Keyed by post id,
+ * which is why images can only be added once the post has been saved. */
+export function buildBlogImageStorageKey(params: { keyPrefix: string; postId: string; imageId: string }): string {
+  return `${params.keyPrefix}content/blog/${params.postId}/${params.imageId}`;
+}

@@ -1,15 +1,32 @@
+import sharp from "sharp";
 import { expect, test } from "./fixtures";
 import { loginAs } from "./helpers/login";
-import { blogPostState, blogRedirectTarget, createPublishedProduct, E2E_BLOG_PREFIX, setBlogCover } from "./helpers/blog-seed";
+import { blogPostState, blogRedirectTarget, createPublishedProduct, E2E_BLOG_PREFIX } from "./helpers/blog-seed";
 import { storefrontRevalidateCalls } from "./helpers/storefront-stub";
 import { E2E_ORDERS_EMAIL, E2E_SUPER_ADMIN_EMAIL } from "./global-setup";
 
-// Konten > Blog, S2 (docs/plans/blog.md §5): the never-saved editor, the list at both layouts, the
-// write flow (save, products, SEO preview, publish, schedule, Ubah slug, Jadikan draf, delete) and
-// RBAC. The cover upload is S3, so the spec sets the cover directly before publishing.
+// Konten > Blog (docs/plans/blog.md §5): the never-saved editor, the list at both layouts, the
+// write flow (save, products, SEO preview, cover upload, body h3/link/photo, publish, schedule,
+// Ubah slug, Jadikan draf, delete) and RBAC. Storage is the in-memory driver (playwright.config).
 
+/** Puts the caret at the end of the editor's last block: a click at the right edge of its line
+ * (key presses like End behave differently per platform). */
+async function caretToEnd(editor: import("@playwright/test").Locator): Promise<void> {
+  const last = editor.locator(":scope > *").last();
+  const box = (await last.boundingBox())!;
+  await last.click({ position: { x: box.width - 2, y: box.height / 2 } });
+  // ProseMirror settles a mouse selection asynchronously after mouseup; a keystroke in the same
+  // instant (only a test is that fast) lands at the old caret, the document start.
+  await editor.page().waitForTimeout(150);
+}
 const MOBILE = { width: 390, height: 844 };
 const DESKTOP = { width: 1280, height: 900 };
+
+async function jpegFixture(width: number, height: number): Promise<Buffer> {
+  return sharp({ create: { width, height, channels: 3, background: { r: 105, g: 90, b: 90 } } })
+    .jpeg()
+    .toBuffer();
+}
 
 function unique(label: string): string {
   return `${E2E_BLOG_PREFIX} ${label} ${Date.now()}`;
@@ -54,6 +71,8 @@ test.describe("Konten > Blog", () => {
       await expect(page.getByRole("combobox", { name: "Tambah produk" })).toHaveCount(0);
       await expect(page.getByTestId("blog-publish-section")).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Hapus artikel" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Foto", exact: true })).toBeDisabled();
+      await expect(page.getByTestId("rich-text-images-disabled")).toHaveText("Simpan draf dulu untuk menambahkan foto.");
       await expect(page.getByText("This page couldn't load")).toHaveCount(0);
 
       const title = `${unique("Tips Memilih Gamis Syar'i")} ${viewport.width}`;
@@ -67,6 +86,8 @@ test.describe("Konten > Blog", () => {
       await expect(page.getByTestId("blog-status-badge")).toHaveText("Draf");
       await expect(page.getByRole("combobox", { name: "Tambah produk" })).toBeVisible();
       await expect(page.getByTestId("blog-publish-section")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Foto", exact: true })).toBeEnabled();
+      await expect(page.getByTestId("blog-cover-field").getByRole("button", { name: "Unggah gambar" })).toBeVisible();
     }
   });
 
@@ -95,7 +116,10 @@ test.describe("Konten > Blog", () => {
     await expect(page.getByTestId("blog-post-row").filter({ hasText: title })).toBeVisible();
   });
 
-  test("write flow: products, SEO preview, publish refusals, publish, Ubah slug, schedule, Jadikan draf, delete", async ({ page, request }) => {
+  test("write flow: products, SEO preview, body tools, cover upload, publish refusals, publish, Ubah slug, schedule, Jadikan draf, delete", async ({
+    page,
+    request,
+  }) => {
     await page.setViewportSize(DESKTOP);
     const product = await createPublishedProduct("Tautan");
     const title = unique("Alur");
@@ -110,10 +134,65 @@ test.describe("Konten > Blog", () => {
     await page.getByText("SEO (opsional)").click();
     await page.locator("#blog-seo-title").fill("Panduan gamis untuk busui");
     await expect(page.getByTestId("google-preview")).toContainText("Panduan gamis untuk busui | Ammari");
+    // Body: an h3 before any h2 and the origin city both warn (never block).
+    const body = page.getByTestId("blog-body-editor").locator('[contenteditable="true"]');
+    // Caret at the end of the existing paragraph, then a new line. page.keyboard, not
+    // locator.press, which focuses the contenteditable again.
+    await caretToEnd(body);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Kain dari Bandung");
+    await expect(body.locator(":scope > *").last()).toHaveText("Kain dari Bandung");
+    await page.getByRole("button", { name: "Subjudul (H3)" }).click();
+    const lint = page.getByTestId("blog-lint-warnings");
+    await expect(lint).toContainText("Bandung");
+    await expect(lint).toContainText("H3");
+    await caretToEnd(body);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Lihat ");
+
+    // A link: a bad address is refused in the dialog, a site path is inserted.
+    await page.getByRole("button", { name: "Tautan", exact: true }).click();
+    const linkDialog = page.getByRole("dialog", { name: "Tambah tautan" });
+    await linkDialog.getByLabel("Alamat tautan").fill("javascript:alert(1)");
+    await linkDialog.getByRole("button", { name: "Simpan tautan" }).click();
+    await expect(linkDialog).toContainText("Link harus diawali https://");
+    await linkDialog.getByLabel("Alamat tautan").fill("/blog/panduan-ukuran");
+    // Enter confirms the link, and only the link: the post form behind it is not submitted.
+    const revisionBefore = await page.getByTestId("blog-post-form").getAttribute("data-revision");
+    await linkDialog.getByLabel("Alamat tautan").press("Enter");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByTestId("blog-post-form")).toHaveAttribute("data-revision", revisionBefore!);
+    await expect(page.getByRole("button", { name: "Simpan draf" })).toBeEnabled();
+    await expect(body.locator('a[href="/blog/panduan-ukuran"]')).toBeVisible();
+
+    // A body photo: alt is required, the caption optional.
+    await page.getByRole("button", { name: "Foto", exact: true }).click();
+    const imageDialog = page.getByRole("dialog", { name: "Tambah foto" });
+    await imageDialog.getByTestId("blog-image-file").setInputFiles({ name: "isi.jpg", mimeType: "image/jpeg", buffer: await jpegFixture(900, 600) });
+    await imageDialog.getByRole("button", { name: "Sisipkan foto" }).click();
+    await expect(imageDialog.getByTestId("blog-image-error")).toHaveText("Teks alternatif wajib diisi.");
+    await imageDialog.getByLabel("Teks alternatif (alt)").fill("Detail resleting depan");
+    await imageDialog.getByLabel("Keterangan (opsional)").fill("Resleting depan, busui friendly");
+    await imageDialog.getByRole("button", { name: "Sisipkan foto" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    const bodyImage = page.getByTestId("blog-body-image");
+    await expect(bodyImage.locator("img")).toHaveAttribute("alt", "Detail resleting depan");
+    await expect(bodyImage.locator("img")).toHaveAttribute("src", /^data:image\/webp/);
+    await expect(bodyImage).toContainText("Resleting depan, busui friendly");
     // Waits for the save itself: a reload before it lands would load the old revision, and the
     // next write would rightly be refused as stale.
     await clickAndWaitForRevision(page, "Simpan draf");
     await expect(page.getByTestId("blog-linked-product").filter({ hasText: product.name })).toBeVisible();
+
+    const saved = (await blogPostState(postId))!;
+    expect(saved.bodyHtml).toContain("<h3>Kain dari Bandung</h3>");
+    expect(saved.bodyHtml).toContain('<a href="/blog/panduan-ukuran">/blog/panduan-ukuran</a>');
+    expect(saved.bodyHtml).toMatch(
+      new RegExp(`<figure><img data-key="(?:[a-z0-9_-]+/)*content/blog/${postId}/[0-9a-f-]{36}" alt="Detail resleting depan" width="900" height="600"[^>]*/><figcaption>Resleting depan, busui friendly</figcaption></figure>`),
+    );
+    expect(saved.bodyHtml).not.toContain("src=");
+    // After the reload the photo still shows (preview URL built on the server from the key).
+    await expect(page.getByTestId("blog-body-image").locator("img")).toHaveAttribute("src", /^data:image\/webp/);
 
     // Publishing is refused without an excerpt, then without a cover.
     await page.getByRole("button", { name: "Terbitkan" }).click();
@@ -121,13 +200,22 @@ test.describe("Konten > Blog", () => {
     await page.locator("#blog-excerpt").fill("Ringkasan untuk daftar artikel.");
     await page.getByRole("button", { name: "Terbitkan" }).click();
     await expect(page.getByTestId("blog-form-error")).toHaveText("Foto sampul wajib diisi sebelum artikel terbit.");
+
+    // The cover, through the content image pipeline: alt required, saved with the post.
+    const coverField = page.getByTestId("blog-cover-field");
+    await coverField.getByTestId("content-image-input-desktop").setInputFiles({ name: "sampul.jpg", mimeType: "image/jpeg", buffer: await jpegFixture(1600, 900) });
+    await expect(coverField.getByRole("button", { name: "Ganti gambar" })).toBeVisible();
+    await coverField.getByLabel("Teks alternatif").fill("Gamis hitam di taman");
     // Waits for the save itself: a reload before it lands would load the old revision, and the
     // next write would rightly be refused as stale.
     await clickAndWaitForRevision(page, "Simpan draf");
     await expect(page.getByTestId("blog-form-error")).toHaveCount(0);
+    const withCover = (await blogPostState(postId))!;
+    expect(withCover.coverStorageKey).toMatch(new RegExp(`content/blog/${postId}/[0-9a-f-]{36}$`));
+    expect(withCover.coverAltText).toBe("Gamis hitam di taman");
+    expect(withCover.ogImageKey).toBe(`${withCover.coverStorageKey}/og.jpg`);
+    await expect(page.getByTestId("blog-cover-field").locator("img")).toHaveAttribute("src", /^data:image\/webp/);
 
-    await setBlogCover(postId);
-    await page.reload();
     const callsBefore = (await storefrontRevalidateCalls(request)).length;
     await page.getByRole("button", { name: "Terbitkan" }).click();
     await expect(page.getByTestId("blog-status-badge")).toHaveText("Terbit");

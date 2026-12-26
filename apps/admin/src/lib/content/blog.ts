@@ -7,7 +7,11 @@ import { ContentTooLargeError, sanitizeBlogPostHtml } from "@ammari/content-sani
 import { ActionError, FieldError, isPostgresErrorCode, mapUniqueViolation } from "@/lib/errors";
 import { defaultDb, writeAuditLog, type Database, type Tx } from "@/lib/db";
 import { jakartaLocalToUtc } from "@/lib/products/discount";
-import { blogDisplayStatus, hasBlogBodyText, type BlogDisplayStatus, type BlogPostFields } from "./blog-schemas";
+import { blogBodyImageKeys, blogDisplayStatus, hasBlogBodyText, isBlogImageKeyOfPost, type BlogDisplayStatus, type BlogPostFields } from "./blog-schemas";
+import { cleanupOrphanedContentImages, uploadBlogImage, type ContentImageVariant, type UploadedContentImage } from "./content-image-queries";
+import { generateHeroOgImage } from "./hero-og-image";
+import { getStorageClient, getStorageKeyPrefix } from "@/lib/storage";
+import { buildImageObjectKey } from "@/lib/products/image-keys";
 
 // ---------- Blog "Catatan Ammari": admin reads and writes (docs/plans/blog.md §5) ----------
 //
@@ -18,6 +22,12 @@ import { blogDisplayStatus, hasBlogBodyText, type BlogDisplayStatus, type BlogPo
 // partial unique index (mapped to a field error after the fact, never pre-checked), and linked
 // products are replaced with delete-then-insert in the same transaction: the (post_id,
 // sort_order) unique index is not deferrable, so an in-place reorder would collide mid-statement.
+//
+// Images (S3): the cover and every inline body image live under `content/blog/<postId>/`. A save
+// refuses a key from anywhere else, then deletes, AFTER the transaction commits, the images the
+// post stopped using (old cover, removed body images), the same "database first, storage second"
+// order as the homepage. Soft delete keeps every image. An image uploaded but never saved stays
+// an orphan in the bucket, the accepted trade-off of upload-then-reference (content-image-field).
 //
 // The storefront reads (`@ammari/db/blog`) are separate and untouched by this module.
 
@@ -161,6 +171,7 @@ const POST_COLUMNS = {
   status: blogPosts.status,
   publishedAt: blogPosts.publishedAt,
   coverImage: blogPosts.coverImage,
+  ogImageKey: blogPosts.ogImageKey,
 };
 
 type PostRow = {
@@ -175,6 +186,7 @@ type PostRow = {
   status: BlogPostStatus;
   publishedAt: Date | null;
   coverImage: unknown;
+  ogImageKey: string | null;
 };
 
 function sanitizeBody(html: string): string {
@@ -202,11 +214,62 @@ function auditSnapshot(row: PostRow, productIds: readonly string[]) {
     seoDescription: row.seoDescription,
     status: row.status,
     publishedAt: row.publishedAt,
+    cover: coverSummary(row.coverImage),
     productIds,
   };
 }
 
-async function currentPost(tx: Tx, id: string, expectedRevision: number): Promise<PostRow> {
+function coverSummary(value: unknown): { storageKey: string; altText: string; mobileStorageKey: string | null } | null {
+  const cover = parseBlogCoverImage(value);
+  return cover ? { storageKey: cover.storageKey, altText: cover.altText, mobileStorageKey: cover.mobileStorageKey } : null;
+}
+
+/** Every storage key a post references: cover (both crops) and body images. */
+function referencedImageKeys(coverImage: unknown, bodyHtml: string): string[] {
+  const cover = parseBlogCoverImage(coverImage);
+  return [...(cover ? [cover.storageKey, ...(cover.mobileStorageKey ? [cover.mobileStorageKey] : [])] : []), ...blogBodyImageKeys(bodyHtml)];
+}
+
+/** One of this post's own uploads in THIS deploy: the folder rule, under this deploy's own key
+ * prefix (a dev body naming a `prod/...` object is refused). */
+function isOwnImageKey(key: string, postId: string): boolean {
+  return key.startsWith(`${getStorageKeyPrefix()}content/blog/`) && isBlogImageKeyOfPost(key, postId);
+}
+
+/** Images must be this post's own uploads (see the module comment). Checked before any write. */
+function assertOwnImages(postId: string, bodyHtml: string, cover: BlogPostFields["coverImage"]): void {
+  if (cover && (!isOwnImageKey(cover.storageKey, postId) || (cover.mobileStorageKey !== null && !isOwnImageKey(cover.mobileStorageKey, postId)))) {
+    throw new FieldError("coverImage", "Foto sampul tidak valid. Unggah ulang fotonya.");
+  }
+  if (blogBodyImageKeys(bodyHtml).some((key) => !isOwnImageKey(key, postId))) {
+    throw new FieldError("bodyHtml", "Ada foto di isi artikel yang bukan milik artikel ini (mungkin hasil salin dari artikel lain). Hapus lalu unggah ulang lewat tombol Foto.");
+  }
+}
+
+/** A key new to the post (not in the stored version) must exist in storage: an undo in the editor
+ * can bring back an image a previous save already deleted, and a hand-made key would render as a
+ * broken image. Checked by its smallest variant. Keys already stored are trusted. */
+async function assertImagesStored(cover: BlogCoverImage | null, bodyHtml: string, storedKeys: ReadonlySet<string>): Promise<void> {
+  const coverKeys = referencedImageKeys(cover, "");
+  const fresh = [...new Set([...coverKeys, ...blogBodyImageKeys(bodyHtml)])].filter((key) => !storedKeys.has(key));
+  if (fresh.length === 0) return;
+  const storage = getStorageClient();
+  const missing = (await Promise.all(fresh.map(async (key) => ((await storage.get(buildImageObjectKey(key, 400))) === null ? key : null)))).filter(
+    (key): key is string => key !== null,
+  );
+  if (missing.length === 0) return;
+  if (missing.some((key) => coverKeys.includes(key))) throw new FieldError("coverImage", "Foto sampul sudah tidak tersimpan. Unggah ulang fotonya.");
+  throw new FieldError("bodyHtml", "Ada foto di isi artikel yang sudah tidak tersimpan (mungkin dihapus lalu dikembalikan dengan Undo). Hapus foto itu lalu unggah ulang.");
+}
+
+/** The cover as stored: parseBlogCoverImage's normalized shape, or null. */
+function storedCover(cover: NonNullable<BlogPostFields["coverImage"]>): BlogCoverImage {
+  const parsed = parseBlogCoverImage(cover);
+  if (!parsed) throw new FieldError("coverImage", "Foto sampul tidak valid. Unggah ulang fotonya.");
+  return parsed;
+}
+
+async function currentPost(tx: Tx | Database, id: string, expectedRevision: number): Promise<PostRow> {
   const [before] = await tx
     .select(POST_COLUMNS)
     .from(blogPosts)
@@ -297,6 +360,10 @@ async function dropRedirectFrom(tx: Tx, slug: string): Promise<void> {
 /** The first "Simpan draf" of a never-saved post: creates the row as a draft. */
 export async function createBlogPost(fields: BlogPostFields, actorStaffUserId: string | null, db: Database = defaultDb): Promise<BlogPostWriteResult> {
   const bodyHtml = sanitizeBody(fields.bodyHtml);
+  // Images are keyed by post id, so a post that does not exist yet cannot have any (the editor
+  // disables them until the first save).
+  if (fields.coverImage) throw new FieldError("coverImage", "Simpan draf dulu untuk menambahkan foto.");
+  if (blogBodyImageKeys(bodyHtml).length > 0) throw new FieldError("bodyHtml", "Simpan draf dulu untuk menambahkan foto.");
   return inTransaction(db, async (tx) => {
     await assertLinkableProducts(tx, fields.productIds, []);
     const [created] = await tx
@@ -344,7 +411,23 @@ export async function saveBlogPost(
   db: Database = defaultDb,
 ): Promise<BlogPostWriteResult> {
   const bodyHtml = sanitizeBody(fields.bodyHtml);
-  return inTransaction(db, async (tx) => {
+  assertOwnImages(id, bodyHtml, fields.coverImage);
+  // Storage work happens BEFORE the transaction, from an unlocked read of the same revision, so no
+  // pooled connection is held during S3 calls and the resize. The transaction re-checks the
+  // revision, so this read can never be applied to a different version of the post.
+  const current = await currentPost(db, id, expectedRevision);
+  // `coverImage` absent = unchanged (a caller that does not edit the cover).
+  const currentCover = parseBlogCoverImage(current.coverImage);
+  const coverImage = fields.coverImage === undefined ? currentCover : fields.coverImage === null ? null : storedCover(fields.coverImage);
+  await assertImagesStored(coverImage, bodyHtml, new Set(referencedImageKeys(current.coverImage, current.bodyHtml)));
+  // The 1200x630 JPEG for link previews, cut from the cover (hero-og-image.ts), regenerated when
+  // the cover image changes or an earlier attempt failed. Never throws: null falls back to the
+  // site's OG image. A save refused later leaves at most an unused og.jpg next to its cover.
+  let ogImageKey = current.ogImageKey;
+  if (!coverImage) ogImageKey = null;
+  else if (coverImage.storageKey !== currentCover?.storageKey || ogImageKey === null) ogImageKey = await generateHeroOgImage(coverImage.storageKey);
+
+  const written = await inTransaction(db, async (tx) => {
     const before = await currentPost(tx, id, expectedRevision);
     // Only where the date is used (a publish, or rescheduling a published post), so a stray value
     // in the field never blocks a plain draft save.
@@ -360,9 +443,11 @@ export async function saveBlogPost(
     let publishedAt = before.publishedAt;
     if (options.publish) publishedAt = requestedPublishAt ?? before.publishedAt ?? new Date();
     else if (before.status === "published" && requestedPublishAt) publishedAt = requestedPublishAt;
-    if (status === "published") assertPublishable({ excerpt: fields.excerpt, bodyHtml, coverImage: before.coverImage });
+    if (status === "published") assertPublishable({ excerpt: fields.excerpt, bodyHtml, coverImage });
+    const coverChanged = JSON.stringify(coverImage) !== JSON.stringify(parseBlogCoverImage(before.coverImage));
 
     const contentChanged =
+      coverChanged ||
       fields.title !== before.title ||
       fields.excerpt !== before.excerpt ||
       bodyHtml !== before.bodyHtml ||
@@ -378,6 +463,8 @@ export async function saveBlogPost(
         bodyHtml,
         seoTitle: fields.seoTitle,
         seoDescription: fields.seoDescription,
+        coverImage,
+        ogImageKey,
         status,
         publishedAt,
         revision: nextRevision,
@@ -400,14 +487,38 @@ export async function saveBlogPost(
       before: auditSnapshot(before, productIdsBefore),
       after: auditSnapshot(after, fields.productIds),
     });
-    return {
+    const keptKeys = new Set(referencedImageKeys(after.coverImage, after.bodyHtml));
+    const orphanedKeys = referencedImageKeys(before.coverImage, before.bodyHtml).filter((key) => !keptKeys.has(key) && isOwnImageKey(key, id));
+    const result: BlogPostWriteResult = {
       id,
       revision: after.revision,
       slug: after.slug,
       previousSlug: after.slug !== before.slug ? before.slug : null,
       affectsStorefront: before.status === "published" || after.status === "published",
     };
+    return { result, orphanedKeys };
   });
+  // Committed: now the images the post no longer uses can go (never throws, see
+  // cleanupOrphanedContentImages). This also removes an old cover's OG JPEG.
+  await cleanupOrphanedContentImages(written.orphanedKeys);
+  return written.result;
+}
+
+/** "Foto" in the editor (cover or inline): the post must exist and not be deleted, since the
+ * image is keyed under its id (plan §8). Uploads to storage only: the image becomes part of the
+ * post with the next save. */
+export async function uploadBlogPostImage(
+  input: { postId: string; kind: "cover" | "inline"; variant: ContentImageVariant; fileBuffer: Buffer },
+  db: Database = defaultDb,
+): Promise<UploadedContentImage> {
+  const [post] = await db
+    .select({ id: blogPosts.id })
+    .from(blogPosts)
+    .where(and(eq(blogPosts.id, input.postId), isNull(blogPosts.deletedAt)))
+    .limit(1);
+  if (!post) throw new ActionError(NOT_FOUND_MESSAGE);
+  if (input.kind === "inline" && input.variant !== "desktop") throw new ActionError("Foto di isi artikel tidak punya versi HP.");
+  return uploadBlogImage(input);
 }
 
 /** "Jadikan draf": hidden from the storefront at once. `published_at` is kept, so the slug stays
