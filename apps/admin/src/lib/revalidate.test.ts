@@ -144,3 +144,25 @@ describe("revalidateProductSlugs path cap", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });
+
+describe("revalidateBlog (docs/plans/blog.md §6.2)", () => {
+  test("posts the shared blog tag plus one tag and path per slug, deduplicated", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { revalidateBlog } = await import("./revalidate");
+    expect(await revalidateBlog(["slug-baru", "slug-lama", "slug-baru"])).toEqual({ ok: true });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("http://web:3000/api/revalidate");
+    expect(JSON.parse(init.body)).toEqual({
+      paths: ["/blog", "/blog/slug-baru", "/blog/slug-lama"],
+      tags: ["storefront:blog", "storefront:blog:post:slug-baru", "storefront:blog:post:slug-lama"],
+    });
+  });
+
+  test("resolves ok:false (never throws) when apps/web is unreachable", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("ECONNREFUSED")));
+    const { revalidateBlog } = await import("./revalidate");
+    expect(await revalidateBlog(["x-y-z"])).toEqual({ ok: false });
+  });
+});

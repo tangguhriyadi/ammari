@@ -1,8 +1,8 @@
 # Plan: Blog "Catatan Ammari" (`/blog`)
 
 Status (2026-12-25): **Approved.** The owner answered all of §12 on 2026-12-25, and the answers are
-written into the sections below. **S1 built** (see the S1 notes at the end of §10); S2–S6 are not
-built yet.
+written into the sections below. **S1 and S2 built** (see the S1 and S2 notes at the end of §10); S3–S6
+are not built yet.
 
 Goal: the owner's wife can write, schedule and publish articles from admin (Konten → Blog), and
 they appear on the main site at `/blog` with full SEO/GEO plumbing (JSON-LD, sitemap, llms.txt,
@@ -550,6 +550,108 @@ and there is nothing for the storefront to show.
 
   None of these reads a blog file.
 
+
+### S2 notes (built 2026-12-25; where the build differs from or adds to the text above)
+
+- **No migration.** S2 is admin code only, on the S1 tables. Rollback to the previous release just
+  hides Konten > Blog again.
+- **Code:**
+  - `apps/admin/src/lib/content/blog-schemas.ts` is pure and client-safe: Zod field schemas,
+    `slugifyBlogTitle` (diacritics folded, apostrophes dropped, cut at a word within 80 chars),
+    `blogDisplayStatus`, `hasBlogBodyText`, and the Google preview truncation.
+  - `apps/admin/src/lib/content/blog.ts` (server-only) holds the reads (`listBlogPosts`,
+    `getBlogPostForEdit`, `listBlogProductOptions`) and the writes (`createBlogPost`,
+    `saveBlogPost` with `publish: true|false`, `unpublishBlogPost`, `changeBlogPostSlug`,
+    `deleteBlogPost`).
+  - `app/(shell)/content/blog/actions.ts` holds the actions; the pages are `/content/blog`,
+    `/new` and `/[id]`.
+  - `revalidateBlog(slugs)` in `lib/revalidate.ts` sends paths `/blog` + `/blog/<slug>` and tags
+    `storefront:blog` + `storefront:blog:post:<slug>`. It is called only when the post was or
+    is published, with the old slug too after a rename.
+- **S1 handover items, all done:**
+  - **Revision guard on every write path.** Each write is
+    `UPDATE … SET revision = revision + 1 WHERE id AND deleted_at IS NULL AND revision = $n`,
+    preceded by a read for the audit `before` and a fast stale check. `blog.test.ts` has one
+    stale-revision test covering save, publish, unpublish, slug change and delete, and the e2e
+    has a two-tab test.
+  - **Products** are replaced delete-then-insert in the same transaction, and the reorder is
+    tested.
+  - **Real body text before publish:** `hasBlogBodyText` refuses `<p></p>`, `&nbsp;`, zero-width
+    characters and image-only bodies. It also applies to saving an already-published post, since
+    that save is live.
+- **Where the UI differs from §5.2:**
+  - **Publikasi uses buttons, not a status radio:** "Terbitkan" (labelled "Jadwalkan" when the
+    date is in the future) and "Jadikan draf". Publishing saves the on-screen fields in the same
+    transaction, so no separate save is needed first.
+  - **The date applies to a publish, or to a save of a published post (reschedule).** A draft
+    save ignores the date, so typing one never locks a never-published slug.
+  - **Unpublish keeps `published_at`.** The slug stays locked (it was public), and a re-publish
+    keeps the original date unless a new one is entered.
+  - **"Ubah slug" is disabled while other fields have unsaved edits.** The form remounts after
+    every write (`key` = revision, also exposed as `data-revision` for e2e), and a remount would
+    drop those edits.
+  - **Linked products:** a newly linked product must be active and storefront-published. One
+    already linked and hidden since is kept and flagged "Produk ini tidak tampil di toko".
+  - **Deferred to later sessions:**
+    - "Pratinjau" moves to S4, together with the `/preview/blog/[id]` route it opens;
+    - the cover card is a placeholder until S3. Publishing is refused without a cover, and the
+      e2e sets the cover in the DB;
+    - the body editor is the existing one (h2 only) until S3 adds h3, links and images. The
+      server already sanitizes with `sanitizeBlogPostHtml`.
+- **Activity log:**
+  - `blog_post` labels for create, update, publish, unpublish, change_slug and delete;
+  - the entity link goes to `/content/blog/<id>`, with no link once deleted;
+  - search by title or slug;
+  - the body is logged as `{ length, sha256 }`.
+- **Nav:** "Blog" under Konten (`Newspaper`), gated by `content.manage`.
+- **Tests:**
+  - `blog-schemas.test.ts` (13);
+  - `blog.test.ts` (20, `ammari_test`);
+  - `content/blog/actions.test.ts` (13: RBAC on all six actions, validation before writes,
+    revalidation wiring, a failed revalidation still succeeding);
+  - `revalidate.test.ts` (+2);
+  - `e2e/content-blog.spec.ts` (5, chromium): never-saved state at 390 and 1280, the list's cards
+    at 390 and table at 1280 plus filters, the full write flow with the stub's revalidation call
+    and the activity-log labels, the two-tab conflict, and RBAC (no nav item, "Akses ditolak").
+    It passed twice, and the nav specs (`nav-rbac`, `nav-loading`, `mobile-bottom-nav`) still pass.
+- **Already-failing tests, untouched by S2:**
+  - `catalog.test.ts` flags unlabelled `media_video` writes in `lib/videos/queries.ts`;
+  - `info-pages.test.ts` expects 5 pages where there are now 7;
+  - `content/actions.test.ts` has a hero-slide title case;
+  - `content-image-field.test.tsx` has 3 shape assertions.
+- **`/code-review` follow-ups** (TypeScript, React and security/DB reviewers; no CRITICAL
+  findings). Fixed in S2:
+  - **Slug dialog submitted the form:** the native `<dialog>` sat inside the `<form>`, so Enter
+    in "Slug baru" saved instead. Both dialogs now render outside the form.
+  - **Buttons stayed clickable after a write:** a `settled` flag keeps every button disabled,
+    and the unsaved guard off, between a successful write and the remount. Before, a quick
+    second click sent the old revision, or created a duplicate draft on `/new`.
+  - **SEO section and status text:**
+    - the `<details>` no longer closes itself when its last character is deleted (`onToggle` state);
+    - "Perubahan langsung tampil di toko" shows only for a live post, not a scheduled one.
+  - **"Jadikan draf" is disabled while there are unsaved edits,** which the remount would drop.
+  - **Accessibility:** the counters no longer announce every keystroke, and the Google preview is
+    a labelled `role="group"`.
+  - **Write path:**
+    - a write that has committed can no longer come back as an error: `afterWrite` catches and
+      reports `revalidationOk: false`;
+    - FK (23503) and deadlock (40P01) races map to "Coba lagi";
+    - revision is capped at int4, and `publishAt` at 32 characters;
+    - a draft save no longer parses a date it ignores;
+    - a new or never-published post taking a slug drops an old redirect row from it.
+  - **Tests:**
+    - added: a refused publish rolls the product links back; the stale-redirect cleanup; a
+      malformed date on a draft save; `afterWrite` never failing a committed write; the e2e asserts
+      the rename revalidates both slugs;
+    - fixed: the e2e two-tab test now waits for the first save.
+  - **Not changed:**
+    - an e2e cleanup hook (`ammari_e2e` is truncated at every run);
+    - focus management after a product reorder;
+    - `slugifyBlogTitle` dropping letters NFKD cannot fold (ß, ø). Titles are Indonesian.
+- **For S4:** `lib/revalidate.ts` records that info pages once moved off `unstable_cache`, because
+  a publish was not reliably visible within the same apps/web process. S4 must verify that
+  tag-revalidation of the blog caches actually shows a publish on the next request (the plan's
+  `fresh-after-save` e2e), before relying on it.
 
 ## 11. Known limits / follow-ups
 

@@ -1,0 +1,367 @@
+import { and, eq } from "drizzle-orm";
+import { describe, expect, test } from "vitest";
+import { withRollback, type TestTx } from "@ammari/db/test-utils";
+import { insertProductVariant } from "@ammari/db/test-fixtures";
+import { auditLog, blogPostProducts, blogPosts, blogSlugRedirects, products } from "@ammari/db/schema";
+import { getBlogSlugRedirect, getPublishedBlogPost } from "@ammari/db/blog";
+import {
+  BLOG_CONFLICT_MESSAGE,
+  changeBlogPostSlug,
+  createBlogPost,
+  deleteBlogPost,
+  getBlogPostForEdit,
+  listBlogPosts,
+  listBlogProductOptions,
+  saveBlogPost,
+  unpublishBlogPost,
+} from "./blog";
+import type { BlogPostFields } from "./blog-schemas";
+
+// docs/plans/blog.md §5.3-§5.4 against ammari_test, each test rolled back. Every write path is
+// checked for its revision guard, as the S1 review asked.
+
+const ACTOR = null;
+const COVER = { storageKey: "content/blog/a/b", altText: "Gamis hitam", width: 1600, height: 900, mobileStorageKey: null, mobileWidth: null, mobileHeight: null };
+const DAY = 24 * 60 * 60 * 1000;
+
+function fields(overrides: Partial<BlogPostFields> = {}): BlogPostFields {
+  return {
+    title: "Tips memilih gamis",
+    slug: "tips-memilih-gamis",
+    excerpt: "Ringkasan artikel",
+    bodyHtml: "<p>Isi artikel</p>",
+    seoTitle: null,
+    seoDescription: null,
+    productIds: [],
+    ...overrides,
+  };
+}
+
+/** S3 builds the cover upload; until then a test sets the cover directly. */
+async function setCover(tx: TestTx, id: string) {
+  await tx.update(blogPosts).set({ coverImage: COVER }).where(eq(blogPosts.id, id));
+}
+
+async function publishableProduct(tx: TestTx): Promise<string> {
+  const { product } = await insertProductVariant(tx);
+  await tx.update(products).set({ isPublishedOnStorefront: true }).where(eq(products.id, product.id));
+  return product.id;
+}
+
+async function rejection(run: () => Promise<unknown>): Promise<Error> {
+  try {
+    await run();
+  } catch (error) {
+    return error as Error;
+  }
+  throw new Error("expected the write to be refused");
+}
+
+async function auditActions(tx: TestTx, id: string): Promise<string[]> {
+  const rows = await tx.select({ action: auditLog.action }).from(auditLog).where(and(eq(auditLog.entityType, "blog_post"), eq(auditLog.entityId, id))).orderBy(auditLog.createdAt);
+  return rows.map((row) => row.action);
+}
+
+/** A published post (cover set), for the tests that start from one. */
+async function publishedPost(tx: TestTx, overrides: Partial<BlogPostFields> = {}, publishAt = "") {
+  const created = await createBlogPost(fields(overrides), ACTOR, tx);
+  await setCover(tx, created.id);
+  return saveBlogPost(created.id, created.revision, fields(overrides), { publish: true, publishAt }, ACTOR, tx);
+}
+
+describe("createBlogPost", () => {
+  test("creates a draft at revision 1, sanitizes the body and writes an audit row", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields({ bodyHtml: '<p onclick="x">Halo<script>alert(1)</script></p>' }), ACTOR, tx);
+      expect(created).toMatchObject({ revision: 1, slug: "tips-memilih-gamis", affectsStorefront: false });
+      const post = await getBlogPostForEdit(created.id, tx);
+      expect(post).toMatchObject({ status: "draft", publishedAt: null, bodyHtml: "<p>Halo</p>", slugLocked: false, products: [] });
+      expect(await auditActions(tx, created.id)).toEqual(["create"]);
+      const [row] = await tx.select({ after: auditLog.after }).from(auditLog).where(eq(auditLog.entityId, created.id));
+      // The body is fingerprinted, never stored whole in the log.
+      expect((row!.after as { body: unknown }).body).toEqual({ length: "<p>Halo</p>".length, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    });
+  });
+
+  test("a duplicate live slug is a friendly field error, and a soft-deleted post's slug can be reused", async () => {
+    await withRollback(async (tx) => {
+      const first = await createBlogPost(fields(), ACTOR, tx);
+      const error = await rejection(() => createBlogPost(fields(), ACTOR, tx));
+      expect(error).toMatchObject({ field: "slug", message: "Slug sudah dipakai artikel lain." });
+      await deleteBlogPost(first.id, first.revision, ACTOR, tx);
+      const second = await createBlogPost(fields(), ACTOR, tx);
+      expect(second.id).not.toBe(first.id);
+    });
+  });
+
+  test("an oversized body is a field error", async () => {
+    await withRollback(async (tx) => {
+      const error = await rejection(() => createBlogPost(fields({ bodyHtml: "x".repeat(200_001) }), ACTOR, tx));
+      expect(error).toMatchObject({ field: "bodyHtml" });
+    });
+  });
+});
+
+describe("revision guard on every write path", () => {
+  test("save, publish, unpublish, slug change and delete all refuse a stale revision and change nothing", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      await setCover(tx, created.id);
+      const saved = await saveBlogPost(created.id, created.revision, fields({ title: "Judul baru" }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect(saved.revision).toBe(2);
+      const stale = created.revision;
+
+      const attempts: [string, () => Promise<unknown>][] = [
+        ["save", () => saveBlogPost(created.id, stale, fields({ title: "Tab lama" }), { publish: false, publishAt: "" }, ACTOR, tx)],
+        ["publish", () => saveBlogPost(created.id, stale, fields(), { publish: true, publishAt: "" }, ACTOR, tx)],
+        ["change slug", () => changeBlogPostSlug(created.id, stale, "slug-dari-tab-lama", ACTOR, tx)],
+        ["delete", () => deleteBlogPost(created.id, stale, ACTOR, tx)],
+      ];
+      for (const [name, attempt] of attempts) {
+        expect((await rejection(attempt)).message, name).toBe(BLOG_CONFLICT_MESSAGE);
+      }
+
+      const published = await saveBlogPost(created.id, saved.revision, fields({ title: "Judul baru" }), { publish: true, publishAt: "" }, ACTOR, tx);
+      expect(published.revision).toBe(3);
+      expect((await rejection(() => unpublishBlogPost(created.id, saved.revision, ACTOR, tx))).message).toBe(BLOG_CONFLICT_MESSAGE);
+
+      const post = await getBlogPostForEdit(created.id, tx);
+      expect(post).toMatchObject({ revision: 3, title: "Judul baru", slug: "tips-memilih-gamis", status: "published" });
+      expect(await auditActions(tx, created.id)).toEqual(["create", "update", "publish"]);
+    });
+  });
+
+  test("a deleted or unknown post is refused, not silently written", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const deleted = await deleteBlogPost(created.id, created.revision, ACTOR, tx);
+      const error = await rejection(() => saveBlogPost(created.id, deleted.revision, fields(), { publish: false, publishAt: "" }, ACTOR, tx));
+      expect(error.message).toMatch(/tidak ditemukan/);
+      expect((await rejection(() => deleteBlogPost("0b6f6a2e-4c1d-4a8e-9f2b-1c3d5e7f9a0b", 1, ACTOR, tx))).message).toMatch(/tidak ditemukan/);
+    });
+  });
+});
+
+describe("publishing", () => {
+  test("needs an excerpt, real body text and a cover", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const noCover = await rejection(() => saveBlogPost(created.id, 1, fields(), { publish: true, publishAt: "" }, ACTOR, tx));
+      expect(noCover).toMatchObject({ field: "coverImage" });
+      await setCover(tx, created.id);
+      for (const bodyHtml of ["<p></p>", "<p>&nbsp;</p>", "<h2> </h2><p><br></p>"]) {
+        const empty = await rejection(() => saveBlogPost(created.id, 1, fields({ bodyHtml }), { publish: true, publishAt: "" }, ACTOR, tx));
+        expect(empty, bodyHtml).toMatchObject({ field: "bodyHtml" });
+      }
+      const noExcerpt = await rejection(() => saveBlogPost(created.id, 1, fields({ excerpt: "" }), { publish: true, publishAt: "" }, ACTOR, tx));
+      expect(noExcerpt).toMatchObject({ field: "excerpt" });
+
+      const published = await saveBlogPost(created.id, 1, fields(), { publish: true, publishAt: "" }, ACTOR, tx);
+      expect(published.affectsStorefront).toBe(true);
+      expect((await getPublishedBlogPost("tips-memilih-gamis", tx))?.title).toBe("Tips memilih gamis");
+    });
+  });
+
+  test("saving a published post is live, and refuses to empty it", async () => {
+    await withRollback(async (tx) => {
+      const published = await publishedPost(tx);
+      const error = await rejection(() => saveBlogPost(published.id, published.revision, fields({ bodyHtml: "<p></p>" }), { publish: false, publishAt: "" }, ACTOR, tx));
+      expect(error).toMatchObject({ field: "bodyHtml" });
+      const saved = await saveBlogPost(published.id, published.revision, fields({ title: "Judul langsung tayang" }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect(saved.affectsStorefront).toBe(true);
+      expect((await getPublishedBlogPost("tips-memilih-gamis", tx))?.title).toBe("Judul langsung tayang");
+    });
+  });
+
+  test("a future WIB date publishes as scheduled; a save can reschedule; a bad date is a field error", async () => {
+    await withRollback(async (tx) => {
+      const published = await publishedPost(tx, {}, "2099-01-01T08:00");
+      const post = await getBlogPostForEdit(published.id, tx);
+      expect(post?.publishedAt?.toISOString()).toBe("2099-01-01T01:00:00.000Z");
+      const [row] = await listBlogPosts(new Date(), tx);
+      expect(row?.displayStatus).toBe("scheduled");
+
+      await saveBlogPost(published.id, published.revision, fields(), { publish: false, publishAt: "2099-02-01T00:00" }, ACTOR, tx);
+      expect((await getBlogPostForEdit(published.id, tx))?.publishedAt?.toISOString()).toBe("2099-01-31T17:00:00.000Z");
+
+      const bad = await rejection(() => saveBlogPost(published.id, published.revision + 1, fields(), { publish: false, publishAt: "2099-02-30T00:00" }, ACTOR, tx));
+      expect(bad).toMatchObject({ field: "publishedAt" });
+    });
+  });
+
+  test("a draft save ignores the date (even a malformed one), so typing one never locks a never-published slug", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const saved = await saveBlogPost(created.id, created.revision, fields(), { publish: false, publishAt: "2099-01-01T08:00" }, ACTOR, tx);
+      await saveBlogPost(created.id, saved.revision, fields(), { publish: false, publishAt: "bukan tanggal" }, ACTOR, tx);
+      expect(await getBlogPostForEdit(created.id, tx)).toMatchObject({ publishedAt: null, slugLocked: false });
+    });
+  });
+
+  test("content_updated_at moves only when visible content changes", async () => {
+    await withRollback(async (tx) => {
+      const published = await publishedPost(tx);
+      const read = async () => (await tx.select({ at: blogPosts.contentUpdatedAt }).from(blogPosts).where(eq(blogPosts.id, published.id)))[0]!.at;
+      const first = await read();
+      const productId = await publishableProduct(tx);
+      const linked = await saveBlogPost(published.id, published.revision, fields({ productIds: [productId] }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect((await read()).getTime()).toBe(first.getTime());
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await saveBlogPost(published.id, linked.revision, fields({ productIds: [productId], excerpt: "Ringkasan baru" }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect((await read()).getTime()).toBeGreaterThan(first.getTime());
+    });
+  });
+});
+
+describe("unpublishBlogPost", () => {
+  test("hides the post, keeps its date (slug stays locked), and refuses a draft", async () => {
+    await withRollback(async (tx) => {
+      const published = await publishedPost(tx);
+      const draft = await unpublishBlogPost(published.id, published.revision, ACTOR, tx);
+      expect(draft.affectsStorefront).toBe(true);
+      expect(await getPublishedBlogPost("tips-memilih-gamis", tx)).toBeNull();
+      expect(await getBlogPostForEdit(published.id, tx)).toMatchObject({ status: "draft", slugLocked: true });
+      expect((await rejection(() => unpublishBlogPost(published.id, draft.revision, ACTOR, tx))).message).toMatch(/sudah berstatus draf/);
+      expect(await auditActions(tx, published.id)).toEqual(["create", "publish", "unpublish"]);
+    });
+  });
+});
+
+describe("slugs", () => {
+  test("a new or never-published post taking a slug drops an old redirect row from it", async () => {
+    await withRollback(async (tx) => {
+      const published = await publishedPost(tx);
+      await changeBlogPostSlug(published.id, published.revision, "pindah", ACTOR, tx);
+      expect(await getBlogSlugRedirect("tips-memilih-gamis", tx)).toMatchObject({ slug: "pindah" });
+      const created = await createBlogPost(fields({ title: "Baru" }), ACTOR, tx);
+      expect(await tx.select().from(blogSlugRedirects).where(eq(blogSlugRedirects.fromSlug, "tips-memilih-gamis"))).toEqual([]);
+
+      await changeBlogPostSlug(published.id, published.revision + 1, "pindah-lagi", ACTOR, tx);
+      expect(await getBlogSlugRedirect("pindah", tx)).toMatchObject({ slug: "pindah-lagi" });
+      await saveBlogPost(created.id, created.revision, fields({ title: "Baru", slug: "pindah" }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect(await tx.select().from(blogSlugRedirects).where(eq(blogSlugRedirects.fromSlug, "pindah"))).toEqual([]);
+    });
+  });
+
+  test("a never-published post's slug changes with a normal save", async () => {
+    await withRollback(async (tx) => {
+      const created = await createBlogPost(fields(), ACTOR, tx);
+      const saved = await saveBlogPost(created.id, created.revision, fields({ slug: "slug-lain" }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect(saved).toMatchObject({ slug: "slug-lain", previousSlug: "tips-memilih-gamis", affectsStorefront: false });
+      expect(await tx.select().from(blogSlugRedirects)).toEqual([]);
+    });
+  });
+
+  test("once published, a save cannot change the slug", async () => {
+    await withRollback(async (tx) => {
+      const published = await publishedPost(tx);
+      const error = await rejection(() => saveBlogPost(published.id, published.revision, fields({ slug: "slug-lain" }), { publish: false, publishAt: "" }, ACTOR, tx));
+      expect(error).toMatchObject({ field: "slug" });
+    });
+  });
+
+  test("Ubah slug writes a redirect from the old slug; A -> B -> A leaves no self-redirect", async () => {
+    await withRollback(async (tx) => {
+      const published = await publishedPost(tx);
+      const renamed = await changeBlogPostSlug(published.id, published.revision, "slug-baru", ACTOR, tx);
+      expect(renamed).toMatchObject({ slug: "slug-baru", previousSlug: "tips-memilih-gamis", affectsStorefront: true });
+      expect(await getBlogSlugRedirect("tips-memilih-gamis", tx)).toMatchObject({ slug: "slug-baru" });
+
+      const back = await changeBlogPostSlug(published.id, renamed.revision, "tips-memilih-gamis", ACTOR, tx);
+      const redirects = await tx.select({ fromSlug: blogSlugRedirects.fromSlug }).from(blogSlugRedirects).where(eq(blogSlugRedirects.postId, published.id));
+      expect(redirects.map((row) => row.fromSlug)).toEqual(["slug-baru"]);
+      expect(await getBlogSlugRedirect("slug-baru", tx)).toMatchObject({ slug: "tips-memilih-gamis" });
+      expect(back.revision).toBe(renamed.revision + 1);
+      expect(await auditActions(tx, published.id)).toEqual(["create", "publish", "change_slug", "change_slug"]);
+    });
+  });
+
+  test("Ubah slug: same slug, a taken slug, and a live slug winning over another post's old redirect", async () => {
+    await withRollback(async (tx) => {
+      const first = await publishedPost(tx);
+      const other = await createBlogPost(fields({ slug: "artikel-lain", title: "Lain" }), ACTOR, tx);
+      expect(await rejection(() => changeBlogPostSlug(first.id, first.revision, "tips-memilih-gamis", ACTOR, tx))).toMatchObject({ field: "newSlug" });
+      expect(await rejection(() => changeBlogPostSlug(first.id, first.revision, "artikel-lain", ACTOR, tx))).toMatchObject({
+        field: "newSlug",
+        message: "Slug sudah dipakai artikel lain.",
+      });
+      // "first" is renamed away; "other" then takes the freed slug. The old redirect must go.
+      const renamed = await changeBlogPostSlug(first.id, first.revision, "nama-baru", ACTOR, tx);
+      await changeBlogPostSlug(other.id, other.revision, "tips-memilih-gamis", ACTOR, tx);
+      expect(await tx.select().from(blogSlugRedirects).where(eq(blogSlugRedirects.fromSlug, "tips-memilih-gamis"))).toEqual([]);
+      expect(renamed.slug).toBe("nama-baru");
+    });
+  });
+});
+
+describe("linked products", () => {
+  test("replaced as a set in order (reorder works), capped by the DB at 4", async () => {
+    await withRollback(async (tx) => {
+      const [a, b, c] = [await publishableProduct(tx), await publishableProduct(tx), await publishableProduct(tx)];
+      const created = await createBlogPost(fields({ productIds: [a, b] }), ACTOR, tx);
+      const reordered = await saveBlogPost(created.id, created.revision, fields({ productIds: [b, a, c] }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect((await getBlogPostForEdit(created.id, tx))?.products.map((product) => product.id)).toEqual([b, a, c]);
+      await saveBlogPost(created.id, reordered.revision, fields({ productIds: [c] }), { publish: false, publishAt: "" }, ACTOR, tx);
+      const links = await tx.select().from(blogPostProducts).where(eq(blogPostProducts.postId, created.id));
+      expect(links).toEqual([{ postId: created.id, productId: c, sortOrder: 0 }]);
+    });
+  });
+
+  test("a refused write rolls the product links back with everything else", async () => {
+    await withRollback(async (tx) => {
+      const [a, b] = [await publishableProduct(tx), await publishableProduct(tx)];
+      const created = await createBlogPost(fields({ productIds: [a] }), ACTOR, tx);
+      // No cover: the publish is refused after the links would have been replaced.
+      const error = await rejection(() => saveBlogPost(created.id, created.revision, fields({ productIds: [b, a], title: "Judul lain" }), { publish: true, publishAt: "" }, ACTOR, tx));
+      expect(error).toMatchObject({ field: "coverImage" });
+      expect(await getBlogPostForEdit(created.id, tx)).toMatchObject({ revision: 1, title: "Tips memilih gamis", products: [{ id: a }] });
+    });
+  });
+
+  test("a new link must be a published product; an existing one stays when it is later hidden, and is flagged", async () => {
+    await withRollback(async (tx) => {
+      const { product: hidden } = await insertProductVariant(tx);
+      const error = await rejection(() => createBlogPost(fields({ productIds: [hidden.id] }), ACTOR, tx));
+      expect(error).toMatchObject({ field: "productIds" });
+      const unknown = await rejection(() => createBlogPost(fields({ productIds: ["0b6f6a2e-4c1d-4a8e-9f2b-1c3d5e7f9a0b"] }), ACTOR, tx));
+      expect(unknown).toMatchObject({ field: "productIds" });
+
+      const shown = await publishableProduct(tx);
+      const created = await createBlogPost(fields({ productIds: [shown] }), ACTOR, tx);
+      await tx.update(products).set({ isPublishedOnStorefront: false }).where(eq(products.id, shown));
+      const saved = await saveBlogPost(created.id, created.revision, fields({ productIds: [shown], excerpt: "Lagi" }), { publish: false, publishAt: "" }, ACTOR, tx);
+      expect(saved.revision).toBe(2);
+      expect((await getBlogPostForEdit(created.id, tx))?.products).toEqual([{ id: shown, name: expect.any(String), isAvailable: false }]);
+      expect((await listBlogProductOptions(tx)).some((option) => option.id === shown)).toBe(false);
+    });
+  });
+});
+
+describe("deleteBlogPost and listBlogPosts", () => {
+  test("soft delete hides the post from the admin and the storefront; the list orders drafts, scheduled, published", async () => {
+    await withRollback(async (tx) => {
+      const now = Date.now();
+      const old = await publishedPost(tx, { slug: "lama", title: "Lama" });
+      await tx.update(blogPosts).set({ publishedAt: new Date(now - 2 * DAY) }).where(eq(blogPosts.id, old.id));
+      await publishedPost(tx, { slug: "baru", title: "Baru" });
+      await publishedPost(tx, { slug: "nanti", title: "Nanti" }, "2099-01-01T00:00");
+      await createBlogPost(fields({ slug: "draf", title: "Draf" }), ACTOR, tx);
+      const gone = await publishedPost(tx, { slug: "dihapus", title: "Dihapus" });
+
+      const deleted = await deleteBlogPost(gone.id, gone.revision, ACTOR, tx);
+      expect(deleted.affectsStorefront).toBe(true);
+      expect(await getBlogPostForEdit(gone.id, tx)).toBeNull();
+      expect(await getPublishedBlogPost("dihapus", tx)).toBeNull();
+
+      // Read a moment after the writes: "Baru" was published at the transaction's now().
+      const list = await listBlogPosts(new Date(Date.now() + 1000), tx);
+      expect(list.map((row) => [row.title, row.displayStatus])).toEqual([
+        ["Draf", "draft"],
+        ["Nanti", "scheduled"],
+        ["Baru", "published"],
+        ["Lama", "published"],
+      ]);
+      expect(await auditActions(tx, gone.id)).toEqual(["create", "publish", "delete"]);
+    });
+  });
+});
